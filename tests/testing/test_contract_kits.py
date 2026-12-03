@@ -6,43 +6,29 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from feedback_manager.embeddings import (
-    CallableEmbeddingProvider,
-    EmbeddingSpace,
-    HashingEmbeddingProvider,
-)
 from feedback_manager.learning import InMemoryLearningJobStore, SQLiteLearningJobStore
 from feedback_manager.storage import InMemoryFeedbackStore, InMemoryPayloadStore
 from feedback_manager.storage.artifacts import InMemoryArtifactRepository
-from feedback_manager.storage.graph import GraphCapabilities, InMemoryGraphStore
-from feedback_manager.storage.vector import InMemoryVectorStore
 from feedback_manager.testing import (
     ArtifactRepositoryContract,
     AssessmentRepositoryContract,
-    EmbeddingProviderContract,
     ExperienceRepositoryContract,
     FeedbackStoreContract,
-    GraphStoreContract,
     LearningJobStoreContract,
     PayloadStoreContract,
-    VectorStoreContract,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
     from uuid import UUID
 
     from feedback_manager.contracts import FeedbackStore
     from feedback_manager.core.events import FeedbackEvent
-    from feedback_manager.embeddings import EmbeddingProvider
     from feedback_manager.learning import LearningJobStore
     from feedback_manager.storage.artifacts import ArtifactRepository
     from feedback_manager.storage.assessment import AssessmentRepositoryABC
     from feedback_manager.storage.experience import ExperienceRepositoryABC
-    from feedback_manager.storage.graph import GraphStore
     from feedback_manager.storage.payload import PayloadStoreABC
-    from feedback_manager.storage.vector import VectorStore
 
 
 class UsesTmpPath:
@@ -117,32 +103,6 @@ class TestSQLiteArtifactRepositoryExample(UsesTmpPath, ArtifactRepositoryContrac
         return SQLiteArtifactRepository(self.directory / "artifacts.db")
 
 
-class TestInMemoryVectorStore(VectorStoreContract):
-    async def make_vector_store(self) -> VectorStore:
-        return InMemoryVectorStore()
-
-
-class TestLanceDBVectorStore(UsesTmpPath, VectorStoreContract):
-    async def make_vector_store(self) -> VectorStore:
-        pytest.importorskip("lancedb")
-        from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
-
-        return LanceDBVectorStore(str(self.directory / "vectors"))
-
-
-class TestInMemoryGraphStore(GraphStoreContract):
-    async def make_graph_store(self) -> GraphStore:
-        return InMemoryGraphStore()
-
-
-class TestLadybugGraphStore(UsesTmpPath, GraphStoreContract):
-    async def make_graph_store(self) -> GraphStore:
-        pytest.importorskip("ladybug")
-        from feedback_manager.storage.graph.ladybug import LadybugGraphStore
-
-        return LadybugGraphStore(self.directory / "graph.lbug")
-
-
 class TestInMemoryLearningJobStore(LearningJobStoreContract):
     async def make_job_store(self) -> LearningJobStore:
         return InMemoryLearningJobStore()
@@ -151,39 +111,6 @@ class TestInMemoryLearningJobStore(LearningJobStoreContract):
 class TestSQLiteLearningJobStore(UsesTmpPath, LearningJobStoreContract):
     async def make_job_store(self) -> LearningJobStore:
         return SQLiteLearningJobStore(self.directory / "jobs.db")
-
-
-class TestHashingEmbeddingProvider(EmbeddingProviderContract):
-    async def make_provider(self) -> EmbeddingProvider:
-        return HashingEmbeddingProvider(dimensions=32)
-
-
-class TestCallableEmbeddingProvider(EmbeddingProviderContract):
-    async def make_provider(self) -> EmbeddingProvider:
-        def embed(documents: Sequence[str]) -> list[list[float]]:
-            return [[float(len(document)), 1.0] for document in documents]
-
-        space = EmbeddingSpace(
-            provider="contract", model="length", revision="1", dimensions=2, normalized=True
-        )
-        return CallableEmbeddingProvider(space, embed)
-
-
-class TestUnnormalizedEmbeddingProvider(EmbeddingProviderContract):
-    async def make_provider(self) -> EmbeddingProvider:
-        space = EmbeddingSpace(provider="contract", model="raw", revision="1", dimensions=2)
-        return CallableEmbeddingProvider(space, lambda docs: [[3.0, 4.0] for _ in docs])
-
-
-class UnpagedGraphStore(InMemoryGraphStore):
-    @property
-    def capabilities(self) -> GraphCapabilities:
-        return super().capabilities.model_copy(update={"pagination": False})
-
-
-class TestUnpagedGraphStore(GraphStoreContract):
-    async def make_graph_store(self) -> GraphStore:
-        return UnpagedGraphStore()
 
 
 class Closable:
@@ -203,8 +130,8 @@ class AsyncClosable:
 
 
 async def test_release_calls_sync_or_async_close_when_present() -> None:
-    class Kit(EmbeddingProviderContract):
-        async def make_provider(self) -> EmbeddingProvider:
+    class Kit(FeedbackStoreContract):
+        async def make_store(self) -> FeedbackStore:
             raise NotImplementedError
 
     kit = Kit()

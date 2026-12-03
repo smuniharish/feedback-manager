@@ -16,8 +16,15 @@ from feedback_manager import (
     FeedbackStatus,
     FeedbackTarget,
     FeedbackTargetType,
+    HumanInputRequest,
+    HumanResponseRequest,
 )
-from feedback_manager.learning import ArtifactScope, ExecutionOutcome
+from feedback_manager.learning import (
+    ArtifactRequest,
+    ArtifactScope,
+    ExecutionOutcome,
+    ReviewRequest,
+)
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.signals import LearningSignalExtractor
 from feedback_manager.retrieval import RetrievalRequest
@@ -53,11 +60,15 @@ async def test_a_pause_is_recorded_and_resolved() -> None:
     pause = Pause(key="approve-1", question={"question": "Send the email?"})
 
     request = await bridge.request(
-        target=FeedbackTarget(type=FeedbackTargetType.NODE, id="plan"),
-        interrupt=pause,
-        execution_context=ToyAdapter().context_extractor().extract(RUN),
+        HumanInputRequest(
+            target=FeedbackTarget(type=FeedbackTargetType.NODE, id="plan"),
+            interrupt=pause,
+            execution_context=ToyAdapter().context_extractor().extract(RUN),
+        )
     )
-    closed = await bridge.resolve(request.feedback_id, response="yes", approved=True)
+    closed = await bridge.resolve(
+        HumanResponseRequest(feedback_id=request.feedback_id, response="yes", approved=True)
+    )
 
     assert request.payload == {"prompt": {"question": "Send the email?"}}
     assert request.execution_context is not None
@@ -103,9 +114,13 @@ async def test_reviewed_lessons_render_as_delimited_reference_data() -> None:
         ]
     )
     (artifact,) = result.artifacts
-    await engine.request_review(scope, artifact.artifact_id)
-    await engine.review(scope, artifact.artifact_id, reviewer="reviewer", approved=True)
-    await engine.activate(scope, artifact.artifact_id)
+    await engine.request_review(ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id))
+    await engine.review(
+        ReviewRequest(
+            scope=scope, artifact_id=artifact.artifact_id, reviewer="reviewer", approved=True
+        )
+    )
+    await engine.activate(ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id))
 
     try:
         message = (

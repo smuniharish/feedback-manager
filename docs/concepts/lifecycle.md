@@ -38,7 +38,9 @@ handled, and handled feedback no longer expires: it waits for its resolution.
 ```python
 await manager.acknowledge(feedback_id)
 await manager.mark_handled(feedback_id)
-await manager.resolve(feedback_id, resolution={"applied_to": "faq"})
+await manager.resolve(
+    CloseFeedbackRequest(feedback_id=feedback_id, resolution={"applied_to": "faq"})
+)
 ```
 
 An illegal move raises `FeedbackLifecycleError`, which carries the statuses
@@ -46,7 +48,7 @@ involved:
 
 ```python
 try:
-    await manager.resolve(feedback_id)  # still ACKNOWLEDGED
+    await manager.resolve(CloseFeedbackRequest(feedback_id=feedback_id))  # still ACKNOWLEDGED
 except FeedbackLifecycleError as error:
     print(error.current_status, "->", error.requested_status)  # acknowledged -> resolved
 ```
@@ -65,7 +67,11 @@ as it is, with its original resolution.
 
 ```python
 rejected = await manager.reject(
-    feedback_id, reason="duplicate", resolution={"duplicate_of": "fb-1"}
+    CloseFeedbackRequest(
+        feedback_id=feedback_id,
+        reason="duplicate",
+        resolution={"duplicate_of": "fb-1"},
+    )
 )
 rejected.resolution  # {'duplicate_of': 'fb-1', 'reason': 'duplicate'}
 ```

@@ -10,11 +10,13 @@ is resolved and queried back.
 import asyncio
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
     FeedbackManager,
     FeedbackQuery,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 
 
@@ -23,18 +25,25 @@ async def main() -> None:
 
     # A person corrects a generated answer in conversation "support-7".
     feedback = await manager.submit(
-        source="human",
-        category="correction",
-        target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-42"),
-        payload={"corrected_text": "Canberra is the capital of Australia."},
-        execution_context=ExecutionContext(thread_id="support-7"),
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-42"),
+            payload={"corrected_text": "Canberra is the capital of Australia."},
+            execution_context=ExecutionContext(thread_id="support-7"),
+        )
     )
     print(f"{feedback.status}: correlated by {feedback.correlation_id}")
 
     # Take it through its lifecycle once the correction is applied.
     await manager.acknowledge(feedback.feedback_id)
     await manager.mark_handled(feedback.feedback_id)
-    resolved = await manager.resolve(feedback.feedback_id, resolution={"applied_to": "faq"})
+    resolved = await manager.resolve(
+        CloseFeedbackRequest(
+            feedback_id=feedback.feedback_id,
+            resolution={"applied_to": "faq"},
+        )
+    )
     print(f"{resolved.status}: {resolved.resolution}")
 
     # Query it back, like any other feedback.

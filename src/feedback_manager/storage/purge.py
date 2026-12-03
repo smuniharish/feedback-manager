@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from feedback_manager._logging import get_logger
 from feedback_manager.learning.models import TenantScope
+from feedback_manager.learning.requests import InvalidateFeedbackRequest
 from feedback_manager.storage.assessment import AssessmentRepositoryABC
 from feedback_manager.storage.experience import ExperienceNotFoundError, ExperienceRepositoryABC
 from feedback_manager.storage.payload import PayloadScope, PayloadStoreABC, _check_scope
@@ -95,7 +96,9 @@ class ExperiencePurger:
         if self.engine is not None:
             tenant = TenantScope(tenant_id=scope.tenant_id, namespace=scope.namespace)
             for feedback_id in feedback_ids:
-                for artifact in await self.engine.invalidate_feedback(tenant, feedback_id):
+                for artifact in await self.engine.invalidate_feedback(
+                    InvalidateFeedbackRequest(scope=tenant, feedback_id=feedback_id)
+                ):
                     artifact_ids[artifact.artifact_id] = None
         references: dict[tuple[PayloadScope, UUID], PayloadMetadata] = {}
         for reference in (

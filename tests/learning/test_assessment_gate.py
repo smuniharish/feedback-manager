@@ -7,7 +7,12 @@ from pydantic import ValidationError
 
 from feedback_manager import FeedbackManager, FeedbackStatus
 from feedback_manager.assessment import LearningDecision
-from feedback_manager.embeddings import HashingEmbeddingProvider
+from feedback_manager.learning import (
+    ArtifactRequest,
+    AssessmentJobRequest,
+    InvalidateFeedbackRequest,
+    ReviewRequest,
+)
 from feedback_manager.learning.assessment_verification import (
     AssessmentVerification,
     AssessmentVerifier,
@@ -27,19 +32,13 @@ from feedback_manager.learning.jobs import (
 from feedback_manager.learning.models import ArtifactScope, Evidence, ExecutionOutcome
 from feedback_manager.learning.signals import LearningSignalExtractor
 from feedback_manager.learning.worker import BackgroundLearner, ContextScopeResolver
-from feedback_manager.retrieval import (
-    ArtifactIndexer,
-    RetrievalRequest,
-    StructuredRetriever,
-    VectorRetriever,
-)
+from feedback_manager.retrieval import RetrievalLoomRetriever, RetrievalRequest
 from feedback_manager.retrieval.base import LearnedArtifactRetriever
 from feedback_manager.retrieval.models import RetrievalResult, RetrievedArtifact
 from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
-from feedback_manager.storage.vector import InMemoryVectorStore
+from tests.learning._artifacts import active_artifact
 from tests.learning.test_assessment import SCOPE
 from tests.learning.test_assessment_verification import verified_setup
-from tests.learning.test_retrieval import active_artifact
 
 
 async def test_engine_rejects_unassessed_and_tampered_feedback_signals() -> None:
@@ -114,7 +113,11 @@ async def test_custom_signal_extractor_is_reused_for_authoritative_verification(
         scope_resolver=ContextScopeResolver(namespace="app"),
     )
     await worker.enqueue_assessment(
-        feedback.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+        AssessmentJobRequest(
+            feedback_id=feedback.feedback_id,
+            assessment_id=assessment.assessment_id,
+            assessment_version=assessment.version,
+        )
     )
     await worker.drain()
     (artifact,) = (await repository.query(ArtifactQuery(scope=SCOPE))).artifacts
@@ -139,12 +142,20 @@ async def test_worker_enqueues_an_accepted_assessment_after_the_feedback_job() -
     assert (await worker.store.get(unassessed.job_id)).status is LearningJobStatus.SUCCEEDED
     assert not (await repository.query(ArtifactQuery(scope=SCOPE))).artifacts
     assessed = await worker.enqueue_assessment(
-        feedback.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+        AssessmentJobRequest(
+            feedback_id=feedback.feedback_id,
+            assessment_id=assessment.assessment_id,
+            assessment_version=assessment.version,
+        )
     )
     assert assessed.job_id != unassessed.job_id
     assert (
         await worker.enqueue_assessment(
-            feedback.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+            AssessmentJobRequest(
+                feedback_id=feedback.feedback_id,
+                assessment_id=assessment.assessment_id,
+                assessment_version=assessment.version,
+            )
         )
     ).job_id == assessed.job_id
     assert await worker.drain() == 1
@@ -172,25 +183,20 @@ async def test_retrieval_quarantines_legacy_and_stale_feedback_evidence() -> Non
     legacy = await active_artifact(
         repository, scope, content="Legacy lesson", evidence=(signal.evidence, independent)
     )
-    request = RetrievalRequest(scope=scope, agent_id="agent")
-    assert not (await StructuredRetriever(repository).retrieve(request)).artifacts
-    retriever = StructuredRetriever(repository, assessment_verifier=verifier)
-    assert (await retriever.retrieve(request)).artifacts == (active,)
-    assert legacy not in (await retriever.retrieve(request)).artifacts
-    vectors = InMemoryVectorStore()
-    provider = HashingEmbeddingProvider()
-    await ArtifactIndexer(repository, vectors, provider).index(scope, active.artifact_id)
-    vector_request = request.model_copy(update={"task": "validate"})
-    assert not (
-        await VectorRetriever(repository, vectors, provider).retrieve(vector_request)
-    ).artifacts
-    vector = VectorRetriever(repository, vectors, provider, assessment_verifier=verifier)
-    assert (await vector.retrieve(vector_request)).artifacts == (active,)
-    await verifier.feedback.transition(
-        feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
-    )
-    assert not (await retriever.retrieve(request)).artifacts
-    assert not (await vector.retrieve(vector_request)).artifacts
+    request = RetrievalRequest(scope=scope, agent_id="agent", task="validate results")
+    unverified = RetrievalLoomRetriever(repository)
+    retriever = RetrievalLoomRetriever(repository, assessment_verifier=verifier)
+    try:
+        assert not (await unverified.retrieve(request)).artifacts
+        assert (await retriever.retrieve(request)).artifacts == (active,)
+        assert legacy not in (await retriever.retrieve(request)).artifacts
+        await verifier.feedback.transition(
+            feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        )
+        assert not (await retriever.retrieve(request)).artifacts
+    finally:
+        await unverified.aclose()
+        await retriever.aclose()
 
 
 async def test_reassessment_updates_evidence_without_restoring_invalidation() -> None:
@@ -207,7 +213,11 @@ async def test_reassessment_updates_evidence_without_restoring_invalidation() ->
     signal = signal.model_copy(update={"evidence": evidence})
     engine = LearningEngine(InMemoryArtifactRepository(), assessment_verifier=verifier)
     artifact = (await engine.process([signal])).artifacts[0]
-    invalidated = (await engine.invalidate_feedback(scope, feedback.feedback_id))[0]
+    invalidated = (
+        await engine.invalidate_feedback(
+            InvalidateFeedbackRequest(scope=scope, feedback_id=feedback.feedback_id)
+        )
+    )[0]
     assert not invalidated.evidence[0].valid
     newer = assessment.model_copy(
         update={
@@ -284,23 +294,43 @@ async def test_assessment_enqueue_rejects_missing_or_unauthorized_inputs() -> No
     )
     with pytest.raises(UnsupportedCapabilityError, match="verifier"):
         await worker.enqueue_assessment(
-            feedback.feedback_id, assessment.assessment_id, assessment_version=1
+            AssessmentJobRequest(
+                feedback_id=feedback.feedback_id,
+                assessment_id=assessment.assessment_id,
+                assessment_version=1,
+            )
         )
     worker.engine = LearningEngine(repository, assessment_verifier=verifier)
     with pytest.raises(LearningValidationError, match="no longer exists"):
-        await worker.enqueue_assessment(uuid4(), assessment.assessment_id, assessment_version=1)
+        await worker.enqueue_assessment(
+            AssessmentJobRequest(
+                feedback_id=uuid4(), assessment_id=assessment.assessment_id, assessment_version=1
+            )
+        )
     worker.scope_resolver = ContextScopeResolver()
     with pytest.raises(LearningScopeError, match="trusted"):
         await worker.enqueue_assessment(
-            feedback.feedback_id, assessment.assessment_id, assessment_version=1
+            AssessmentJobRequest(
+                feedback_id=feedback.feedback_id,
+                assessment_id=assessment.assessment_id,
+                assessment_version=1,
+            )
         )
     worker.scope_resolver = ContextScopeResolver(namespace="app")
     with pytest.raises(LearningValidationError, match="assessment_version_changed"):
         await worker.enqueue_assessment(
-            feedback.feedback_id, assessment.assessment_id, assessment_version=2
+            AssessmentJobRequest(
+                feedback_id=feedback.feedback_id,
+                assessment_id=assessment.assessment_id,
+                assessment_version=2,
+            )
         )
     job = await worker.enqueue_assessment(
-        feedback.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+        AssessmentJobRequest(
+            feedback_id=feedback.feedback_id,
+            assessment_id=assessment.assessment_id,
+            assessment_version=assessment.version,
+        )
     )
     await verifier.feedback.transition(
         feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
@@ -349,16 +379,24 @@ async def test_stale_evidence_prevents_review_and_activation() -> None:
         ),
     )
     engine = LearningEngine(repository, assessment_verifier=verifier)
-    await engine.request_review(scope, active.artifact_id)
-    validated = await engine.review(scope, active.artifact_id, reviewer="reviewer", approved=True)
+    await engine.request_review(ArtifactRequest(scope=scope, artifact_id=active.artifact_id))
+    validated = await engine.review(
+        ReviewRequest(
+            scope=scope, artifact_id=active.artifact_id, reviewer="reviewer", approved=True
+        )
+    )
     await verifier.feedback.transition(
         feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
     )
     with pytest.raises(LearningValidationError, match="assessment verification"):
-        await engine.activate(scope, validated.artifact_id)
-    await engine.request_review(scope, active.artifact_id)
+        await engine.activate(ArtifactRequest(scope=scope, artifact_id=validated.artifact_id))
+    await engine.request_review(ArtifactRequest(scope=scope, artifact_id=active.artifact_id))
     with pytest.raises(LearningValidationError, match="assessment verification"):
-        await engine.review(scope, active.artifact_id, reviewer="reviewer", approved=True)
+        await engine.review(
+            ReviewRequest(
+                scope=scope, artifact_id=active.artifact_id, reviewer="reviewer", approved=True
+            )
+        )
 
 
 async def test_invalidated_feedback_remains_auditable_without_blocking_other_support() -> None:
@@ -376,9 +414,15 @@ async def test_invalidated_feedback_remains_auditable_without_blocking_other_sup
     engine = LearningEngine(repository, assessment_verifier=verifier)
     legacy_engine = None
     try:
-        await engine.request_review(scope, artifact.artifact_id)
-        await engine.review(scope, artifact.artifact_id, reviewer="reviewer", approved=True)
-        active = await engine.activate(scope, artifact.artifact_id)
+        await engine.request_review(ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id))
+        await engine.review(
+            ReviewRequest(
+                scope=scope, artifact_id=artifact.artifact_id, reviewer="reviewer", approved=True
+            )
+        )
+        active = await engine.activate(
+            ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
+        )
         assert not active.evidence[0].valid
         request = RetrievalRequest(scope=scope, agent_id="agent", task="validate results")
         assert (await engine.retrieve(request)).artifacts == (active,)
@@ -401,7 +445,11 @@ async def test_worker_handles_lost_leases_and_unlearnable_assessed_jobs() -> Non
         scope_resolver=ContextScopeResolver(namespace="app"),
     )
     job = await worker.enqueue_assessment(
-        feedback.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+        AssessmentJobRequest(
+            feedback_id=feedback.feedback_id,
+            assessment_id=assessment.assessment_id,
+            assessment_version=assessment.version,
+        )
     )
     with (
         patch.object(worker, "_learn", side_effect=OSError()),
@@ -438,10 +486,5 @@ async def test_engine_guards_supplied_retrievers_and_rechecks_current_snapshot()
         await engine.retrieve(request.model_copy(update={"agent_id": "other"}))
     with patch.object(repository, "get", return_value=artifact.model_copy(update={"version": 5})):
         assert not (await engine.retrieve(request)).artifacts
-    vectors, provider = InMemoryVectorStore(), HashingEmbeddingProvider()
-    await ArtifactIndexer(repository, vectors, provider).index(scope, artifact.artifact_id)
-    vector = VectorRetriever(repository, vectors, provider)
-    with patch.object(vector.structured, "current_and_assessed", side_effect=[True, False]):
-        assert not (
-            await vector.retrieve(request.model_copy(update={"task": "validate"}))
-        ).artifacts
+    with patch.object(engine._retrieval_guard, "current_and_assessed", return_value=False):
+        assert not (await engine.retrieve(request)).artifacts

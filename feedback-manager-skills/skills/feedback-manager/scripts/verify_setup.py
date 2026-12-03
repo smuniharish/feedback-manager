@@ -7,6 +7,9 @@ Runs offline and changes nothing. Prints one PASS, FAIL, or INFO line per check:
     python scripts/verify_setup.py --json       # one JSON object on stdout
 
 Exit codes: 0 every check passed, 1 a check failed.
+
+Version requirements are read from the installed package metadata; the script
+needs `packaging`, which feedback-manager's dependencies install.
 """
 
 from __future__ import annotations
@@ -15,25 +18,26 @@ import argparse
 import asyncio
 import json
 import platform
-import re
 import sys
 from importlib import metadata
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
+
+from feedback_manager import (
+    CloseFeedbackRequest,
+    HumanInputRequest,
+    HumanResponseRequest,
+    SubmitFeedbackRequest,
+)
+
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
 
-REQUIRED = {
-    "agxai": ((1, 0, 3), (2,)),
-    "pydantic": ((2, 14, 3), (3,)),
-    "retrievalloom": ((0, 2, 0), (0, 3)),
-    "structlog": ((26, 1, 0), (27,)),
-}
-LANGCHAIN = {
-    "langchain-core": ((1, 7, 6), (2,)),
-    "langgraph": ((1, 2, 20), (2,)),
-}
-OPTIONAL = ("lancedb", "ladybug", "opentelemetry-sdk")
+PACKAGE = "feedback-manager"
+OPTIONAL_EXTRAS = ("lancedb", "ladybugdb", "otel", "postgres")
 
 failures: list[str] = []
 results: list[dict[str, str]] = []
@@ -60,51 +64,51 @@ def installed(distribution: str) -> str | None:
         return None
 
 
-def release(version: str) -> tuple[int, ...]:
-    """The numeric release of a version string: "1.2.12rc1" -> (1, 2, 12)."""
-    numbers = []
-    for part in version.split(".")[:3]:
-        digits = re.match(r"\d+", part)
-        numbers.append(int(digits.group()) if digits else 0)
-    return tuple(numbers)
+def requirements() -> tuple[list[Requirement], dict[str, list[Requirement]]]:
+    """Core requirements and each extra's requirements, read from the installed metadata."""
+    parsed = [Requirement(text) for text in metadata.requires(PACKAGE) or ()]
+    core = [r for r in parsed if r.marker is None]
+    extras = {
+        extra: [r for r in parsed if r.marker is not None and r.marker.evaluate({"extra": extra})]
+        for extra in metadata.metadata(PACKAGE).get_all("Provides-Extra") or ()
+    }
+    return core, extras
 
 
-def dotted(version: tuple[int, ...]) -> str:
-    return ".".join(map(str, version))
+def satisfied(requirement: Requirement) -> tuple[bool, str]:
+    found = installed(requirement.name)
+    wanted = str(requirement.specifier) or "any version"
+    if found is None:
+        return False, f"{requirement.name} is not installed ({wanted} required)"
+    ok = requirement.specifier.contains(found, prereleases=True)
+    return ok, f"{requirement.name} {found} ({wanted} required)"
 
 
 def check_environment(*, langchain: bool) -> bool:
-    report(
-        (3, 12) <= sys.version_info[:2] < (3, 15),
-        f"Python {platform.python_version()} (3.12 through 3.14 required)",
-    )
-    version = installed("feedback-manager")
+    version = installed(PACKAGE)
     if version is None:
-        return report(False, "feedback-manager is not installed: pip install feedback-manager")
-    report(
-        release(version)[:2] == (0, 2),
-        f"feedback-manager {version} (0.2.x expected by this skill)",
-    )
-    required = REQUIRED | LANGCHAIN if langchain else REQUIRED
-    for distribution, (lowest, below) in required.items():
-        found = installed(distribution)
-        compatible = found is not None and lowest <= release(found) < below
-        report(
-            compatible,
-            f"{distribution} {found or 'is not installed'} "
-            f"(>={dotted(lowest)},<{dotted(below)} required)"
-            + (
-                '; install "feedback-manager[langchain]"'
-                if distribution in LANGCHAIN and not compatible
-                else ""
-            ),
-        )
-    extras = {name: installed(name) for name in OPTIONAL}
-    present = [f"{name} {version}" for name, version in extras.items() if version]
-    absent = [name for name, version in extras.items() if not version]
+        return report(False, f"{PACKAGE} is not installed: pip install {PACKAGE}")
+    supported = SpecifierSet(metadata.metadata(PACKAGE)["Requires-Python"] or "")
+    python = platform.python_version()
+    report(supported.contains(python, prereleases=True), f"Python {python} ({supported} required)")
+    report(True, f"{PACKAGE} {version}")
+    core, extras = requirements()
+    for requirement in core:
+        report(*satisfied(requirement))
+    framework = [r for r in extras.get("langchain", ()) if canonicalize_name(r.name) != "agxai"]
+    if langchain or any(installed(r.name) for r in framework):
+        for requirement in framework:
+            ok, message = satisfied(requirement)
+            report(ok, message + ("" if ok else f'; install "{PACKAGE}[langchain]"'))
+    present = [
+        extra
+        for extra in OPTIONAL_EXTRAS
+        if extras.get(extra) and all(satisfied(r)[0] for r in extras[extra])
+    ]
+    absent = [extra for extra in OPTIONAL_EXTRAS if extra not in present]
     emit(
         "INFO",
-        f"optional integrations: {', '.join(present) or 'none'}"
+        f"optional extras: {', '.join(present) or 'none'}"
         + (f" (not installed: {', '.join(absent)})" if absent else ""),
     )
     return not failures
@@ -130,8 +134,8 @@ async def check_lifecycle() -> None:
         "execution_context": ExecutionContext(thread_id="verify-setup"),
         "idempotency_key": "verify-setup:correction",
     }
-    feedback = await manager.submit(**fields)
-    retried = await manager.submit(**fields)
+    feedback = await manager.submit(SubmitFeedbackRequest(**fields))
+    retried = await manager.submit(SubmitFeedbackRequest(**fields))
     report(
         feedback.status is FeedbackStatus.RECEIVED
         and feedback.correlation_id == "verify-setup"
@@ -140,13 +144,15 @@ async def check_lifecycle() -> None:
     )
 
     try:
-        await manager.resolve(feedback.feedback_id)
+        await manager.resolve(CloseFeedbackRequest(feedback_id=feedback.feedback_id))
         illegal_rejected = False
     except FeedbackLifecycleError:
         illegal_rejected = True
     await manager.acknowledge(feedback.feedback_id)
     await manager.mark_handled(feedback.feedback_id)
-    resolved = await manager.resolve(feedback.feedback_id, resolution={"applied": True})
+    resolved = await manager.resolve(
+        CloseFeedbackRequest(feedback_id=feedback.feedback_id, resolution={"applied": True})
+    )
     stored = await manager.query(FeedbackQuery(status=FeedbackStatus.RESOLVED))
     report(
         illegal_rejected
@@ -266,11 +272,15 @@ async def check_human_in_the_loop() -> None:
     config: Any = {"configurable": {"thread_id": "verify-setup"}}
     (pending,) = extract_interrupts(await graph.ainvoke({"action": "refund"}, config))
     request = await bridge.request(
-        target=FeedbackTarget(type="node", id="confirm"),
-        interrupt=pending,
-        execution_context=execution_context_from_snapshot(await graph.aget_state(config)),
+        HumanInputRequest(
+            target=FeedbackTarget(type="node", id="confirm"),
+            interrupt=pending,
+            execution_context=execution_context_from_snapshot(await graph.aget_state(config)),
+        )
     )
-    decision = await bridge.resolve(request.feedback_id, response="approved", approved=True)
+    decision = await bridge.resolve(
+        HumanResponseRequest(feedback_id=request.feedback_id, response="approved", approved=True)
+    )
     result = await graph.ainvoke(bridge.resume_command("approved"), config)
     context = request.execution_context
     report(
@@ -287,7 +297,7 @@ class Review(TypedDict, total=False):
 
 
 async def check_provenance() -> None:
-    from agxai import DecisionType, XAIRuntime
+    from agxai import DecisionInput, DecisionType, XAIRuntime
     from langgraph.graph import END, START, StateGraph
 
     from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget
@@ -303,13 +313,19 @@ async def check_provenance() -> None:
 
     async def route(state: Review, config: RunnableConfig) -> Review:
         await xai.record_decision(
-            "REVIEW", decision_type=DecisionType.ROUTING, candidate_actions=["APPROVE", "REVIEW"]
+            DecisionInput(
+                selected_action="REVIEW",
+                decision_type=DecisionType.ROUTING,
+                candidate_actions=["APPROVE", "REVIEW"],
+            )
         )
         feedback = await manager.submit(
-            source="agent",
-            category="request_for_human",
-            target=FeedbackTarget(type="node", id="route"),
-            execution_context=execution_context_from_config(config),
+            SubmitFeedbackRequest(
+                source="agent",
+                category="request_for_human",
+                target=FeedbackTarget(type="node", id="route"),
+                execution_context=execution_context_from_config(config),
+            )
         )
         in_run.append(feedback.provenance)
         return {"route": "REVIEW"}
@@ -323,10 +339,12 @@ async def check_provenance() -> None:
         await graph.ainvoke({})
     (run,) = runs
     later = await manager.submit(
-        source="evaluator",
-        category="quality",
-        target=FeedbackTarget(type="run", id=str(run.run_id)),
-        execution_context=ExecutionContext(run_id=str(run.run_id), node_id="route"),
+        SubmitFeedbackRequest(
+            source="evaluator",
+            category="quality",
+            target=FeedbackTarget(type="run", id=str(run.run_id)),
+            execution_context=ExecutionContext(run_id=str(run.run_id), node_id="route"),
+        )
     )
     (during,) = in_run
     report(

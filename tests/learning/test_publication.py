@@ -4,13 +4,15 @@ from uuid import uuid4
 import pytest
 
 from examples.sqlite_artifact_repository import SQLiteArtifactRepository
-from feedback_manager.embeddings import HashingEmbeddingProvider
 from feedback_manager.learning import (
+    ArtifactRequest,
     ArtifactScope,
     ArtifactStatus,
     Evidence,
+    InvalidateFeedbackRequest,
     LearningScopeError,
     LearningValidationError,
+    ReviewRequest,
     TenantScope,
     UnsupportedCapabilityError,
 )
@@ -19,11 +21,9 @@ from feedback_manager.learning.assessment_verification import (
     AssessmentVerifier,
 )
 from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.retrieval import ArtifactIndexer
+from feedback_manager.retrieval import DrainIntentsRequest, RetrievalLoomRetriever, RetrievalRequest
 from feedback_manager.storage.artifacts import InMemoryArtifactRepository, ProjectionIntent
-from feedback_manager.storage.graph import InMemoryGraphStore
-from feedback_manager.storage.vector import InMemoryVectorStore
-from tests.learning.test_retrieval import active_artifact, next_version
+from tests.learning._artifacts import active_artifact, next_version
 
 SCOPE = ArtifactScope(tenant_id="tenant", agent_id="alice")
 FOREIGN = TenantScope(tenant_id="other")
@@ -42,9 +42,13 @@ async def test_atomic_publication_crash_partial_projection_and_reopen(tmp_path):
         eligible=True, reason="test-double"
     )
     engine = LearningEngine(repo, atomic_publication=True, assessment_verifier=verifier)
-    await engine.request_review(SCOPE, artifact.artifact_id)
-    await engine.review(SCOPE, artifact.artifact_id, reviewer="reviewer", approved=True)
-    artifact = await engine.activate(SCOPE, artifact.artifact_id)
+    await engine.request_review(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
+    await engine.review(
+        ReviewRequest(
+            scope=SCOPE, artifact_id=artifact.artifact_id, reviewer="reviewer", approved=True
+        )
+    )
+    artifact = await engine.activate(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
     intents = await repo.pending_projections(SCOPE)
     assert len(intents) == 3
     assert [intent.artifact_version for intent in intents] == [5, 6, 7]
@@ -54,28 +58,26 @@ async def test_atomic_publication_crash_partial_projection_and_reopen(tmp_path):
 
     # Publication committed, but no projection happened before restart.
     repo = SQLiteArtifactRepository(path)
-    vectors, graph = InMemoryVectorStore(), InMemoryGraphStore()
-    provider = HashingEmbeddingProvider()
-    indexer = ArtifactIndexer(repo, vectors, provider, graph=graph)
+    retriever = RetrievalLoomRetriever(repo, assessment_verifier=verifier)
+    request = RetrievalRequest(scope=SCOPE, agent_id="alice", task="validate results")
     try:
         with (
-            patch.object(graph, "upsert_relationships", side_effect=OSError("interrupted")),
+            patch.object(retriever, "_index", side_effect=OSError("interrupted")),
             pytest.raises(OSError, match="interrupted"),
         ):
-            await indexer.drain_intents(SCOPE)
+            await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE))
         assert len(await repo.pending_projections(SCOPE)) == 3
-        assert await vectors.get(SCOPE, provider.space, [str(artifact.artifact_id)])
-        assert await indexer.drain_intents(SCOPE, limit=1) == 1
-        assert await indexer.drain_intents(SCOPE) == 2
-        assert await indexer.drain_intents(SCOPE) == 0
-        (record,) = await vectors.get(SCOPE, provider.space, [str(artifact.artifact_id)])
-        assert record.artifact_version == artifact.version
+        assert await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE, limit=1)) == 1
+        assert await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE)) == 2
+        assert await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE)) == 0
+        assert (await retriever.retrieve(request)).artifacts == (artifact,)
         await LearningEngine(repo, atomic_publication=True).invalidate_feedback(
-            SCOPE, artifact.source_feedback_ids[0]
+            InvalidateFeedbackRequest(scope=SCOPE, feedback_id=artifact.source_feedback_ids[0])
         )
-        assert await indexer.drain_intents(SCOPE) == 1
-        assert not await vectors.get(SCOPE, provider.space, [str(artifact.artifact_id)])
+        assert await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE)) == 1
+        assert not (await retriever.retrieve(request)).artifacts
     finally:
+        await retriever.aclose()
         await repo.close()
 
 
@@ -110,15 +112,18 @@ async def test_explicit_capability_and_untrusted_outbox_guards():
     ):
         with pytest.raises(UnsupportedCapabilityError, match="unavailable"):
             await operation
-    indexer = ArtifactIndexer(repo, InMemoryVectorStore(), HashingEmbeddingProvider())
-    with pytest.raises(UnsupportedCapabilityError, match="outbox"):
-        await indexer.drain_intents(SCOPE)
-    with patch.object(repo, "atomic_projection_intents", True):
-        with pytest.raises(ValueError, match="projection limit"):
-            await indexer.drain_intents(SCOPE, limit=0)
-        intent = ProjectionIntent.for_artifact(artifact).model_copy(update={"scope": FOREIGN})
-        with patch.object(repo, "pending_projections", return_value=(intent, intent)):
-            with pytest.raises(LearningScopeError, match="bound"):
-                await indexer.drain_intents(SCOPE, limit=1)
-            with pytest.raises(LearningScopeError, match="foreign"):
-                await indexer.drain_intents(SCOPE)
+    retriever = RetrievalLoomRetriever(repo)
+    try:
+        with pytest.raises(UnsupportedCapabilityError, match="outbox"):
+            await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE))
+        with patch.object(repo, "atomic_projection_intents", True):
+            with pytest.raises(ValueError, match="projection limit"):
+                await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE, limit=0))
+            intent = ProjectionIntent.for_artifact(artifact).model_copy(update={"scope": FOREIGN})
+            with patch.object(repo, "pending_projections", return_value=(intent, intent)):
+                with pytest.raises(LearningScopeError, match="page size"):
+                    await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE, limit=1))
+                with pytest.raises(LearningScopeError, match="out-of-scope"):
+                    await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE))
+    finally:
+        await retriever.aclose()

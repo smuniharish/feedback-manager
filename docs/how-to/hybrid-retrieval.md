@@ -66,25 +66,41 @@ rounds.
 
 ## Components and storage
 
-Use RetrievalLoom's native `Components` and `EngineResources` when supplying
-custom keyword, fuzzy, sparse, vector, graph or structure components. The
-Feedback Manager adapter does not take ownership of injected components.
-Applications should configure persistent metadata and lifecycle recovery in
-RetrievalLoom for durable indexes; the built-in manager defaults are
-process-local and are not a durable learning guarantee.
+Every RetrievalLoom component (keyword, fuzzy, sparse, vector, graph,
+structure, embedding and reranker) is replaceable. Pass an `EngineSetup` and
+the retriever builds the engine from it, owns it and closes it:
 
-The legacy `ArtifactIndexer`, `VectorRetriever`, `GraphRetriever` and
-`HybridRetriever` classes are deprecated and emit `DeprecationWarning` when
-constructed. They remain importable for existing applications and will be
-removed in a future major release. Migrate to `RetrievalLoomRetriever`, which
-keeps RetrievalLoom as the single retrieval and evidence engine:
+```python
+from retrievalloom import Components, EngineSetup
+from retrievalloom.graph.ladybug_store import LadybugGraphStore
 
-| Legacy usage | Replacement |
-|---|---|
-| `ArtifactIndexer(...).index(...)` | `RetrievalLoomRetriever.reindex(scope)`; repository mutations are projected automatically |
-| `VectorRetriever(...)` | RetrievalLoom's dense channel through an injected embedding component |
-| `GraphRetriever(...)` or `HybridRetriever(graph=...)` | RetrievalLoom's graph channel (below) |
-| `HybridRetriever(...).retrieve(request)` | `RetrievalLoomRetriever(repository).retrieve(request)` |
+from feedback_manager.retrieval import RetrievalLoomRetriever, default_engine_config
+from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
+
+setup = EngineSetup(
+    default_engine_config(dense=True, graph_depth=1),
+    Components(
+        embedding=my_embedding_model,  # a RetrievalLoom EmbeddingModelABC
+        vector_store=LanceDBVectorStore("data/vectors"),
+        graph_store=LadybugGraphStore("data/graph.lbug"),
+    ),
+)
+retriever = RetrievalLoomRetriever(repository, setup=setup)
+```
+
+`default_engine_config(graph_depth=..., dense=...)` returns the configuration
+the default retriever uses; change any field before passing it. Pass `engine=`
+instead to share an engine you create and close yourself. `setup=` and
+`engine=` are mutually exclusive, and with either one the graph depth lives in
+the engine configuration, not in `graph_depth=`.
+
+`LanceDBVectorStore` is a native RetrievalLoom vector store: one LanceDB table
+per vector dimensionality, durable on a filesystem or object-store URI. It
+accepts a `uri` with LanceDB `connect_options`, or a `connection` you manage,
+which it never closes. LadybugDB graphs use RetrievalLoom's own
+`LadybugGraphStore`, installed by the `ladybugdb` extra. Configure persistent
+metadata and lifecycle recovery in RetrievalLoom for durable indexes; the
+default engine is process-local, which is not a durable learning guarantee.
 
 ## Graph expansion depth
 
@@ -93,8 +109,9 @@ channel; it is never silently ignored. Configure the depth once:
 
 - `RetrievalLoomRetriever(repository, graph_depth=2)` enables the graph channel
   at depth 2 on the engine the retriever owns.
-- With a caller-owned engine, configure RetrievalLoom's `GraphChannelConfig`
-  yourself; passing `graph_depth` as well raises `ValueError`.
+- With `setup=` or `engine=`, configure the depth in the engine configuration,
+  for example `default_engine_config(graph_depth=2)`; passing `graph_depth` as
+  well raises `ValueError`.
 
 A request with `graph_depth=0` disables graph expansion for that request. A
 nonzero request depth must equal the engine's configured depth. Otherwise, or

@@ -10,11 +10,13 @@ from hypothesis import strategies as st
 from hypothesis.stateful import Bundle, RuleBasedStateMachine, invariant, rule
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     FeedbackEvent,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackStatus,
     FeedbackTarget,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.core import is_legal_transition
 from feedback_manager.observability import NoOpObservabilitySink
@@ -66,7 +68,9 @@ class LifecycleMachine(RuleBasedStateMachine):
     def submit(self, source: str, category: str) -> UUID:
         event = self.run(
             self.manager.submit(
-                source=source, category=category, target=FeedbackTarget(type="run", id="r")
+                SubmitFeedbackRequest(
+                    source=source, category=category, target=FeedbackTarget(type="run", id="r")
+                )
             )
         )
         self.statuses[event.feedback_id] = FeedbackStatus.RECEIVED
@@ -91,13 +95,18 @@ class LifecycleMachine(RuleBasedStateMachine):
         elif operation == "resolve" and note is not None:
             resolution = {"note": note}
             arguments["resolution"] = resolution
-        call = getattr(self.manager, operation)
+        method = getattr(self.manager, operation)
+
+        def call() -> Coroutine[Any, Any, FeedbackEvent]:
+            if operation in {"resolve", "reject", "cancel"}:
+                return method(CloseFeedbackRequest(feedback_id=feedback_id, **arguments))
+            return method(feedback_id)
 
         if not is_legal_transition(current, target):
             with pytest.raises(FeedbackLifecycleError):
-                self.run(call(feedback_id, **arguments))
+                self.run(call())
             return
-        result = self.run(call(feedback_id, **arguments))
+        result = self.run(call())
         assert result.status is target
         if current is target:
             # A repeated move changes nothing, not even the timestamp.

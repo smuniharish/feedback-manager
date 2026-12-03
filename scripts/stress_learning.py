@@ -42,6 +42,9 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from feedback_manager import SubmitFeedbackRequest
+from feedback_manager.learning import AssessmentJobRequest
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -137,11 +140,13 @@ def _open(directory: Path, *, lease: float, crash: bool = False) -> _Stores:
 async def _seed_one(stores: _Stores, index: int, topic: str) -> None:
     run = f"run-{index}"
     event = await stores.manager.submit(
-        source="human",
-        category="correction",
-        target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run),
-        payload={"correction": topic},
-        execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent", run_id=run),
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run),
+            payload={"correction": topic},
+            execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent", run_id=run),
+        )
     )
     scope = PayloadScope.model_validate(SCOPE.model_dump())
     experience = ExecutionExperience(scope=scope, execution_id=run)
@@ -168,7 +173,11 @@ async def _seed_one(stores: _Stores, index: int, topic: str) -> None:
         )
     )
     await stores.learner.enqueue_assessment(
-        event.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+        AssessmentJobRequest(
+            feedback_id=event.feedback_id,
+            assessment_id=assessment.assessment_id,
+            assessment_version=assessment.version,
+        )
     )
 
 

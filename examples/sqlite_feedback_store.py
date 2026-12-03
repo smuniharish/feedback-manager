@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     FeedbackConflictError,
     FeedbackEvent,
     FeedbackManager,
@@ -35,6 +36,7 @@ from feedback_manager import (
     FeedbackStoreError,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
     validate_transition,
 )
 from feedback_manager.contracts import FeedbackStore
@@ -247,25 +249,31 @@ async def main() -> None:
         target = FeedbackTarget(type=FeedbackTargetType.GENERATION, id="sqlite-self-check")
 
         feedback = await manager.submit(
-            source="human",
-            category="rating",
-            target=target,
-            payload={"rating": 5},
-            idempotency_key="rating:sqlite-self-check",
+            SubmitFeedbackRequest(
+                source="human",
+                category="rating",
+                target=target,
+                payload={"rating": 5},
+                idempotency_key="rating:sqlite-self-check",
+            )
         )
         retried = await manager.submit(
-            source="human",
-            category="rating",
-            target=target,
-            payload={"rating": 5},
-            idempotency_key="rating:sqlite-self-check",
+            SubmitFeedbackRequest(
+                source="human",
+                category="rating",
+                target=target,
+                payload={"rating": 5},
+                idempotency_key="rating:sqlite-self-check",
+            )
         )
         print(f"Stored {feedback.feedback_id} ({feedback.status}) in {path.name}")
         print(f"Idempotent retry returned the same event: {retried == feedback}")
 
         await manager.acknowledge(feedback.feedback_id)
         await manager.mark_handled(feedback.feedback_id)
-        await manager.resolve(feedback.feedback_id, resolution={"reviewed": True})
+        await manager.resolve(
+            CloseFeedbackRequest(feedback_id=feedback.feedback_id, resolution={"reviewed": True})
+        )
 
         # A new store instance on the same file sees the same feedback.
         reopened = await SQLiteFeedbackStore(path).get(feedback.feedback_id)

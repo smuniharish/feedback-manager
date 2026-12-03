@@ -12,7 +12,7 @@ Run with:
 import asyncio
 from typing import Any, TypedDict
 
-from agxai import DecisionType, EvidenceType, XAIRuntime
+from agxai import DecisionInput, DecisionType, EvidenceInput, EvidenceType, XAIRuntime
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
@@ -23,6 +23,7 @@ from feedback_manager import (
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.integrations.frameworks.langchain import execution_context_from_config
 from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
@@ -38,13 +39,18 @@ class State(TypedDict, total=False):
 
 async def assess(state: State) -> State:
     evidence = await xai.record_evidence(
-        EvidenceType.RULE, summary=f"Refund of {state['amount']} exceeds the 500 limit."
+        EvidenceInput(
+            evidence_type=EvidenceType.RULE,
+            summary=f"Refund of {state['amount']} exceeds the 500 limit.",
+        )
     )
     await xai.record_decision(
-        "HUMAN_REVIEW",
-        decision_type=DecisionType.ROUTING,
-        candidate_actions=["AUTO_REFUND", "HUMAN_REVIEW"],
-        evidence_ids=[evidence.id],
+        DecisionInput(
+            selected_action="HUMAN_REVIEW",
+            decision_type=DecisionType.ROUTING,
+            candidate_actions=["AUTO_REFUND", "HUMAN_REVIEW"],
+            evidence_ids=[evidence.id],
+        )
     )
     return {"route": "HUMAN_REVIEW"}
 
@@ -52,11 +58,13 @@ async def assess(state: State) -> State:
 async def report(state: State, config: RunnableConfig) -> State:
     # Feedback submitted during the run refers to the run's latest decision.
     feedback = await manager.submit(
-        source=FeedbackSource.AGENT,
-        category=FeedbackCategory.REQUEST_FOR_HUMAN,
-        target=FeedbackTarget(type=FeedbackTargetType.NODE, id="assess"),
-        payload={"route": state["route"]},
-        execution_context=execution_context_from_config(config, node_id="assess"),
+        SubmitFeedbackRequest(
+            source=FeedbackSource.AGENT,
+            category=FeedbackCategory.REQUEST_FOR_HUMAN,
+            target=FeedbackTarget(type=FeedbackTargetType.NODE, id="assess"),
+            payload={"route": state["route"]},
+            execution_context=execution_context_from_config(config, node_id="assess"),
+        )
     )
     assert feedback.provenance is not None
     print(f"In-run feedback provenance: {feedback.provenance.summary}")
@@ -82,11 +90,13 @@ async def main() -> None:
 
     # Later, an evaluator reviews the finished run by its run ID.
     review = await manager.submit(
-        source=FeedbackSource.EVALUATOR,
-        category=FeedbackCategory.QUALITY,
-        target=FeedbackTarget(type=FeedbackTargetType.RUN, id=str(run.run_id)),
-        payload={"score": 0.9},
-        execution_context=ExecutionContext(run_id=str(run.run_id), node_id="assess"),
+        SubmitFeedbackRequest(
+            source=FeedbackSource.EVALUATOR,
+            category=FeedbackCategory.QUALITY,
+            target=FeedbackTarget(type=FeedbackTargetType.RUN, id=str(run.run_id)),
+            payload={"score": 0.9},
+            execution_context=ExecutionContext(run_id=str(run.run_id), node_id="assess"),
+        )
     )
     assert review.provenance is not None
     print(f"Post-run feedback provenance: {review.provenance.summary}")

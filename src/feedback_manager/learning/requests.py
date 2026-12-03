@@ -1,0 +1,134 @@
+"""Request objects accepted by `LearningEngine` and `BackgroundLearner` operations.
+
+Every operation that needs more than one value takes exactly one request.
+Requests are frozen, keyword-only dataclasses: an unknown field fails at
+construction with `TypeError`, and a request cannot change after it is built.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from uuid import UUID
+
+    from feedback_manager.learning.models import LearningSignal, TenantScope
+    from feedback_manager.learning.synthesis import PatternSimilarity, PatternSynthesizer
+    from feedback_manager.storage.assessment import AssessmentRepositoryABC
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SynthesisRequest:
+    """Signals for `LearningEngine.synthesize` and how to relate them.
+
+    Attributes:
+        signals: The learning signals to synthesize from.
+        synthesizer: Writes each candidate. Defaults to the engine's synthesizer.
+        similarities: Pattern similarities, for example from RetrievalLoom.
+            Defaults to `PatternMiner.similar`.
+        threshold: The similarity at or above which patterns are related.
+    """
+
+    signals: Sequence[LearningSignal]
+    synthesizer: PatternSynthesizer | None = None
+    similarities: Sequence[PatternSimilarity] | None = None
+    threshold: float = 0.8
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ArtifactRequest:
+    """Names one artifact for `LearningEngine.request_review` and `LearningEngine.activate`.
+
+    Attributes:
+        scope: The tenant and namespace the host authenticated.
+        artifact_id: The artifact to act on.
+    """
+
+    scope: TenantScope
+    artifact_id: UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReviewRequest:
+    """A human decision recorded by `LearningEngine.review`.
+
+    Attributes:
+        scope: The tenant and namespace the host authenticated.
+        artifact_id: The artifact under review.
+        reviewer: Who decided, as asserted by the authenticated host.
+        approved: Whether the reviewer approved the artifact.
+        reason: Why, kept in the artifact's review history.
+    """
+
+    scope: TenantScope
+    artifact_id: UUID
+    reviewer: str
+    approved: bool
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InvalidateFeedbackRequest:
+    """Feedback whose evidence `LearningEngine.invalidate_feedback` invalidates.
+
+    Attributes:
+        scope: The tenant and namespace the host authenticated.
+        feedback_id: The feedback that no longer supports learning.
+    """
+
+    scope: TenantScope
+    feedback_id: UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AssessmentJobRequest:
+    """An accepted assessment for `BackgroundLearner.enqueue_assessment`.
+
+    Attributes:
+        feedback_id: The assessed feedback.
+        assessment_id: The accepted assessment.
+        assessment_version: The assessment version the decision accepted.
+    """
+
+    feedback_id: UUID
+    assessment_id: UUID
+    assessment_version: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RecoverAssessmentsRequest:
+    """Where `BackgroundLearner.recover_assessments` replays accepted decisions from.
+
+    Attributes:
+        assessments: The repository whose decision feed is replayed.
+        max_pages: The most decision pages one call reads.
+    """
+
+    assessments: AssessmentRepositoryABC
+    max_pages: int = 1000
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LearnerStartRequest:
+    """How `BackgroundLearner.start` starts.
+
+    Attributes:
+        subscribe: Subscribe to the manager's feedback-state changes.
+        reconcile: Enqueue jobs for existing feedback before starting.
+    """
+
+    subscribe: bool = True
+    reconcile: bool = False
+
+
+__all__ = [
+    "ArtifactRequest",
+    "AssessmentJobRequest",
+    "InvalidateFeedbackRequest",
+    "LearnerStartRequest",
+    "RecoverAssessmentsRequest",
+    "ReviewRequest",
+    "SynthesisRequest",
+]

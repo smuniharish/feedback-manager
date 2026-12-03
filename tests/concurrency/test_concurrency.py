@@ -10,16 +10,19 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     FeedbackEvent,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackStatus,
     FeedbackTarget,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.observability import NoOpObservabilitySink
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterator
+    from uuid import UUID
 
 pytestmark = pytest.mark.concurrency
 
@@ -57,7 +60,9 @@ def _in_threads(count: int, work: Callable[[], Coroutine[Any, Any, Any]]) -> lis
 
 
 async def _submit(manager: FeedbackManager, **fields: Any) -> FeedbackEvent:
-    return await manager.submit(source="human", category="correction", target=TARGET, **fields)
+    return await manager.submit(
+        SubmitFeedbackRequest(source="human", category="correction", target=TARGET, **fields)
+    )
 
 
 async def test_concurrent_tasks_all_persist() -> None:
@@ -126,7 +131,11 @@ async def test_competing_transitions_apply_in_some_serial_order() -> None:
 
     event = await _submit(manager)
     manager.subscribe(subscriber)
-    calls = iter([manager.cancel, manager.acknowledge] * 5)
+
+    def cancel(feedback_id: UUID) -> Coroutine[Any, Any, FeedbackEvent]:
+        return manager.cancel(CloseFeedbackRequest(feedback_id=feedback_id))
+
+    calls = iter([cancel, manager.acknowledge] * 5)
     lock = threading.Lock()
 
     def next_call() -> Coroutine[Any, Any, FeedbackEvent]:

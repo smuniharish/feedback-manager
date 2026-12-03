@@ -4,7 +4,8 @@ Submitting feedback alone does not create a lesson. The host authenticates the
 tenant, namespace and agent, independently assesses feedback against an archived
 experience and supporting evidence, and records a separate acceptance decision.
 Configure an `AssessmentVerifier` on the `LearningEngine`, then explicitly call
-`learner.enqueue_assessment(feedback_id, assessment_id, assessment_version=version)`.
+`learner.enqueue_assessment(AssessmentJobRequest(...))` with the feedback ID,
+assessment ID and accepted assessment version.
 The verifier checks the current source snapshots again when the job runs.
 Applications can inject a `SignalExtractor` into the verifier; the worker uses
 that extractor by default, so verification recomputes the same signal.
@@ -152,7 +153,7 @@ explicitly. The bundled in-memory artifact repository does not provide durable
 projection intents.
 
 For repositories with an atomic outbox, the host runs
-`RetrievalLoomRetriever.drain_intents(scope)` at startup and periodically, using
+`RetrievalLoomRetriever.drain_intents(DrainIntentsRequest(scope=scope))` at startup and periodically, using
 one serialized projector per tenant/namespace. Each bounded page reads current
 authoritative versions, refreshes the RetrievalLoom projection and only then
 acknowledges the intent. Failures leave intents pending. This is a local

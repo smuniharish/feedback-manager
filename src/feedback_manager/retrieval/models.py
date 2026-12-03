@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from feedback_manager.core._types import Identifier, JsonObject
@@ -63,4 +65,17 @@ class RetrievalResult(BaseModel):
         )
 
 
-__all__ = ["RetrievalRequest", "RetrievalResult", "RetrievedArtifact"]
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DrainIntentsRequest:
+    """One bounded page of projection intents for `RetrievalLoomRetriever.drain_intents`.
+
+    Attributes:
+        scope: The tenant and namespace whose outbox is drained.
+        limit: The most intents applied, from 1 to 1000.
+    """
+
+    scope: TenantScope
+    limit: int = 100
+
+
+__all__ = ["DrainIntentsRequest", "RetrievalRequest", "RetrievalResult", "RetrievedArtifact"]

@@ -21,6 +21,8 @@ from feedback_manager import (
     FeedbackTarget,
     FeedbackTargetType,
     FeedbackValidationError,
+    HumanInputRequest,
+    HumanResponseRequest,
 )
 from feedback_manager.integrations.frameworks.langchain import (
     INTERRUPT_KEY,
@@ -186,12 +188,16 @@ class TestHumanInTheLoopBridge:
         snapshot = await graph.aget_state(config)
 
         request = await bridge.request(
-            target=TARGET,
-            interrupt=pending,
-            execution_context=execution_context_from_snapshot(snapshot),
-            metadata={"queue": "refunds"},
+            HumanInputRequest(
+                target=TARGET,
+                interrupt=pending,
+                execution_context=execution_context_from_snapshot(snapshot),
+                metadata={"queue": "refunds"},
+            )
         )
-        resolved = await bridge.resolve(request.feedback_id, response="approve", approved=True)
+        resolved = await bridge.resolve(
+            HumanResponseRequest(feedback_id=request.feedback_id, response="approve", approved=True)
+        )
         result = await graph.ainvoke(bridge.resume_command("approve"), config=config)
 
         assert request.source == FeedbackSource.SYSTEM
@@ -201,32 +207,43 @@ class TestHumanInTheLoopBridge:
         assert resolved.status is FeedbackStatus.RESOLVED
         assert resolved.resolution == {"response": "approve", "approved": True}
         assert result == {"answer": "approve"}
-        assert await bridge.resolve(request.feedback_id, response="approve") == resolved
+        assert (
+            await bridge.resolve(
+                HumanResponseRequest(feedback_id=request.feedback_id, response="approve")
+            )
+            == resolved
+        )
 
     async def test_rejection_and_conflicting_decisions(self) -> None:
         manager = FeedbackManager()
         bridge = LangGraphHumanInTheLoopBridge(manager)
-        request = await bridge.request(target=TARGET, prompt="ship it?")
+        request = await bridge.request(HumanInputRequest(target=TARGET, prompt="ship it?"))
 
         rejected = await bridge.resolve(
-            request.feedback_id, response={"why": "risky"}, approved=False
+            HumanResponseRequest(
+                feedback_id=request.feedback_id, response={"why": "risky"}, approved=False
+            )
         )
 
         assert rejected.status is FeedbackStatus.REJECTED
         assert rejected.resolution == {"response": {"why": "risky"}, "approved": False}
         with pytest.raises(FeedbackLifecycleError):
-            await bridge.resolve(request.feedback_id, response="ok", approved=True)
+            await bridge.resolve(
+                HumanResponseRequest(feedback_id=request.feedback_id, response="ok", approved=True)
+            )
 
     @pytest.mark.parametrize("advanced_to", ["acknowledge", "mark_handled"])
     async def test_resolve_continues_from_wherever_the_request_is(self, advanced_to: str) -> None:
         manager = FeedbackManager()
         bridge = LangGraphHumanInTheLoopBridge(manager)
-        request = await bridge.request(target=TARGET, prompt="ok?")
+        request = await bridge.request(HumanInputRequest(target=TARGET, prompt="ok?"))
         await manager.acknowledge(request.feedback_id)
         if advanced_to == "mark_handled":
             await manager.mark_handled(request.feedback_id)
 
-        resolved = await bridge.resolve(request.feedback_id, response="yes")
+        resolved = await bridge.resolve(
+            HumanResponseRequest(feedback_id=request.feedback_id, response="yes")
+        )
 
         assert resolved.status is FeedbackStatus.RESOLVED
         assert resolved.resolution == {"response": "yes", "approved": None}
@@ -236,26 +253,30 @@ class TestHumanInTheLoopBridge:
         pending = Interrupt(value="approve?", id="interrupt-1")
 
         with pytest.raises(FeedbackValidationError, match="interrupt or a prompt"):
-            await bridge.request(target=TARGET)
+            await bridge.request(HumanInputRequest(target=TARGET))
         with pytest.raises(FeedbackValidationError, match="does not match"):
             await bridge.request(
-                target=TARGET,
-                interrupt=pending,
-                execution_context=ExecutionContext(interrupt_id="interrupt-2"),
+                HumanInputRequest(
+                    target=TARGET,
+                    interrupt=pending,
+                    execution_context=ExecutionContext(interrupt_id="interrupt-2"),
+                )
             )
         with pytest.raises(FeedbackNotFoundError):
-            await bridge.resolve(uuid4(), response="yes")
+            await bridge.resolve(HumanResponseRequest(feedback_id=uuid4(), response="yes"))
 
     async def test_structured_json_prompts_are_preserved(self) -> None:
         bridge = LangGraphHumanInTheLoopBridge(FeedbackManager())
         pending = Interrupt(value="ignored", id="interrupt-1")
 
         overridden = await bridge.request(
-            target=TARGET,
-            interrupt=pending,
-            prompt={"id": "00000000-0000-0000-0000-000000000001", "tags": ["a"]},
-            execution_context=ExecutionContext(interrupt_id="interrupt-1"),
-            idempotency_key="approval-1",
+            HumanInputRequest(
+                target=TARGET,
+                interrupt=pending,
+                prompt={"id": "00000000-0000-0000-0000-000000000001", "tags": ["a"]},
+                execution_context=ExecutionContext(interrupt_id="interrupt-1"),
+                idempotency_key="approval-1",
+            )
         )
 
         assert overridden.payload == {

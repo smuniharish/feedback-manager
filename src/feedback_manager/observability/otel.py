@@ -19,7 +19,7 @@ from feedback_manager.observability.hooks import ObservabilitySink
 from feedback_manager.observability.operations import OperationObserver
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
     from contextlib import AbstractContextManager
 
     from feedback_manager.observability.hooks import ObservabilityEvent
@@ -43,13 +43,6 @@ _OPERATIONS = frozenset(
         "learning.job",
         "learning.projection",
         "learning.retrieval",
-        "embedding.documents",
-        "embedding.query",
-        "database.vector.read",
-        "database.vector.write",
-        "database.graph.read",
-        "database.graph.write",
-        "database.artifact.read",
         "database.artifact.write",
     }
 )
@@ -84,7 +77,7 @@ class OpenTelemetryObservabilitySink(ObservabilitySink, OperationObserver):
         return self._observe(name)
 
     @contextmanager
-    def _observe(self, name: str) -> Iterator[None]:
+    def _observe(self, name: str) -> Generator[None]:
         name = name if name in _OPERATIONS else "operation.other"
         started = perf_counter()
         outcome = "ok"

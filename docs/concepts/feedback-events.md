@@ -5,18 +5,25 @@ who sent it, what kind of feedback it is, what it is about, and where in an
 execution it happened.
 
 ```python
-from feedback_manager import ExecutionContext, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    ExecutionContext,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 
 feedback = await manager.submit(
-    source="human",                                   # who
-    category="correction",                            # what kind
-    target=FeedbackTarget(                            # about what
-        type=FeedbackTargetType.GENERATION, id="gen-42"
-    ),
-    payload={"corrected_text": "Canberra is the capital of Australia."},
-    execution_context=ExecutionContext(               # where
-        thread_id="support-7", run_id="run-901", node_id="answer"
-    ),
+    SubmitFeedbackRequest(
+        source="human",
+        category="correction",
+        target=FeedbackTarget(                            # about what
+            type=FeedbackTargetType.GENERATION, id="gen-42"
+        ),
+        payload={"corrected_text": "Canberra is the capital of Australia."},
+        execution_context=ExecutionContext(               # where
+            thread_id="support-7", run_id="run-901", node_id="answer"
+        ),
+    )
 )
 ```
 

@@ -17,6 +17,7 @@ from feedback_manager import (
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
 from feedback_manager.routing import DefaultFeedbackRouter, RoutingRule
@@ -59,11 +60,13 @@ async def main() -> None:
     for generation_id, answer in ANSWERS.items():
         verdict = judge(answer)
         await manager.submit(
-            source=FeedbackSource.EVALUATOR,
-            category=FeedbackCategory.QUALITY,
-            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=generation_id),
-            payload=verdict,
-            metadata={"evaluator": "factuality-judge-v1"},
+            SubmitFeedbackRequest(
+                source=FeedbackSource.EVALUATOR,
+                category=FeedbackCategory.QUALITY,
+                target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=generation_id),
+                payload=verdict,
+                metadata={"evaluator": "factuality-judge-v1"},
+            )
         )
         print(f"{generation_id}: score={verdict['score']} ({verdict['critique']})")
 

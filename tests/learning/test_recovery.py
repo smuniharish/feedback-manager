@@ -6,7 +6,14 @@ import pytest
 
 from examples.sqlite_artifact_repository import SQLiteArtifactRepository
 from examples.sqlite_feedback_store import SQLiteFeedbackStore
-from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    CloseFeedbackRequest,
+    ExecutionContext,
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.assessment import (
     AssessmentEvidence,
     AssessmentStatus,
@@ -17,8 +24,10 @@ from feedback_manager.experience import ExecutionExperience
 from feedback_manager.learning import (
     ArtifactScope,
     ArtifactStatus,
+    AssessmentJobRequest,
     ContextScopeResolver,
     Evidence,
+    RecoverAssessmentsRequest,
     UnsupportedCapabilityError,
 )
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
@@ -28,7 +37,7 @@ from feedback_manager.storage.artifacts import ArtifactQuery
 from feedback_manager.storage.assessment import SQLiteAssessmentRepository
 from feedback_manager.storage.experience import SQLiteExperienceRepository
 from feedback_manager.storage.payload import PayloadScope
-from tests.learning.test_retrieval import active_artifact, next_version
+from tests.learning._artifacts import active_artifact, next_version
 
 TARGET = FeedbackTarget(type=FeedbackTargetType.RUN, id="run")
 SCOPE = ArtifactScope(tenant_id="tenant", agent_id="agent")
@@ -72,11 +81,13 @@ async def test_crash_between_feedback_commit_and_notification_recovers(tmp_path)
     # Commit feedback without a learning subscriber: this is the notification gap.
     manager = FeedbackManager(store=feedback, learning=False)
     event = await manager.submit(
-        source="human",
-        category="correction",
-        target=TARGET,
-        payload={"correction": "Validate tool results"},
-        execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent", run_id="run"),
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=TARGET,
+            payload={"correction": "Validate tool results"},
+            execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent", run_id="run"),
+        )
     )
     experience_path, assessment_path = tmp_path / "experiences.db", tmp_path / "assessments.db"
     experiences = SQLiteExperienceRepository(experience_path)
@@ -104,7 +115,11 @@ async def test_crash_between_feedback_commit_and_notification_recovers(tmp_path)
     assert await learner.drain() == 1
     assert not (await artifacts.query(ArtifactQuery(scope=SCOPE))).artifacts
     await learner.enqueue_assessment(
-        event.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+        AssessmentJobRequest(
+            feedback_id=event.feedback_id,
+            assessment_id=assessment.assessment_id,
+            assessment_version=assessment.version,
+        )
     )
     await jobs.close()
     await artifacts.close()
@@ -133,7 +148,7 @@ async def test_crash_between_feedback_commit_and_notification_recovers(tmp_path)
     assert learned.source_feedback_ids == (event.feedback_id,)
     assert await learner.recover() == 0
     # Rejection committed while learning is offline also recovers.
-    await manager.reject(event.feedback_id, reason="withdrawn")
+    await manager.reject(CloseFeedbackRequest(feedback_id=event.feedback_id, reason="withdrawn"))
     await jobs.close()
     await artifacts.close()
     await experiences.close()
@@ -175,11 +190,13 @@ async def test_accepted_decision_without_job_recovers_after_restart(tmp_path):
     paths = {name: tmp_path / f"{name}.db" for name in ("feedback", "artifacts", "jobs", "e", "a")}
     manager = FeedbackManager(store=SQLiteFeedbackStore(paths["feedback"]), learning=False)
     event = await manager.submit(
-        source="human",
-        category="correction",
-        target=TARGET,
-        payload={"correction": "Validate tool results"},
-        execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent", run_id="run"),
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=TARGET,
+            payload={"correction": "Validate tool results"},
+            execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent", run_id="run"),
+        )
     )
     experiences = SQLiteExperienceRepository(paths["e"])
     assessments = SQLiteAssessmentRepository(paths["a"])
@@ -204,9 +221,15 @@ async def test_accepted_decision_without_job_recovers_after_restart(tmp_path):
     learner = restarted.background_learner
     assert learner is not None
     try:
-        assert await learner.recover_assessments(assessments) == 1
+        assert (
+            await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))
+            == 1
+        )
         assert await jobs.checkpoint("default:assessment-decisions") == "1"
-        assert await learner.recover_assessments(assessments) == 0
+        assert (
+            await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))
+            == 0
+        )
         assert await learner.drain() == 1
         page = await artifacts.query(ArtifactQuery(scope=SCOPE))
         assert [item.source_feedback_ids for item in page.artifacts] == [(event.feedback_id,)]

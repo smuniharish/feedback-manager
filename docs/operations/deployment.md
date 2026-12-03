@@ -40,7 +40,7 @@ kubectl logs job/feedback-manager-learning-smoke
 The smoke manifest uses `emptyDir` intentionally: it tests execution, not cluster
 durability. For persisted state, replace the `state` volume with an
 application-managed `ReadWriteOnce` PVC on a filesystem suitable for SQLite WAL
-and, only if you separately configure the legacy LadybugDB adapter, its database.
+and, if you configure RetrievalLoom's LadybugDB graph store, its database.
 Ensure UID/GID 10001 can write it. Set Job parallelism to one and do not schedule
 competing writer jobs against the same database.
 
@@ -50,9 +50,9 @@ registry credentials, storage class, resource limits and backups for your cluste
 
 ## Scaling and health
 
-- The legacy embedded LadybugDB adapter is single-writer. Multiple writer pods on
-  a shared volume are not supported. Use an application-supplied network graph
-  provider for that topology.
+- An embedded LadybugDB graph store is single-writer. Multiple writer pods on
+  a shared volume are not supported. Use a networked RetrievalLoom graph store
+  for that topology.
 - SQLite feedback/artifacts/jobs are a complete **single-host example**, not a
   distributed coordination system. Back up state consistently and retain change
   journals until their consumers have checkpointed them.

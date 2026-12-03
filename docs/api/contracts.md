@@ -21,13 +21,11 @@ function in `FunctionScopeResolver`.
 | `ProvenanceProvider` | Provenance resolution, such as agxai | |
 | `ObservabilitySink`, `OperationObserver` | Events, metrics, and traces | |
 | `ArtifactRepository` | Learned artifact persistence | `ArtifactRepositoryContract` |
-| `VectorStore` | Vector projections | `VectorStoreContract` |
-| `GraphStore` | Graph projections | `GraphStoreContract` |
 | `LearningJobStore` | Background learning jobs | `LearningJobStoreContract` |
-| `EmbeddingProvider` | Embeddings | `EmbeddingProviderContract` |
 | `ScopeResolver` | Artifact scope for background learning | |
 | `ArtifactLearner`, `LearningValidationPolicy` | Learning and validation | |
 | `LearnedArtifactRetriever` | Retrieval | |
+| RetrievalLoom components (vector, graph, embedding, and the rest) | Retrieval indexes and models, through `RetrievalLoomRetriever(setup=...)` | `retrievalloom.testing` |
 | `FrameworkAdapter` | Agent framework integration | |
 
 Run the contract tests from [`feedback_manager.testing`](testing.md) against

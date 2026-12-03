@@ -98,15 +98,15 @@ test the skills, so you can leave them out.
     ```
 
     ```text
-    PASS  Python 3.12.16 (3.12 through 3.14 required)
-    PASS  feedback-manager 0.2.0 (0.2.x expected by this skill)
-    PASS  agxai 1.0.3 (>=1.0.3,<2 required)
-    PASS  pydantic 2.14.3 (>=2.14.3,<3 required)
-    PASS  retrievalloom 0.2.0 (>=0.2.0,<0.3 required)
-    PASS  structlog 26.1.0 (>=26.1.0,<27 required)
-    PASS  langchain-core 1.7.6 (>=1.7.6,<2 required)
-    PASS  langgraph 1.2.20 (>=1.2.20,<2 required)
-    INFO  optional integrations: lancedb 0.41.0, ladybug 0.22.1, opentelemetry-sdk 1.45.2
+    PASS  Python 3.12.16 (<3.15,>=3.12 required)
+    PASS  feedback-manager 0.2.0
+    PASS  agxai 2.0.1 (<3,>=2.0.1 required)
+    PASS  pydantic 2.14.4 (<3,>=2.14.4 required)
+    PASS  retrievalloom 1.0.0 (<2,>=1.0.0 required)
+    PASS  structlog 26.1.0 (<27,>=26.1.0 required)
+    PASS  langchain-core 1.8.5 (<2,>=1.8.5 required)
+    PASS  langgraph 1.2.25 (<2,>=1.2.25 required)
+    INFO  optional extras: lancedb, ladybugdb, otel, postgres
     PASS  submit stores, correlates by thread, and deduplicates retries
     PASS  lifecycle rejects illegal moves and records the resolution
     PASS  a custom agent's tool failure is recorded once and still propagates

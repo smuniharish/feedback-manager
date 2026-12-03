@@ -144,7 +144,11 @@ def test_embedding_space_identity_includes_revision_and_instructions() -> None:
     assert same.space_id == space.space_id
     assert space.model_copy(update={"revision": "v2"}).space_id != space.space_id
     assert space.model_copy(update={"query_instruction": "other:"}).space_id != space.space_id
+    invalid: dict[str, object] = {
+        "provider": "provider",
+        "model": "model",
+        "revision": "v1",
+        "dimensions": 0,
+    }
     with pytest.raises(ValidationError):
-        EmbeddingSpace.model_validate(
-            {"provider": "provider", "model": "model", "revision": "v1", "dimensions": 0}
-        )
+        EmbeddingSpace.model_validate(invalid)

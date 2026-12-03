@@ -3,7 +3,13 @@ from uuid import uuid4
 
 import pytest
 
-from feedback_manager import ExecutionContext, FeedbackManager, FeedbackQuery
+from feedback_manager import (
+    CloseFeedbackRequest,
+    ExecutionContext,
+    FeedbackManager,
+    FeedbackQuery,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.core.targets import FeedbackTarget, FeedbackTargetType
 from feedback_manager.errors import (
     FeedbackNotFoundError,
@@ -18,22 +24,34 @@ async def test_tenant_idempotency_and_query():
     manager = FeedbackManager(learning=False)
     alice, bob = manager.for_tenant("alice"), manager.for_tenant("bob")
     first = await alice.submit(
-        source="human", category="rating", target=TARGET, idempotency_key="same"
+        SubmitFeedbackRequest(
+            source="human", category="rating", target=TARGET, idempotency_key="same"
+        )
     )
     second = await bob.submit(
-        source="human", category="rating", target=TARGET, idempotency_key="same"
+        SubmitFeedbackRequest(
+            source="human", category="rating", target=TARGET, idempotency_key="same"
+        )
     )
     unscoped = await manager.submit(
-        source="human", category="rating", target=TARGET, idempotency_key="same"
+        SubmitFeedbackRequest(
+            source="human", category="rating", target=TARGET, idempotency_key="same"
+        )
     )
     assert len({first.feedback_id, second.feedback_id, unscoped.feedback_id}) == 3
     assert (
-        await alice.submit(source="human", category="rating", target=TARGET, idempotency_key="same")
+        await alice.submit(
+            SubmitFeedbackRequest(
+                source="human", category="rating", target=TARGET, idempotency_key="same"
+            )
+        )
         == first
     )
     assert (
         await manager.submit(
-            source="human", category="rating", target=TARGET, idempotency_key="same"
+            SubmitFeedbackRequest(
+                source="human", category="rating", target=TARGET, idempotency_key="same"
+            )
         )
         == unscoped
     )
@@ -50,23 +68,34 @@ async def test_tenant_idempotency_and_query():
 async def test_tenant_lifecycle_never_mutates_foreign_feedback():
     manager = FeedbackManager(learning=False)
     owner, stranger = manager.for_tenant("owner"), manager.for_tenant("stranger")
-    event = await owner.submit(source="human", category="rating", target=TARGET)
-    for action in (
-        stranger.acknowledge,
-        stranger.mark_handled,
-        stranger.resolve,
-        stranger.reject,
-        stranger.cancel,
-        stranger.expire,
+    event = await owner.submit(
+        SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
+    )
+    close = CloseFeedbackRequest(feedback_id=event.feedback_id)
+    for attempt in (
+        stranger.acknowledge(event.feedback_id),
+        stranger.mark_handled(event.feedback_id),
+        stranger.resolve(close),
+        stranger.reject(close),
+        stranger.cancel(close),
+        stranger.expire(event.feedback_id),
     ):
         with pytest.raises(FeedbackNotFoundError):
-            await action(event.feedback_id)
+            await attempt
     await owner.acknowledge(event.feedback_id)
     await owner.mark_handled(event.feedback_id)
-    resolved = await owner.resolve(event.feedback_id, resolution={"answer": "done"})
+    resolved = await owner.resolve(
+        CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"answer": "done"})
+    )
     assert resolved.resolution == {"answer": "done"}
-    for action in (owner.reject, owner.cancel, owner.expire):
-        fresh = await owner.submit(source="human", category="rating", target=TARGET)
+    for action in (
+        lambda feedback_id: owner.reject(CloseFeedbackRequest(feedback_id=feedback_id)),
+        lambda feedback_id: owner.cancel(CloseFeedbackRequest(feedback_id=feedback_id)),
+        owner.expire,
+    ):
+        fresh = await owner.submit(
+            SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
+        )
         assert (await action(fresh.feedback_id)).feedback_id == fresh.feedback_id
 
 
@@ -81,21 +110,25 @@ async def test_invalid_scope_and_untrusted_store():
     scoped = manager.for_tenant("tenant")
     with pytest.raises(FeedbackValidationError, match="another tenant"):
         await scoped.submit(
+            SubmitFeedbackRequest(
+                source="human",
+                category="rating",
+                target=TARGET,
+                execution_context=ExecutionContext(tenant_id="other"),
+            )
+        )
+    event = await scoped.submit(
+        SubmitFeedbackRequest(
             source="human",
             category="rating",
             target=TARGET,
-            execution_context=ExecutionContext(tenant_id="other"),
+            execution_context=ExecutionContext(run_id="run"),
         )
-    event = await scoped.submit(
-        source="human",
-        category="rating",
-        target=TARGET,
-        execution_context=ExecutionContext(run_id="run"),
     )
     assert event.execution_context is not None
     assert event.execution_context.tenant_id == "tenant"
     foreign = await manager.for_tenant("other").submit(
-        source="human", category="rating", target=TARGET
+        SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
     )
     with (
         patch.object(manager, "query", return_value=[foreign]),
@@ -107,7 +140,9 @@ async def test_invalid_scope_and_untrusted_store():
         pytest.raises(FeedbackStoreError, match="another tenant"),
     ):
         await scoped.submit(
-            source="human", category="rating", target=TARGET, idempotency_key="replay"
+            SubmitFeedbackRequest(
+                source="human", category="rating", target=TARGET, idempotency_key="replay"
+            )
         )
 
 
@@ -119,8 +154,12 @@ async def test_scoped_delivery():
     receive = AsyncMock()
     subscription = tenant.subscribe(receive)
     stream = tenant.stream()
-    await manager.for_tenant("foreign").submit(source="human", category="rating", target=TARGET)
-    mine = await tenant.submit(source="human", category="rating", target=TARGET)
+    await manager.for_tenant("foreign").submit(
+        SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
+    )
+    mine = await tenant.submit(
+        SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
+    )
     assert await anext(stream) == mine
     receive.assert_awaited_once_with(mine)
     subscription.cancel()

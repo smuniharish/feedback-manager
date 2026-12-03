@@ -26,9 +26,9 @@ async def test_overhead_script_reports_bounded_latency_for_every_scenario(capsys
 
     results = {result.name: result for result in await script.main(runs=30, warmup=5, lessons=5)}
 
-    expected = {"submit", "submit+learning", "lifecycle", "retrieve:structured"}
+    expected = {"submit", "submit+learning", "lifecycle", "retrieve:keyword"}
     if importlib.util.find_spec("lancedb") is not None:
-        expected.add("retrieve:hybrid")
+        expected.add("retrieve:dense")
     assert set(results) == expected
     for result in results.values():
         assert 0 < result.p50_ms <= result.p95_ms <= result.p99_ms

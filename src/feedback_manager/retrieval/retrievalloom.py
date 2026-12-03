@@ -24,13 +24,25 @@ from feedback_manager.learning.models import (
 from feedback_manager.learning.scope import is_applicable
 from feedback_manager.learning.validation import DefaultLearningValidationPolicy
 from feedback_manager.observability.operations import operation
+from feedback_manager.retrieval._guard import ArtifactGuard
 from feedback_manager.retrieval.base import LearnedArtifactRetriever
-from feedback_manager.retrieval.models import RetrievalRequest, RetrievalResult, RetrievedArtifact
-from feedback_manager.retrieval.structured import StructuredRetriever
+from feedback_manager.retrieval.models import (
+    DrainIntentsRequest,
+    RetrievalRequest,
+    RetrievalResult,
+    RetrievedArtifact,
+)
 from feedback_manager.storage.artifacts.base import ArtifactQuery, ArtifactRepository
 
 if TYPE_CHECKING:
-    from retrievalloom import FilterExpression, GraphRepresentation, RetrievalEngine, Scope
+    from retrievalloom import (
+        EngineConfig,
+        EngineSetup,
+        FilterExpression,
+        GraphRepresentation,
+        RetrievalEngine,
+        Scope,
+    )
     from retrievalloom.domain.inputs import Representation
     from retrievalloom.domain.retrieval import Evidence as LoomEvidence
 
@@ -48,10 +60,21 @@ _DEFAULT_PROJECTION_TTL = timedelta(seconds=30)
 _WORD = re.compile(r"\w+", re.UNICODE)
 
 
-def _create_owned_engine(graph_depth: int = 0) -> RetrievalEngine:
+def default_engine_config(*, graph_depth: int = 0, dense: bool = False) -> EngineConfig:
+    """Return the RetrievalLoom configuration feedback-manager uses for its own engine.
+
+    Lifecycle rounds run inline, reranking is off, and tenant bounds allow the
+    largest retrieval request feedback-manager accepts. ``dense`` enables the vector
+    channel, which needs an embedding model in ``Components``; ``graph_depth``
+    enables the graph channel at that depth. Adjust the result with
+    ``model_copy`` and pass it to ``RetrievalLoomRetriever`` in an ``EngineSetup``.
+    """
+    if not 0 <= graph_depth <= _MAX_GRAPH_DEPTH:
+        raise ValueError(f"graph_depth must be between 0 and {_MAX_GRAPH_DEPTH}")
     from resourcera import ResourceConfig
     from retrievalloom import (
         ChannelsConfig,
+        EngineConfig,
         GraphChannelConfig,
         IndexChannelConfig,
         LifecycleConfig,
@@ -60,14 +83,13 @@ def _create_owned_engine(graph_depth: int = 0) -> RetrievalEngine:
         RerankingConfig,
         RetrievalConfig,
         TenantPolicy,
-        create_retrieval_engine,
     )
 
-    return create_retrieval_engine(
+    return EngineConfig(
         lifecycle=LifecycleConfig(background=False),
         retrieval=RetrievalConfig(
             channels=ChannelsConfig(
-                index=IndexChannelConfig(dense=MethodConfig(enabled=False)),
+                index=IndexChannelConfig(dense=MethodConfig(enabled=dense)),
                 graph=(
                     GraphChannelConfig(enabled=True, depth=graph_depth)
                     if graph_depth
@@ -89,6 +111,7 @@ def _create_owned_engine(graph_depth: int = 0) -> RetrievalEngine:
 @dataclass(slots=True)
 class _CandidateAccumulator:
     artifact: LearnedArtifact
+    confidence: float
     evidence: dict[str, LoomEvidence] = field(default_factory=dict)
     score: float = 0.0
 
@@ -101,10 +124,16 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
     scope, applicability, assessment and review eligibility before it is returned.
 
     Graph expansion uses RetrievalLoom's native graph channel, whose depth is fixed
-    by engine configuration. ``graph_depth`` configures the owned engine; a
-    caller-owned engine supplies its own ``GraphChannelConfig``. A request's
+    by engine configuration. ``graph_depth`` configures the default owned engine;
+    a caller ``setup`` or engine supplies its own ``GraphChannelConfig``. A request's
     nonzero ``graph_depth`` must equal the engine's configured depth, and zero
     disables the graph channel for that request.
+
+    Pass ``setup`` to have the retriever create, own and close an engine built from
+    your RetrievalLoom ``EngineSetup``: any ``Components`` (embedding model, vector
+    or graph store, reranker, cache, metadata store) and ``Resources``. Start from
+    ``default_engine_config()`` to keep feedback-manager's defaults. Pass ``engine``
+    instead to share an engine whose lifecycle you manage.
 
     The owned engine keeps its projection in this process's memory. Over a
     durable artifact repository, which other processes may also write, each
@@ -121,6 +150,7 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         repository: ArtifactRepository,
         *,
         engine: RetrievalEngine | None = None,
+        setup: EngineSetup | None = None,
         graph_depth: int = 0,
         projection_ttl: timedelta | None = _DEFAULT_PROJECTION_TTL,
         validation_policy: LearningValidationPolicy | None = None,
@@ -131,8 +161,11 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
             raise ValueError(f"graph_depth must be between 0 and {_MAX_GRAPH_DEPTH}")
         if projection_ttl is not None and projection_ttl <= timedelta(0):
             raise ValueError("projection_ttl must be positive or None")
-        if engine is not None and graph_depth:
-            raise ValueError("configure graph depth on the caller-owned RetrievalLoom engine")
+        if engine is not None and setup is not None:
+            raise ValueError("pass either a RetrievalLoom engine or an engine setup, not both")
+        if (engine is not None or setup is not None) and graph_depth:
+            raise ValueError("configure graph depth in the RetrievalLoom engine configuration")
+        self.setup = setup
         self.repository = repository
         self._graph_depth = graph_depth
         self._owns_engine = engine is None
@@ -145,11 +178,7 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
             if validation_policy is not None
             else DefaultLearningValidationPolicy()
         )
-        self._guard = StructuredRetriever(
-            repository,
-            validation_policy=self.validation_policy,
-            assessment_verifier=assessment_verifier,
-        )
+        self._guard = ArtifactGuard(repository, assessment_verifier=assessment_verifier)
         self._initialization_lock = asyncio.Lock()
         self._projection_lock = asyncio.Lock()
         self._indexed_scopes: set[str] = set()
@@ -171,8 +200,9 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
     async def index(self, artifact: LearnedArtifact) -> None:
         """Refresh one artifact's current searchable projection."""
         await self._ensure_open()
-        async with self._projection_lock:
-            await self._index(artifact)
+        with operation(self.observer, "learning.projection"):
+            async with self._projection_lock:
+                await self._index(artifact)
 
     async def project(self, artifact: LearnedArtifact) -> None:
         """Invalidate a scope projection so retrieval can rebuild it from current records."""
@@ -182,8 +212,9 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         self._indexed_scopes.discard(key)
         self._indexed_artifacts.pop(key, None)
 
-    async def drain_intents(self, scope: TenantScope, *, limit: int = 100) -> int:
+    async def drain_intents(self, request: DrainIntentsRequest) -> int:
         """Apply and acknowledge one bounded page of atomic artifact projection intents."""
+        scope, limit = request.scope, request.limit
         if not self.repository.atomic_projection_intents:
             raise UnsupportedCapabilityError("artifact repository has no projection outbox")
         if not 1 <= limit <= 1000:
@@ -191,6 +222,16 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         await self._ensure_open()
         engine = self._require_engine()
         retrieval_scope = _retrieval_scope(scope)
+        with operation(self.observer, "learning.projection"):
+            return await self._drain(scope, retrieval_scope, engine, limit)
+
+    async def _drain(
+        self,
+        scope: TenantScope,
+        retrieval_scope: Scope,
+        engine: RetrievalEngine,
+        limit: int,
+    ) -> int:
         async with self._projection_lock:
             intents = await self.repository.pending_projections(scope, limit=limit)
             if len(intents) > limit:
@@ -226,8 +267,9 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         """Rebuild one tenant namespace from authoritative artifact snapshots."""
         await self._ensure_open()
         retrieval_scope = _retrieval_scope(scope)
-        async with self._projection_lock:
-            active_artifacts = await self._rebuild(scope, retrieval_scope)
+        with operation(self.observer, "learning.projection"):
+            async with self._projection_lock:
+                active_artifacts = await self._rebuild(scope, retrieval_scope)
         return len(active_artifacts)
 
     async def retrieve(self, request: RetrievalRequest) -> RetrievalResult:
@@ -248,26 +290,31 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         scope = _retrieval_scope(request.scope)
         with operation(self.observer, "learning.retrieval"):
             if self.repository.atomic_projection_intents:
-                await self.drain_intents(request.scope)
+                await self.drain_intents(DrainIntentsRequest(scope=request.scope))
             if not self._fresh(scope.key):
-                async with self._projection_lock:
-                    if not self._fresh(scope.key):
-                        await self._rebuild(request.scope, scope)
+                with operation(self.observer, "learning.projection"):
+                    async with self._projection_lock:
+                        if not self._fresh(scope.key):
+                            await self._rebuild(request.scope, scope)
             from retrievalloom import ResultStatus, RetrievalExecutionConfig
+            from retrievalloom import RetrievalRequest as LoomRetrievalRequest
 
             response = await self._require_engine().retrieve(
-                request.task,
-                scope=scope,
-                filters=_filters(request),
-                top_k=request.max_candidates,
-                config=RetrievalExecutionConfig(
-                    include_candidates=True,
-                    graph=bool(request.graph_depth) if graph_enabled else None,
-                ),
+                LoomRetrievalRequest(
+                    query=request.task,
+                    scope=scope,
+                    filters=_filters(request),
+                    top_k=request.max_candidates,
+                    execution=RetrievalExecutionConfig(
+                        include_candidates=True,
+                        graph=bool(request.graph_depth) if graph_enabled else None,
+                    ),
+                )
             )
             if len(response.evidence) > request.max_candidates:
                 raise LearningScopeError("RetrievalLoom exceeded the requested candidate bound")
             grouped: dict[UUID, _CandidateAccumulator] = {}
+            rejected: set[tuple[UUID, int]] = set()
             for evidence in response.evidence:
                 for source in evidence.sources:
                     if source.scope != scope:
@@ -278,10 +325,17 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
                             "RetrievalLoom returned an invalid artifact source"
                         )
                     artifact_id, version = identity
-                    artifact = await self._current(request, artifact_id, version)
-                    if artifact is None:
+                    entry = grouped.get(artifact_id)
+                    if entry is None:
+                        if identity in rejected:
+                            continue
+                        current = await self._current(request, artifact_id, version)
+                        if current is None:
+                            rejected.add(identity)
+                            continue
+                        entry = grouped[artifact_id] = _CandidateAccumulator(*current)
+                    elif entry.artifact.version != version:
                         continue
-                    entry = grouped.setdefault(artifact_id, _CandidateAccumulator(artifact))
                     entry.evidence[evidence.evidence_id] = evidence
                     entry.score = max(entry.score, evidence.score)
 
@@ -323,7 +377,7 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
             if self.engine is None or (
                 self.engine.state is EngineState.CLOSED and self._owns_engine
             ):
-                self.engine = _create_owned_engine(self._graph_depth)
+                self.engine = self._create_engine()
                 self._indexed_scopes.clear()
                 self._indexed_artifacts.clear()
             engine = self._require_engine()
@@ -333,6 +387,14 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
                 raise UnsupportedCapabilityError(
                     f"RetrievalLoom engine is not usable: {engine.state}"
                 )
+
+    def _create_engine(self) -> RetrievalEngine:
+        from retrievalloom import EngineSetup, create_retrieval_engine
+
+        setup = self.setup or EngineSetup(
+            config=default_engine_config(graph_depth=self._graph_depth)
+        )
+        return create_retrieval_engine(setup)
 
     def _require_engine(self) -> RetrievalEngine:
         if self.engine is None:
@@ -388,7 +450,7 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
             cursor = page.next_cursor
 
     async def _index(self, artifact: LearnedArtifact) -> None:
-        from retrievalloom import TextRepresentation
+        from retrievalloom import IngestionRequest, TextRepresentation
         from retrievalloom.domain.inputs import DocumentInput
 
         engine = self._require_engine()
@@ -405,15 +467,17 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         if self._graph_channel()[0]:
             representations.append(_graph_representation(artifact))
         report = await engine.ingest(
-            [
-                DocumentInput(
-                    _id=document_id,
-                    scope=scope,
-                    metadata=_metadata(artifact),
-                    representations=representations,
-                )
-            ],
-            scope=scope,
+            IngestionRequest(
+                documents=(
+                    DocumentInput(
+                        _id=document_id,
+                        scope=scope,
+                        metadata=_metadata(artifact),
+                        representations=representations,
+                    ),
+                ),
+                scope=scope,
+            )
         )
         if any(document.error is not None for document in report.documents):
             raise LearningScopeError("RetrievalLoom could not index the current artifact")
@@ -422,7 +486,7 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
 
     async def _current(
         self, request: RetrievalRequest, artifact_id: UUID, version: int
-    ) -> LearnedArtifact | None:
+    ) -> tuple[LearnedArtifact, float] | None:
         try:
             artifact = await self.repository.get(request.scope, artifact_id)
         except ArtifactNotFoundError:
@@ -449,14 +513,14 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         decision = self.validation_policy.evaluate(artifact)
         if not decision.eligible or decision.confidence.confidence < request.min_confidence:
             return None
-        if not await self._guard.current_and_assessed(artifact):
+        # ``artifact`` is the authoritative snapshot just read, so only assessments need a recheck.
+        if not await self._guard.assessed(artifact):
             return None
-        return artifact
+        return artifact, decision.confidence.confidence
 
     def _candidate(self, entry: _CandidateAccumulator) -> RetrievedArtifact:
         artifact = entry.artifact
         evidence = tuple(entry.evidence.values())
-        decision = self.validation_policy.evaluate(artifact)
         score = min(1.0, max(0.0, entry.score))
         details = [f"RetrievalLoom evidence score: {float(item.score):.6f}" for item in evidence]
         details.extend(
@@ -467,7 +531,7 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         return RetrievedArtifact(
             artifact=artifact,
             relevance_score=score,
-            confidence_score=decision.confidence.confidence,
+            confidence_score=entry.confidence,
             evidence_count=artifact.evidence_count,
             explanation=tuple(details),
             engine_evidence=tuple(item.model_dump(mode="json") for item in evidence),
@@ -520,7 +584,9 @@ def _graph_representation(artifact: LearnedArtifact) -> GraphRepresentation:
 
     RetrievalLoom merges entities by type and key across documents, so shared
     task type, tool and workflow entities connect artifacts that apply to the same
-    context, while each artifact keeps its own identity.
+    context, while each artifact keeps its own identity. Relationships are
+    undirected so that an engine walking only outgoing edges still reaches every
+    artifact that shares a context entity.
     """
     from retrievalloom import GraphEntityInput, GraphRelationshipInput, GraphRepresentation
 
@@ -543,7 +609,10 @@ def _graph_representation(artifact: LearnedArtifact) -> GraphRepresentation:
         )
         relationships.append(
             GraphRelationshipInput(
-                source_key=artifact_key, target_key=key, relation_type=f"applies_to_{field_name}"
+                source_key=artifact_key,
+                target_key=key,
+                relation_type=f"applies_to_{field_name}",
+                directed=False,
             )
         )
     if artifact.supersedes is not None:
@@ -551,7 +620,10 @@ def _graph_representation(artifact: LearnedArtifact) -> GraphRepresentation:
         entities.append(GraphEntityInput(key=key, name=key, entity_type="artifact"))
         relationships.append(
             GraphRelationshipInput(
-                source_key=artifact_key, target_key=key, relation_type="supersedes"
+                source_key=artifact_key,
+                target_key=key,
+                relation_type="supersedes",
+                directed=False,
             )
         )
     return GraphRepresentation(
@@ -612,12 +684,14 @@ def _filters(request: RetrievalRequest) -> FilterExpression:
 async def _delete_versions(
     engine: RetrievalEngine, scope: Scope, artifact_id: UUID, through_version: int
 ) -> None:
+    from retrievalloom import DeleteRequest
+
     for start in range(1, through_version + 1, _PAGE_SIZE):
-        document_ids = [
+        document_ids = tuple(
             _document_id(artifact_id, version)
             for version in range(start, min(start + _PAGE_SIZE, through_version + 1))
-        ]
-        await engine.delete(document_ids, scope=scope)
+        )
+        await engine.delete(DeleteRequest(document_ids=document_ids, scope=scope))
 
 
 __all__ = ["RetrievalLoomRetriever"]

@@ -22,6 +22,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
     FeedbackEvent,
     FeedbackLifecycleError,
@@ -31,6 +32,9 @@ from feedback_manager import (
     FeedbackStatus,
     FeedbackTarget,
     FeedbackValidationError,
+    HumanInputRequest,
+    HumanResponseRequest,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
 from feedback_manager.integrations.frameworks.langchain import (
@@ -52,7 +56,9 @@ TARGET = FeedbackTarget(type="generation", id="gen-1")
 
 
 async def _submit(manager: FeedbackManager, **fields: Any) -> FeedbackEvent:
-    return await manager.submit(source="human", category="correction", target=TARGET, **fields)
+    return await manager.submit(
+        SubmitFeedbackRequest(source="human", category="correction", target=TARGET, **fields)
+    )
 
 
 async def test_illegal_closing_moves_do_not_persist_a_resolution() -> None:
@@ -60,7 +66,9 @@ async def test_illegal_closing_moves_do_not_persist_a_resolution() -> None:
     event = await _submit(manager)
 
     with pytest.raises(FeedbackLifecycleError):
-        await manager.resolve(event.feedback_id, resolution={"applied": True})
+        await manager.resolve(
+            CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"applied": True})
+        )
 
     stored = await manager.get(event.feedback_id)
     assert stored is not None
@@ -70,9 +78,11 @@ async def test_illegal_closing_moves_do_not_persist_a_resolution() -> None:
 async def test_repeated_moves_neither_republish_nor_overwrite(sink: RecordingSink) -> None:
     manager = FeedbackManager(observability_sink=sink)
     event = await _submit(manager)
-    await manager.reject(event.feedback_id, reason="first")
+    await manager.reject(CloseFeedbackRequest(feedback_id=event.feedback_id, reason="first"))
 
-    again = await manager.reject(event.feedback_id, reason="second")
+    again = await manager.reject(
+        CloseFeedbackRequest(feedback_id=event.feedback_id, reason="second")
+    )
 
     assert again.resolution == {"reason": "first"}
     assert sink.names == ["feedback.received", "feedback.rejected"]
@@ -80,8 +90,9 @@ async def test_repeated_moves_neither_republish_nor_overwrite(sink: RecordingSin
 
 async def test_each_terminal_status_has_its_own_event_name(sink: RecordingSink) -> None:
     manager = FeedbackManager(observability_sink=sink)
-    for close in (manager.reject, manager.cancel, manager.expire):
-        await close((await _submit(manager)).feedback_id)
+    await manager.reject(CloseFeedbackRequest(feedback_id=(await _submit(manager)).feedback_id))
+    await manager.cancel(CloseFeedbackRequest(feedback_id=(await _submit(manager)).feedback_id))
+    await manager.expire((await _submit(manager)).feedback_id)
 
     assert [name for name in sink.names if name != "feedback.received"] == [
         "feedback.rejected",
@@ -218,11 +229,13 @@ async def test_tool_capture_ignores_process_exits_and_never_masks_tool_errors() 
 async def test_resolving_an_advanced_request_succeeds() -> None:
     manager = FeedbackManager()
     bridge = LangGraphHumanInTheLoopBridge(manager)
-    request = await bridge.request(target=TARGET, prompt="ok?")
+    request = await bridge.request(HumanInputRequest(target=TARGET, prompt="ok?"))
     await manager.acknowledge(request.feedback_id)
     await manager.mark_handled(request.feedback_id)
 
-    resolved = await bridge.resolve(request.feedback_id, response="yes", approved=True)
+    resolved = await bridge.resolve(
+        HumanResponseRequest(feedback_id=request.feedback_id, response="yes", approved=True)
+    )
 
     assert resolved.status is FeedbackStatus.RESOLVED
 
@@ -261,7 +274,7 @@ def test_disabled_log_levels_are_not_rendered(
 
 async def test_empty_identifiers_are_rejected() -> None:
     with pytest.raises(FeedbackValidationError):
-        await FeedbackManager().submit(source="", category="", target=TARGET)
+        await FeedbackManager().submit(SubmitFeedbackRequest(source="", category="", target=TARGET))
 
 
 async def test_a_failing_observability_sink_does_not_fail_stored_feedback() -> None:

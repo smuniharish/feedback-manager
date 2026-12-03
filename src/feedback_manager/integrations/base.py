@@ -28,6 +28,12 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
+from feedback_manager.api.requests import (
+    CloseFeedbackRequest,
+    HumanInputRequest,
+    HumanResponseRequest,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.core.categories import FeedbackCategory
 from feedback_manager.core.context import ExecutionContext
 from feedback_manager.core.sources import FeedbackSource
@@ -36,12 +42,8 @@ from feedback_manager.errors import FeedbackNotFoundError, FeedbackValidationErr
 from feedback_manager.retrieval.base import LearnedArtifactRetriever
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from uuid import UUID
-
     from feedback_manager.api.manager import FeedbackManager
     from feedback_manager.core.events import FeedbackEvent
-    from feedback_manager.core.targets import FeedbackTarget
     from feedback_manager.retrieval.models import RetrievalRequest, RetrievalResult
 
 LEARNED_CONTEXT_HEADER = (
@@ -132,44 +134,22 @@ class HumanInTheLoopBridge[Interrupt, Resume](ABC):
     def resume_command(self, response: Any, *, interrupt_id: str | None = None) -> Resume:
         """Build the value that resumes the paused execution with ``response``."""
 
-    async def request(
-        self,
-        *,
-        target: FeedbackTarget,
-        interrupt: Interrupt | None = None,
-        prompt: Any = None,
-        execution_context: ExecutionContext | None = None,
-        category: FeedbackCategory | str = FeedbackCategory.REQUEST_FOR_HUMAN,
-        metadata: Mapping[str, Any] | None = None,
-        idempotency_key: str | None = None,
-    ) -> FeedbackEvent:
+    async def request(self, request: HumanInputRequest[Interrupt]) -> FeedbackEvent:
         """Record a pending request for a person's input.
 
         The request is ``SYSTEM`` feedback whose payload is ``{"prompt": ...}``.
         The prompt must be JSON-compatible; unsupported values are rejected.
-
-        Args:
-            target: What the person is asked about.
-            interrupt: The framework interrupt execution paused on. Its value
-                is the default prompt, and its ID is recorded as the context's
-                ``interrupt_id``.
-            prompt: What the person is asked; overrides the interrupt's value.
-            execution_context: The execution that paused.
-            category: The feedback category.
-            metadata: Application-defined details; JSON-compatible.
-            idempotency_key: Pass one to make retried requests return the
-                original record. An interrupt ID alone may not be unique: a
-                framework can reuse it for successive pauses in one step.
 
         Raises:
             FeedbackValidationError: If neither ``interrupt`` nor ``prompt`` is
                 given, if ``execution_context`` names a different interrupt,
                 or if the prompt is not JSON-compatible.
         """
-        if interrupt is None and prompt is None:
+        prompt, execution_context = request.prompt, request.execution_context
+        if request.interrupt is None and prompt is None:
             raise FeedbackValidationError("request() needs an interrupt or a prompt")
-        if interrupt is not None:
-            interrupt_id = self.interrupt_id(interrupt)
+        if request.interrupt is not None:
+            interrupt_id = self.interrupt_id(request.interrupt)
             context = execution_context or ExecutionContext()
             if context.interrupt_id not in (None, interrupt_id):
                 raise FeedbackValidationError(
@@ -178,20 +158,20 @@ class HumanInTheLoopBridge[Interrupt, Resume](ABC):
                 )
             execution_context = context.model_copy(update={"interrupt_id": interrupt_id})
             if prompt is None:
-                prompt = self.interrupt_value(interrupt)
+                prompt = self.interrupt_value(request.interrupt)
         return await self._manager.submit(
-            source=FeedbackSource.SYSTEM,
-            category=category,
-            target=target,
-            payload={"prompt": _json_value(prompt, name="prompt")},
-            metadata=metadata,
-            execution_context=execution_context,
-            idempotency_key=idempotency_key,
+            SubmitFeedbackRequest(
+                source=FeedbackSource.SYSTEM,
+                category=request.category,
+                target=request.target,
+                payload={"prompt": _json_value(prompt, name="prompt")},
+                metadata=request.metadata,
+                execution_context=execution_context,
+                idempotency_key=request.idempotency_key,
+            )
         )
 
-    async def resolve(
-        self, feedback_id: UUID, *, response: Any, approved: bool | None = None
-    ) -> FeedbackEvent:
+    async def resolve(self, request: HumanResponseRequest) -> FeedbackEvent:
         """Record a person's response and close the request.
 
         The request becomes ``REJECTED`` when ``approved`` is ``False``, and
@@ -199,28 +179,29 @@ class HumanInTheLoopBridge[Interrupt, Resume](ABC):
         as needed. Its resolution is ``{"response": ..., "approved": ...}``.
         Calling it again with the same decision returns the closed request.
 
-        Args:
-            feedback_id: The request returned by `request`.
-            response: The JSON-compatible response passed to the framework.
-            approved: Whether the person approved; ``None`` when the response
-                is not an approval decision.
-
         Raises:
             FeedbackNotFoundError: If the request does not exist.
             FeedbackLifecycleError: If the request is already closed differently.
             FeedbackValidationError: If the response is not JSON-compatible.
         """
+        feedback_id = request.feedback_id
         current = await self._manager.get(feedback_id)
         if current is None:
             raise FeedbackNotFoundError("unknown feedback event", feedback_id=feedback_id)
-        resolution = {"response": _json_value(response, name="response"), "approved": approved}
-        if approved is False:
-            return await self._manager.reject(feedback_id, resolution=resolution)
+        close = CloseFeedbackRequest(
+            feedback_id=feedback_id,
+            resolution={
+                "response": _json_value(request.response, name="response"),
+                "approved": request.approved,
+            },
+        )
+        if request.approved is False:
+            return await self._manager.reject(close)
         if current.status is FeedbackStatus.RECEIVED:
             current = await self._manager.acknowledge(feedback_id)
         if current.status is FeedbackStatus.ACKNOWLEDGED:
             await self._manager.mark_handled(feedback_id)
-        return await self._manager.resolve(feedback_id, resolution=resolution)
+        return await self._manager.resolve(close)
 
 
 def render_learned_context(result: RetrievalResult) -> str:

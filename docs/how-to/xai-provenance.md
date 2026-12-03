@@ -32,17 +32,25 @@ its latest decision and the evidence behind it.
 ```python
 from langchain_core.runnables import RunnableConfig
 
-from feedback_manager import FeedbackCategory, FeedbackSource, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    FeedbackCategory,
+    FeedbackSource,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.integrations.frameworks.langchain import execution_context_from_config
 
 
 async def report(state: State, config: RunnableConfig) -> State:
     feedback = await manager.submit(
-        source=FeedbackSource.AGENT,
-        category=FeedbackCategory.REQUEST_FOR_HUMAN,
-        target=FeedbackTarget(type=FeedbackTargetType.NODE, id="assess"),
-        payload={"route": state["route"]},
-        execution_context=execution_context_from_config(config, node_id="assess"),
+        SubmitFeedbackRequest(
+            source=FeedbackSource.AGENT,
+            category=FeedbackCategory.REQUEST_FOR_HUMAN,
+            target=FeedbackTarget(type=FeedbackTargetType.NODE, id="assess"),
+            payload={"route": state["route"]},
+            execution_context=execution_context_from_config(config, node_id="assess"),
+        )
     )
     feedback.provenance.decision_id   # the run's latest decision
     feedback.provenance.evidence_ids  # the evidence it relied on
@@ -60,18 +68,20 @@ problem the next day. Give it the run ID, and the adapter finds the run's
 stored execution:
 
 ```python
-from feedback_manager import ExecutionContext
+from feedback_manager import ExecutionContext, SubmitFeedbackRequest
 
 with xai.collect_runs() as runs:
     await graph.ainvoke({"amount": 900.0})
 (run,) = runs
 
 review = await manager.submit(
-    source=FeedbackSource.EVALUATOR,
-    category=FeedbackCategory.QUALITY,
-    target=FeedbackTarget(type=FeedbackTargetType.RUN, id=str(run.run_id)),
-    payload={"score": 0.9},
-    execution_context=ExecutionContext(run_id=str(run.run_id), node_id="assess"),
+    SubmitFeedbackRequest(
+        source=FeedbackSource.EVALUATOR,
+        category=FeedbackCategory.QUALITY,
+        target=FeedbackTarget(type=FeedbackTargetType.RUN, id=str(run.run_id)),
+        payload={"score": 0.9},
+        execution_context=ExecutionContext(run_id=str(run.run_id), node_id="assess"),
+    )
 )
 review.provenance.node_execution_id  # the execution of the "assess" node
 ```

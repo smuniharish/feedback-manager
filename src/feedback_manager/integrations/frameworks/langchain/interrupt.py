@@ -22,12 +22,16 @@ class LangGraphHumanInTheLoopBridge(HumanInTheLoopBridge[Interrupt, Command[Any]
     snapshot = await graph.aget_state(config)
     (pending,) = extract_interrupts(paused)
     feedback = await bridge.request(
-        target=FeedbackTarget(type=FeedbackTargetType.GRAPH, id="refunds"),
-        interrupt=pending,
-        execution_context=execution_context_from_snapshot(snapshot),
+        HumanInputRequest(
+            target=FeedbackTarget(type=FeedbackTargetType.GRAPH, id="refunds"),
+            interrupt=pending,
+            execution_context=execution_context_from_snapshot(snapshot),
+        )
     )
     # ... a person decides ...
-    await bridge.resolve(feedback.feedback_id, response="approve", approved=True)
+    await bridge.resolve(
+        HumanResponseRequest(feedback_id=feedback.feedback_id, response="approve", approved=True)
+    )
     await graph.ainvoke(bridge.resume_command("approve"), config)
     ```
 

@@ -17,6 +17,7 @@ from feedback_manager import (
     FeedbackQuery,
     FeedbackStream,
     FeedbackTarget,
+    SubmitFeedbackRequest,
 )
 
 
@@ -34,8 +35,16 @@ async def main() -> None:
         async with manager.stream(FeedbackQuery(category="correction")) as stream:
             watcher = asyncio.create_task(watch(stream))
             target = FeedbackTarget(type="generation", id="gen-42")
-            correction = await manager.submit(source="human", category="correction", target=target)
-            await manager.submit(source="human", category="rating", target=target)
+            correction = await manager.submit(
+                SubmitFeedbackRequest(
+                    source="human",
+                    category="correction",
+                    target=target,
+                )
+            )
+            await manager.submit(
+                SubmitFeedbackRequest(source="human", category="rating", target=target)
+            )
             await manager.acknowledge(correction.feedback_id)
         await watcher  # the stream ends after the events delivered before it closed
 

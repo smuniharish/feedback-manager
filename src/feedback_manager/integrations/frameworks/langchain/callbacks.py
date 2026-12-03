@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
+from feedback_manager.api.requests import SubmitFeedbackRequest
 from feedback_manager.core.sources import FeedbackSource
 from feedback_manager.core.targets import FeedbackTarget, FeedbackTargetType
 from feedback_manager.integrations._values import text_or_none
@@ -334,7 +335,9 @@ class FeedbackCallbackHandler(AsyncCallbackHandler):
                 reported.append(error)
             self._forget(run_id, root)
         if record:
-            await self._manager.submit(**_feedback(kind, error, run_id, run, details))
+            await self._manager.submit(
+                SubmitFeedbackRequest(**_feedback(kind, error, run_id, run, details))
+            )
 
 
 def _feedback(

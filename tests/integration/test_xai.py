@@ -8,7 +8,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from agxai import (
+    DecisionInput,
     DecisionType,
+    EvidenceInput,
     EvidenceType,
     Execution,
     ExecutionStatus,
@@ -30,6 +32,8 @@ from feedback_manager import (
     FeedbackEvent,
     FeedbackManager,
     FeedbackTarget,
+    HumanInputRequest,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.errors import FeedbackCorrelationError
 from feedback_manager.integrations.frameworks.langchain import (
@@ -75,7 +79,9 @@ def _chain(*nodes: tuple[str, Any], checkpointer: Any = None) -> Any:
 
 async def _submit(manager: FeedbackManager, context: ExecutionContext | None) -> FeedbackEvent:
     return await manager.submit(
-        source="evaluator", category="quality", target=TARGET, execution_context=context
+        SubmitFeedbackRequest(
+            source="evaluator", category="quality", target=TARGET, execution_context=context
+        )
     )
 
 
@@ -93,13 +99,19 @@ class TestLiveRuns:
         submitted: list[FeedbackEvent] = []
 
         async def decide(state: State) -> State:
-            evidence = await xai.record_evidence(EvidenceType.RULE, summary="amount above limit")
-            await xai.record_evidence(EvidenceType.RULE, summary="unrelated")
+            evidence = await xai.record_evidence(
+                EvidenceInput(evidence_type=EvidenceType.RULE, summary="amount above limit")
+            )
+            await xai.record_evidence(
+                EvidenceInput(evidence_type=EvidenceType.RULE, summary="unrelated")
+            )
             decision = await xai.record_decision(
-                "ESCALATE",
-                decision_type=DecisionType.ROUTING,
-                candidate_actions=["ESCALATE", "APPROVE"],
-                evidence_ids=[evidence.id],
+                DecisionInput(
+                    selected_action="ESCALATE",
+                    decision_type=DecisionType.ROUTING,
+                    candidate_actions=["ESCALATE", "APPROVE"],
+                    evidence_ids=[evidence.id],
+                )
             )
             recorded.update(decision=decision.id, evidence=evidence.id)
             return {"step": "decided"}
@@ -129,8 +141,12 @@ class TestLiveRuns:
         submitted: list[FeedbackEvent] = []
 
         async def gather(state: State) -> State:
-            first = await xai.record_evidence(EvidenceType.MODEL_OUTPUT, summary="draft")
-            second = await xai.record_evidence(EvidenceType.MODEL_OUTPUT, summary="revision")
+            first = await xai.record_evidence(
+                EvidenceInput(evidence_type=EvidenceType.MODEL_OUTPUT, summary="draft")
+            )
+            second = await xai.record_evidence(
+                EvidenceInput(evidence_type=EvidenceType.MODEL_OUTPUT, summary="revision")
+            )
             event = await _submit(manager, None)
             submitted.append(event)
             assert event.provenance is not None
@@ -291,9 +307,11 @@ class TestHumanInTheLoop:
         snapshot = await graph.aget_state(config)
 
         request = await bridge.request(
-            target=TARGET,
-            interrupt=pending,
-            execution_context=execution_context_from_snapshot(snapshot),
+            HumanInputRequest(
+                target=TARGET,
+                interrupt=pending,
+                execution_context=execution_context_from_snapshot(snapshot),
+            )
         )
         with xai.collect_runs() as resumed:
             await graph.ainvoke(bridge.resume_command("yes"), config=config)

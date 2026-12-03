@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import itertools
 import json
 import re
@@ -185,29 +184,22 @@ def test_the_setup_check_reports_json() -> None:
     assert {check["status"] for check in report["checks"]} <= {"PASS", "INFO"}
 
 
-def test_the_setup_check_requires_the_package_dependency_ranges() -> None:
-    source = (CORE / "scripts" / "verify_setup.py").read_text(encoding="utf-8")
-    checked: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {}
-    for node in ast.parse(source).body:
-        if not isinstance(node, ast.Assign):
-            continue
-        target = node.targets[0]
-        if isinstance(target, ast.Name) and target.id in {"REQUIRED", "LANGCHAIN"}:
-            checked |= ast.literal_eval(node.value)
+def test_the_setup_check_reads_the_dependency_ranges_from_the_package() -> None:
+    completed = run(*STRICT_WARNINGS, str(CORE / "scripts" / "verify_setup.py"), "--langchain")
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    declared = {}
-    for requirement in [*project["dependencies"], *project["optional-dependencies"]["langchain"]]:
-        if "[" in requirement:  # agxai[langgraph] repeats the core agxai range
-            continue
-        match = re.fullmatch(r"([\w-]+)>=([\d.]+),<([\d.]+)", requirement)
-        assert match, requirement
-        name, low, high = match.groups()
-        declared[name] = (
-            tuple(int(part) for part in low.split(".")),
-            tuple(int(part) for part in high.split(".")),
-        )
+    declared = [*project["dependencies"], *project["optional-dependencies"]["langchain"]]
 
-    assert checked == declared
+    for requirement in declared:
+        match = re.fullmatch(r"([\w-]+)(?:\[[\w,]+\])?(.+)", requirement)
+        assert match, requirement
+        name, specifier = match.groups()
+        if name == "agxai" and requirement.startswith("agxai["):
+            continue  # agxai[langgraph] repeats the core agxai range
+        expected = ",".join(sorted(specifier.split(",")))
+        assert f"PASS  {name} " in completed.stdout, name
+        assert f"({expected} required)" in completed.stdout, requirement
+    python = ",".join(sorted(project["requires-python"].split(",")))
+    assert f"({python} required)" in completed.stdout
 
 
 def test_the_learning_check_passes_and_reports_json() -> None:

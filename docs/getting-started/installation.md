@@ -27,8 +27,8 @@ The core is framework-agnostic. Install an extra only for the integration you us
 | Extra | Installs | Use it for |
 |---|---|---|
 | `langchain` | `langchain-core`, `langgraph`, `agxai[langgraph]` | The [LangChain and LangGraph adapter](../api/integrations.md#langchain-and-langgraph). LangChain and LangGraph are one framework family, so one extra covers both. |
-| `lancedb` | `lancedb` | Legacy LanceDB compatibility adapter; not required by default RetrievalLoom search. |
-| `ladybugdb` | `ladybug` | Legacy LadybugDB compatibility adapter; not required by default RetrievalLoom search. |
+| `lancedb` | `lancedb` | `LanceDBVectorStore`, a RetrievalLoom vector store for dense retrieval. |
+| `ladybugdb` | `retrievalloom[graph]` | RetrievalLoom's `LadybugGraphStore` for the graph channel. |
 | `otel` | OpenTelemetry API and SDK | Export feedback and operation telemetry through the host's configured providers. |
 | `postgres` | `psycopg[binary,pool]`, `psycopg-pool` | Multi-process PostgreSQL [experience, assessment and payload stores](../how-to/background-learning.md#postgresql-stores). |
 | `all` | All of the above | Trying everything. |

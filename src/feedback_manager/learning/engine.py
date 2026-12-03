@@ -41,9 +41,9 @@ from feedback_manager.learning.synthesis import (
 )
 from feedback_manager.learning.validation import DefaultLearningValidationPolicy
 from feedback_manager.observability.operations import operation
+from feedback_manager.retrieval._guard import ArtifactGuard
 from feedback_manager.retrieval.base import LearnedArtifactRetriever
 from feedback_manager.retrieval.retrievalloom import RetrievalLoomRetriever
-from feedback_manager.retrieval.structured import StructuredRetriever
 from feedback_manager.storage.artifacts.base import ArtifactQuery
 
 if TYPE_CHECKING:
@@ -54,8 +54,12 @@ if TYPE_CHECKING:
     from feedback_manager.learning.assessment_verification import AssessmentVerifier
     from feedback_manager.learning.learners import ArtifactLearner
     from feedback_manager.learning.models import LearningSignal
-    from feedback_manager.learning.patterns import PatternSimilarity
-    from feedback_manager.learning.synthesis import PatternSynthesizer
+    from feedback_manager.learning.requests import (
+        ArtifactRequest,
+        InvalidateFeedbackRequest,
+        ReviewRequest,
+        SynthesisRequest,
+    )
     from feedback_manager.learning.validation import LearningValidationPolicy
     from feedback_manager.observability.operations import OperationObserver
     from feedback_manager.retrieval.models import RetrievalRequest, RetrievalResult
@@ -122,6 +126,8 @@ class LearningEngine(LearnedArtifactRetriever):
             SignalType.SUCCESS: outcome,
             SignalType.FAILURE: outcome,
         }
+        # The default retriever applies this engine's own repository, policy and verifier.
+        self._owns_retriever = retriever is None
         self._retriever = (
             retriever
             if retriever is not None
@@ -129,13 +135,10 @@ class LearningEngine(LearnedArtifactRetriever):
                 repository,
                 validation_policy=self.validation_policy,
                 assessment_verifier=assessment_verifier,
+                observer=observer,
             )
         )
-        self._retrieval_guard = StructuredRetriever(
-            repository,
-            validation_policy=self.validation_policy,
-            assessment_verifier=assessment_verifier,
-        )
+        self._retrieval_guard = ArtifactGuard(repository, assessment_verifier=assessment_verifier)
 
     async def process(self, signals: Sequence[LearningSignal]) -> LearningBatchResult:
         """Aggregate verified feedback and explicit outcomes into candidates.
@@ -159,14 +162,7 @@ class LearningEngine(LearnedArtifactRetriever):
                     f"feedback assessment verification failed: {verification.reason}"
                 )
 
-    async def synthesize(
-        self,
-        signals: Sequence[LearningSignal],
-        *,
-        synthesizer: PatternSynthesizer | None = None,
-        similarities: Sequence[PatternSimilarity] | None = None,
-        threshold: float = 0.8,
-    ) -> LearningBatchResult:
+    async def synthesize(self, request: SynthesisRequest) -> LearningBatchResult:
         """Combine related, independently supported patterns into review candidates.
 
         Patterns are related by ``similarities`` when supplied (for example from
@@ -174,15 +170,20 @@ class LearningEngine(LearnedArtifactRetriever):
         scope and signal kind, so synthesis never widens applicability. Contradicting
         evidence is retained but never counted as support. Results are candidates.
         """
+        signals = request.signals
         with operation(self.observer, "learning.synthesis"):
             await self._verify_signals(signals)
             patterns = self.miner.mine(signals)
             suggestions = (
-                self.miner.similar(patterns, threshold=threshold)
-                if similarities is None
-                else similarities
+                self.miner.similar(patterns, threshold=request.threshold)
+                if request.similarities is None
+                else request.similarities
             )
-            selected = synthesizer if synthesizer is not None else DeterministicSynthesizer()
+            selected = (
+                request.synthesizer
+                if request.synthesizer is not None
+                else DeterministicSynthesizer()
+            )
             artifacts: list[LearnedArtifact] = []
             unsupported: list[UUID] = []
             for cluster in cluster_patterns(patterns, suggestions):
@@ -190,13 +191,13 @@ class LearningEngine(LearnedArtifactRetriever):
                 if artifact_type is None:
                     unsupported.extend(s.signal_id for p in cluster for s in p.signals)
                     continue
-                request = SynthesisInput(
+                synthesis = SynthesisInput(
                     scope=cluster[0].scope,
                     kind=cluster[0].kind,
                     patterns=tuple(PatternSupport.of(pattern) for pattern in cluster),
                 )
-                draft = await selected.synthesize(request)
-                cited = validate_draft(request, draft)
+                draft = await selected.synthesize(synthesis)
+                cited = validate_draft(synthesis, draft)
                 ordered = sorted(
                     (signal for item in cited for signal in item.pattern.signals),
                     key=lambda signal: signal.signal_id.hex,
@@ -215,7 +216,7 @@ class LearningEngine(LearnedArtifactRetriever):
                         f"{len(pattern_ids)} related patterns; requires review."
                     ),
                     content=draft.content,
-                    scope=request.scope,
+                    scope=synthesis.scope,
                     evidence=evidence,
                     confidence=self.confidence.score(evidence).confidence,
                     provenance={
@@ -339,6 +340,8 @@ class LearningEngine(LearnedArtifactRetriever):
     async def retrieve(self, request: RetrievalRequest) -> RetrievalResult:
         """Retrieve active applicable artifacts using the configured retrieval strategy."""
         result = await self._retriever.retrieve(request)
+        if self._owns_retriever:
+            return result
         selected = []
         for item in result.results:
             artifact = item.artifact
@@ -365,38 +368,31 @@ class LearningEngine(LearnedArtifactRetriever):
                 selected.append(item)
         return result.model_copy(update={"results": tuple(selected)})
 
-    async def request_review(self, scope: TenantScope, artifact_id: UUID) -> LearnedArtifact:
+    async def request_review(self, request: ArtifactRequest) -> LearnedArtifact:
         """Move an artifact to review; the host must authorize the operation."""
-        current = await self._get_scoped(scope, artifact_id)
+        current = await self._get_scoped(request.scope, request.artifact_id)
         if current.status is ArtifactStatus.UNDER_REVIEW:
             return current
         updated = self._transition(current, ArtifactStatus.UNDER_REVIEW)
         return await self._update(updated, expected_version=current.version)
 
-    async def review(
-        self,
-        scope: TenantScope,
-        artifact_id: UUID,
-        *,
-        reviewer: str,
-        approved: bool,
-        reason: str = "",
-    ) -> LearnedArtifact:
+    async def review(self, request: ReviewRequest) -> LearnedArtifact:
         """Record a human decision under the current learning validation policy.
 
         Reviewer identity is asserted by the authenticated host, not verified here.
         Approval is refused if the configured evidence policy is not satisfied.
         """
-        current = await self._get_scoped(scope, artifact_id)
+        approved = request.approved
+        current = await self._get_scoped(request.scope, request.artifact_id)
         if current.status is not ArtifactStatus.UNDER_REVIEW:
             raise ArtifactConflictError("artifact must be under review")
         if approved and not await self._retrieval_guard.current_and_assessed(current):
             raise LearningValidationError("artifact assessment verification failed")
         policy = self.validation_policy
         decision = ValidationRecord(
-            reviewer=reviewer,
+            reviewer=request.reviewer,
             approved=approved,
-            reason=reason,
+            reason=request.reason,
             policy_version=policy.evaluate(current).policy_version,
             reviewed_version=current.version,
             artifact_digest=current.review_digest(),
@@ -413,9 +409,9 @@ class LearningEngine(LearnedArtifactRetriever):
                 )
         return await self._update(updated, expected_version=current.version)
 
-    async def activate(self, scope: TenantScope, artifact_id: UUID) -> LearnedArtifact:
+    async def activate(self, request: ArtifactRequest) -> LearnedArtifact:
         """Activate a validated artifact only while its policy remains satisfied."""
-        current = await self._get_scoped(scope, artifact_id)
+        current = await self._get_scoped(request.scope, request.artifact_id)
         if current.status is not ArtifactStatus.VALIDATED:
             raise ArtifactConflictError("artifact must be validated before activation")
         if not await self._retrieval_guard.current_and_assessed(current):
@@ -431,7 +427,7 @@ class LearningEngine(LearnedArtifactRetriever):
         )
 
     async def invalidate_feedback(
-        self, scope: TenantScope, feedback_id: UUID
+        self, request: InvalidateFeedbackRequest
     ) -> tuple[LearnedArtifact, ...]:
         """Invalidate evidence explicitly; callers must serialize source lifecycle changes.
 
@@ -439,6 +435,7 @@ class LearningEngine(LearnedArtifactRetriever):
         Returned artifacts retain invalid evidence for audit and active artifacts return
         to review. A failed operation may have already updated earlier artifacts.
         """
+        scope, feedback_id = request.scope, request.feedback_id
         cursor = None
         changed: list[LearnedArtifact] = []
         seen: set[UUID] = set()
@@ -514,7 +511,7 @@ class LearningEngine(LearnedArtifactRetriever):
 
     async def aclose(self) -> None:
         """Close the default retrieval engine; injected retrievers remain caller-owned."""
-        if isinstance(self._retriever, RetrievalLoomRetriever):
+        if self._owns_retriever and isinstance(self._retriever, RetrievalLoomRetriever):
             await self._retriever.aclose()
 
     async def _get_scoped(self, scope: TenantScope, artifact_id: UUID) -> LearnedArtifact:

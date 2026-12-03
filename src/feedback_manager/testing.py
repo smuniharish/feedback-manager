@@ -26,7 +26,9 @@ Every contract follows the same rules:
 - Scenarios run with ``asyncio.run``; override ``run_scenario`` to use another
   event loop.
 
-The agxai provenance store contract lives in ``agxai.testing``.
+The agxai provenance store contract lives in ``agxai.testing``. Vector stores,
+graph stores and embedding models are RetrievalLoom components; their contracts
+live in ``retrievalloom.testing``.
 """
 
 from __future__ import annotations
@@ -34,7 +36,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import inspect
-import math
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -50,8 +51,6 @@ from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTarget
-from feedback_manager.embeddings.base import EmbeddingProvider
-from feedback_manager.embeddings.models import EmbeddingSpace
 from feedback_manager.errors import (
     FeedbackConflictError,
     FeedbackLifecycleError,
@@ -89,47 +88,29 @@ from feedback_manager.storage.experience import (
     ExperienceNotFoundError,
     ExperienceRepositoryABC,
 )
-from feedback_manager.storage.graph.base import (
-    GraphCapabilities,
-    GraphDirection,
-    GraphNode,
-    GraphRelationship,
-    GraphStore,
-)
 from feedback_manager.storage.payload import (
     PayloadConflictError,
     PayloadNotFoundError,
     PayloadScope,
     PayloadStoreABC,
 )
-from feedback_manager.storage.vector.base import (
-    VectorCapabilities,
-    VectorRecord,
-    VectorStore,
-)
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Iterable
+    from collections.abc import Awaitable, Callable, Coroutine
 
 __all__ = [
     "ArtifactRepositoryContract",
     "AssessmentRepositoryContract",
-    "EmbeddingProviderContract",
     "ExperienceRepositoryContract",
     "FeedbackStoreContract",
-    "GraphStoreContract",
     "LearningJobStoreContract",
     "PayloadStoreContract",
-    "VectorStoreContract",
 ]
 
 _EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
 _SCOPE = TenantScope(tenant_id="contract-tenant")
 _OTHER_TENANT = TenantScope(tenant_id="contract-other")
 _OTHER_NAMESPACE = TenantScope(tenant_id="contract-tenant", namespace="contract-private")
-_HOSTILE = "a' OR '1'='1 //"
-_SPACE = EmbeddingSpace(provider="contract", model="model", revision="1", dimensions=2)
-_OTHER_SPACE = EmbeddingSpace(provider="contract", model="other", revision="1", dimensions=2)
 
 
 def _check(condition: bool, message: str) -> None:
@@ -1159,363 +1140,6 @@ class ExperienceRepositoryContract(_Contract[ExperienceRepositoryABC]):
         self._run(scenario)
 
 
-def _vector(
-    record_id: str,
-    vector: tuple[float, ...] = (1.0, 0.0),
-    *,
-    scope: TenantScope = _SCOPE,
-    space: EmbeddingSpace = _SPACE,
-    metadata: dict[str, Any] | None = None,
-) -> VectorRecord:
-    return VectorRecord(
-        record_id=record_id,
-        scope=scope,
-        artifact_id=UUID(int=1),
-        artifact_version=1,
-        space=space,
-        vector=vector,
-        metadata=metadata or {},
-    )
-
-
-def _record_ids(items: Iterable[Any]) -> list[str]:
-    return [item.record.record_id for item in items]
-
-
-class VectorStoreContract(_Contract[VectorStore]):
-    """Tests every promise a `VectorStore` makes to the projector and retriever."""
-
-    @abstractmethod
-    async def make_vector_store(self) -> VectorStore:
-        """Return a new, empty, ready-to-use vector store."""
-
-    async def _make(self) -> VectorStore:
-        return await self.make_vector_store()
-
-    def test_capabilities_are_declared(self) -> None:
-        """``capabilities`` returns a `VectorCapabilities`."""
-
-        async def scenario(store: VectorStore) -> None:
-            capabilities = store.capabilities
-            _check(
-                isinstance(capabilities, VectorCapabilities),
-                f"capabilities returned {capabilities!r}",
-            )
-            await store.health()
-
-        self._run(scenario)
-
-    def test_upsert_is_idempotent_and_latest_wins(self) -> None:
-        """Rewriting a record replaces it, and the last duplicate in a batch wins."""
-
-        async def scenario(store: VectorStore) -> None:
-            first = _vector("one", metadata={"n": 1})
-            await store.upsert(first)
-            await store.upsert(first)
-            second = _vector("one", metadata={"n": 2})
-            third = _vector("one", metadata={"n": 3})
-            await store.upsert_many([second, third])
-            found = tuple(await store.get(_SCOPE, _SPACE, ["one"]))
-            _check(found == (third,), f"expected only the latest record, got {found!r}")
-
-        self._run(scenario)
-
-    def test_get_returns_present_records_in_request_order(self) -> None:
-        """``get`` skips missing IDs and keeps the requested order."""
-
-        async def scenario(store: VectorStore) -> None:
-            records = [_vector(name) for name in ("a", "b", "c")]
-            await store.upsert_many(records)
-            found = tuple(await store.get(_SCOPE, _SPACE, ["c", "missing", "a"]))
-            _check(found == (records[2], records[0]), f"get returned {found!r}")
-            _check(tuple(await store.get(_SCOPE, _SPACE, [])) == (), "an empty get must be empty")
-
-        self._run(scenario)
-
-    def test_scopes_and_spaces_are_isolated(self) -> None:
-        """Equal IDs in another tenant, namespace, or embedding space are separate records."""
-
-        async def scenario(store: VectorStore) -> None:
-            mine = _vector("shared", metadata={"owner": "mine"})
-            others = [
-                _vector("shared", scope=_OTHER_TENANT),
-                _vector("shared", scope=_OTHER_NAMESPACE),
-                _vector("shared", space=_OTHER_SPACE),
-            ]
-            await store.upsert_many([mine, *others])
-            matches = await store.search(_SCOPE, _SPACE, (1.0, 0.0), limit=10)
-            _check([match.record for match in matches] == [mine], f"search leaked {matches!r}")
-            await store.delete(_SCOPE, _SPACE, ["shared"])
-            _check(tuple(await store.get(_SCOPE, _SPACE, ["shared"])) == (), "delete failed")
-            for other in others:
-                found = tuple(await store.get(other.scope, other.space, ["shared"]))
-                _check(found == (other,), f"deleting one scope removed {other!r}")
-
-        self._run(scenario)
-
-    def test_search_ranks_by_cosine_distance_with_ties_by_id(self) -> None:
-        """Results are ordered by cosine distance, then by record ID, up to ``limit``."""
-
-        async def scenario(store: VectorStore) -> None:
-            await store.upsert_many(
-                [
-                    _vector("opposite", (-1.0, 0.0)),
-                    _vector("orthogonal", (0.0, 2.0)),
-                    _vector("b-exact", (4.0, 0.0)),
-                    _vector("a-exact", (1.0, 0.0)),
-                ]
-            )
-            matches = await store.search(_SCOPE, _SPACE, (1.0, 0.0), limit=3)
-            found = _record_ids(matches)
-            _check(found == ["a-exact", "b-exact", "orthogonal"], f"search returned {found!r}")
-            distances = [match.distance for match in matches]
-            _check(
-                all(
-                    math.isclose(a, b, abs_tol=1e-6)
-                    for a, b in zip(distances, [0, 0, 1], strict=True)
-                ),
-                f"distances were {distances!r}",
-            )
-
-        self._run(scenario)
-
-    def test_metadata_filters_match_every_pair(self) -> None:
-        """A metadata filter keeps only records containing every requested pair."""
-
-        async def scenario(store: VectorStore) -> None:
-            await store.upsert_many(
-                [
-                    _vector("close", (1.0, 0.0), metadata={"kind": "rule", "tool": "x"}),
-                    _vector("wrong", (1.0, 0.1), metadata={"kind": "rule", "tool": "y"}),
-                    _vector("missing", (1.0, 0.2), metadata={"kind": "rule"}),
-                    _vector("far", (0.0, 1.0), metadata={"kind": "rule", "tool": "x", "z": 1}),
-                ]
-            )
-            matches = await store.search(
-                _SCOPE, _SPACE, (1.0, 0.0), limit=5, metadata={"kind": "rule", "tool": "x"}
-            )
-            _check(_record_ids(matches) == ["close", "far"], f"filter returned {matches!r}")
-
-        self._run(scenario)
-
-    def test_invalid_dimensions_are_rejected(self) -> None:
-        """A query vector with the wrong dimensions raises `ValueError`."""
-
-        async def scenario(store: VectorStore) -> None:
-            await store.upsert(_vector("one"))
-            await _raises(
-                ValueError,
-                store.search(_SCOPE, _SPACE, (1.0, 0.0, 0.0), limit=1),
-                "a query with the wrong dimensions must raise ValueError",
-            )
-
-        self._run(scenario)
-
-    def test_delete_is_idempotent_and_identifiers_are_data(self) -> None:
-        """Deletes ignore missing IDs, and hostile identifiers never match other records."""
-
-        async def scenario(store: VectorStore) -> None:
-            hostile_scope = TenantScope(tenant_id=_HOSTILE, namespace="ns'--")
-            hostile = _vector(_HOSTILE, scope=hostile_scope)
-            victim = _vector("victim")
-            await store.upsert_many([hostile, victim])
-            await store.delete(_SCOPE, _SPACE, [_HOSTILE, "x' OR record_id != '", "missing"])
-            await store.delete(_SCOPE, _SPACE, [])
-            found = tuple(await store.get(_SCOPE, _SPACE, ["victim"]))
-            _check(found == (victim,), "a hostile delete removed another record")
-            found = tuple(await store.get(hostile_scope, _SPACE, [_HOSTILE]))
-            _check(found == (hostile,), "a hostile identifier was not stored literally")
-
-        self._run(scenario)
-
-
-def _node(node_id: str, *, scope: TenantScope = _SCOPE, **properties: Any) -> GraphNode:
-    return GraphNode(node_id=node_id, scope=scope, node_type="Artifact", properties=properties)
-
-
-def _edge(
-    relationship_id: str,
-    source: str,
-    target: str,
-    *,
-    scope: TenantScope = _SCOPE,
-    relationship_type: str = "KNOWS",
-) -> GraphRelationship:
-    return GraphRelationship(
-        relationship_id=relationship_id,
-        scope=scope,
-        source_id=source,
-        target_id=target,
-        relationship_type=relationship_type,
-    )
-
-
-def _graph_ids(items: Iterable[GraphNode | GraphRelationship]) -> list[str]:
-    return [item.node_id if isinstance(item, GraphNode) else item.relationship_id for item in items]
-
-
-async def _seed_graph(store: GraphStore, scope: TenantScope = _SCOPE) -> None:
-    """Build a -KNOWS-> b -KNOWS-> c, a -LIKES-> d, and e -KNOWS-> a."""
-    await store.upsert_nodes([_node(node_id, scope=scope) for node_id in "abcde"])
-    await store.upsert_relationships(
-        [
-            _edge("ab", "a", "b", scope=scope),
-            _edge("bc", "b", "c", scope=scope),
-            _edge("ad", "a", "d", scope=scope, relationship_type="LIKES"),
-            _edge("ea", "e", "a", scope=scope),
-        ]
-    )
-
-
-class GraphStoreContract(_Contract[GraphStore]):
-    """Tests every promise a `GraphStore` makes to the projector and retriever."""
-
-    @abstractmethod
-    async def make_graph_store(self) -> GraphStore:
-        """Return a new, empty, ready-to-use graph store."""
-
-    async def _make(self) -> GraphStore:
-        return await self.make_graph_store()
-
-    def test_capabilities_are_declared(self) -> None:
-        """``capabilities`` returns a `GraphCapabilities`."""
-
-        async def scenario(store: GraphStore) -> None:
-            capabilities = store.capabilities
-            _check(
-                isinstance(capabilities, GraphCapabilities),
-                f"capabilities returned {capabilities!r}",
-            )
-            await store.health()
-
-        self._run(scenario)
-
-    def test_node_upsert_is_idempotent_and_updates(self) -> None:
-        """Rewriting a node replaces it; ``get_nodes`` skips missing IDs."""
-
-        async def scenario(store: GraphStore) -> None:
-            first = _node("one", weight=1)
-            await store.upsert_node(first)
-            await store.upsert_node(first)
-            updated = _node("one", weight=2)
-            await store.upsert_nodes([updated, _node("two")])
-            found = list(await store.get_nodes(_SCOPE, ["two", "missing", "one"]))
-            _check(found == [_node("two"), updated], f"get_nodes returned {found!r}")
-            await store.upsert_nodes([])
-            await store.upsert_relationships([])
-            await store.delete_nodes(_SCOPE, [])
-            await store.delete_relationships(_SCOPE, [])
-
-        self._run(scenario)
-
-    def test_relationship_endpoints_must_exist_in_scope(self) -> None:
-        """A relationship to a missing or out-of-scope node is rejected."""
-
-        async def scenario(store: GraphStore) -> None:
-            await store.upsert_nodes([_node("a"), _node("b")])
-            await store.upsert_node(_node("elsewhere", scope=_OTHER_TENANT))
-            await _raises(
-                ValueError,
-                store.upsert_relationship(_edge("r", "a", "missing")),
-                "a relationship to a missing node must raise a validation error",
-            )
-            await _raises(
-                ValueError,
-                store.upsert_relationship(_edge("x", "a", "elsewhere")),
-                "a relationship across scopes must raise a validation error",
-            )
-            page = await store.traverse(_SCOPE, ["a"], direction=GraphDirection.BOTH)
-            _check(page.relationships == (), f"a rejected relationship was stored: {page!r}")
-
-        self._run(scenario)
-
-    def test_traversal_respects_direction_types_and_depth(self) -> None:
-        """Traversal follows the requested direction, types, and depth."""
-
-        async def scenario(store: GraphStore) -> None:
-            await _seed_graph(store)
-            outgoing = await store.traverse(_SCOPE, ["a"], max_depth=2)
-            _check(
-                sorted(_graph_ids(outgoing.relationships)) == ["ab", "ad", "bc"],
-                f"outgoing traversal returned {outgoing!r}",
-            )
-            incoming = await store.traverse(_SCOPE, ["a"], direction=GraphDirection.INCOMING)
-            _check(
-                _graph_ids(incoming.relationships) == ["ea"],
-                f"incoming traversal returned {incoming!r}",
-            )
-            likes = await store.traverse(_SCOPE, ["a"], relationship_types=["LIKES"])
-            _check(_graph_ids(likes.relationships) == ["ad"], f"type filter returned {likes!r}")
-            shallow = await store.traverse(_SCOPE, ["a"], max_depth=1)
-            _check("bc" not in _graph_ids(shallow.relationships), "max_depth=1 went too deep")
-
-        self._run(scenario)
-
-    def test_every_operation_is_scope_isolated(self) -> None:
-        """Equal IDs in another tenant or namespace are a separate graph."""
-
-        async def scenario(store: GraphStore) -> None:
-            await _seed_graph(store)
-            for other in (_OTHER_TENANT, _OTHER_NAMESPACE):
-                await _seed_graph(store, other)
-                await store.delete_relationships(other, ["ab"])
-                await store.delete_nodes(other, ["c"])
-            nodes = _graph_ids(await store.get_nodes(_SCOPE, list("abcde")))
-            _check(nodes == list("abcde"), f"another scope's delete removed nodes: {nodes!r}")
-            page = await store.traverse(_SCOPE, ["a"], max_depth=3)
-            _check(
-                sorted(_graph_ids(page.relationships)) == ["ab", "ad", "bc"],
-                f"another scope's delete removed relationships: {page!r}",
-            )
-            _check(
-                all(item.scope == _SCOPE for item in (*page.nodes, *page.relationships)),
-                "traversal returned items from another scope",
-            )
-
-        self._run(scenario)
-
-    def test_deleting_nodes_cascades_and_is_idempotent(self) -> None:
-        """Deleting a node removes its relationships; repeated deletes are no-ops."""
-
-        async def scenario(store: GraphStore) -> None:
-            await _seed_graph(store)
-            await store.delete_nodes(_SCOPE, ["b", "missing"])
-            await store.delete_nodes(_SCOPE, ["b"])
-            await store.delete_relationships(_SCOPE, ["ad", "missing"])
-            await store.delete_relationships(_SCOPE, ["ad"])
-            page = await store.traverse(_SCOPE, ["a"], direction=GraphDirection.BOTH)
-            _check(_graph_ids(page.relationships) == ["ea"], f"traversal returned {page!r}")
-
-        self._run(scenario)
-
-    def test_traversal_pages_with_a_cursor(self) -> None:
-        """Following ``next_cursor`` returns every reachable node exactly once."""
-
-        async def scenario(store: GraphStore) -> None:
-            await _seed_graph(store)
-            if not store.capabilities.pagination:
-                return
-            seen: list[str] = []
-            cursor: str | None = None
-            while True:
-                page = await store.traverse(
-                    _SCOPE,
-                    ["a"],
-                    direction=GraphDirection.BOTH,
-                    max_depth=3,
-                    limit=2,
-                    cursor=cursor,
-                )
-                _check(len(page.nodes) <= 2, f"a page exceeded its limit: {page!r}")
-                seen.extend(_graph_ids(page.nodes))
-                cursor = page.next_cursor
-                if cursor is None:
-                    break
-            _check(sorted(seen) == list("abcde"), f"pagination returned {seen!r}")
-
-        self._run(scenario)
-
-
 def _job(index: int) -> LearningJob:
     scope = ArtifactScope(tenant_id="contract-tenant", agent_id="agent")
     created = _EPOCH + timedelta(seconds=index)
@@ -1641,60 +1265,5 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
             await store.save_checkpoint("other", "cursor-x")
             _check(await store.checkpoint("feed") == "cursor-2", "the latest checkpoint was lost")
             _check(await store.checkpoint("other") == "cursor-x", "checkpoints were shared")
-
-        self._run(scenario)
-
-
-class EmbeddingProviderContract(_Contract[EmbeddingProvider]):
-    """Tests every promise an `EmbeddingProvider` makes to the projector and retriever."""
-
-    documents: tuple[str, ...] = ("Validate before execution.", "Refunds need an order total.")
-    """The documents embedded by the tests; override them for a domain-specific provider."""
-
-    @abstractmethod
-    async def make_provider(self) -> EmbeddingProvider:
-        """Return a ready-to-use provider."""
-
-    async def _make(self) -> EmbeddingProvider:
-        return await self.make_provider()
-
-    def _check_vector(self, space: EmbeddingSpace, vector: Iterable[float], label: str) -> None:
-        values = list(vector)
-        _check(len(values) == space.dimensions, f"{label} has {len(values)} dimension(s)")
-        _check(all(math.isfinite(value) for value in values), f"{label} is not finite")
-        if space.normalized:
-            norm = math.sqrt(sum(value * value for value in values))
-            _check(math.isclose(norm, 1.0, abs_tol=1e-6) or norm == 0, f"{label} is not unit")
-
-    def test_space_is_stable(self) -> None:
-        """``space`` is an `EmbeddingSpace` and does not change between reads."""
-
-        async def scenario(provider: EmbeddingProvider) -> None:
-            space = provider.space
-            _check(isinstance(space, EmbeddingSpace), f"space returned {space!r}")
-            _check(provider.space == space, "space changed between reads")
-            await provider.health()
-
-        self._run(scenario)
-
-    def test_documents_embed_one_vector_each(self) -> None:
-        """``embed_documents`` returns one valid vector per document, in order."""
-
-        async def scenario(provider: EmbeddingProvider) -> None:
-            vectors = list(await provider.embed_documents(self.documents))
-            _check(len(vectors) == len(self.documents), f"got {len(vectors)} vector(s)")
-            for index, vector in enumerate(vectors):
-                self._check_vector(provider.space, vector, f"document vector {index}")
-            empty = list(await provider.embed_documents(()))
-            _check(empty == [], f"embedding no documents returned {empty!r}")
-
-        self._run(scenario)
-
-    def test_queries_share_the_document_space(self) -> None:
-        """``embed_query`` returns one valid vector in the provider's space."""
-
-        async def scenario(provider: EmbeddingProvider) -> None:
-            vector = await provider.embed_query(self.documents[0])
-            self._check_vector(provider.space, vector, "query vector")
 
         self._run(scenario)

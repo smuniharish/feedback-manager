@@ -13,7 +13,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    ExecutionContext,
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.assessment import (
     AssessmentEvidence,
     AssessmentStatus,
@@ -23,10 +29,14 @@ from feedback_manager.assessment import (
 from feedback_manager.experience import ExecutionExperience
 from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter
 from feedback_manager.learning import (
+    ArtifactRequest,
     ArtifactScope,
     ArtifactStatus,
+    AssessmentJobRequest,
     ContextScopeResolver,
+    InvalidateFeedbackRequest,
     LearningValidationError,
+    ReviewRequest,
 )
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
@@ -89,12 +99,14 @@ async def manager(
 async def correct(manager: FeedbackManager, *run_ids: str) -> None:
     for run_id in run_ids:
         event = await manager.for_tenant(TENANT).submit(
-            source="human",
-            category="correction",
-            target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
-            payload={"correction": LESSON},
-            execution_context=ExecutionContext(agent_id=AGENT, run_id=run_id),
-            idempotency_key=f"correction:{run_id}",
+            SubmitFeedbackRequest(
+                source="human",
+                category="correction",
+                target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
+                payload={"correction": LESSON},
+                execution_context=ExecutionContext(agent_id=AGENT, run_id=run_id),
+                idempotency_key=f"correction:{run_id}",
+            )
         )
         assert manager.learning_engine is not None
         verifier = manager.learning_engine.assessment_verifier
@@ -130,7 +142,11 @@ async def correct(manager: FeedbackManager, *run_ids: str) -> None:
         )
         assert manager.background_learner is not None
         await manager.background_learner.enqueue_assessment(
-            event.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+            AssessmentJobRequest(
+                feedback_id=event.feedback_id,
+                assessment_id=assessment.assessment_id,
+                assessment_version=assessment.version,
+            )
         )
     assert manager.background_learner is not None
     await manager.background_learner.drain()
@@ -142,9 +158,13 @@ async def only_artifact(repository: InMemoryArtifactRepository) -> LearnedArtifa
 
 
 async def publish(engine: LearningEngine, artifact: LearnedArtifact) -> LearnedArtifact:
-    await engine.request_review(SCOPE, artifact.artifact_id)
-    await engine.review(SCOPE, artifact.artifact_id, reviewer="test-reviewer", approved=True)
-    return await engine.activate(SCOPE, artifact.artifact_id)
+    await engine.request_review(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
+    await engine.review(
+        ReviewRequest(
+            scope=SCOPE, artifact_id=artifact.artifact_id, reviewer="test-reviewer", approved=True
+        )
+    )
+    return await engine.activate(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
 
 
 def request(agent_id: str = AGENT, tenant_id: str = TENANT) -> RetrievalRequest:
@@ -168,10 +188,17 @@ async def test_one_execution_is_not_enough_evidence_to_publish(
 ) -> None:
     await correct(manager, "run-1")
     artifact = await only_artifact(repository)
-    await engine.request_review(SCOPE, artifact.artifact_id)
+    await engine.request_review(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
 
     with pytest.raises(LearningValidationError):
-        await engine.review(SCOPE, artifact.artifact_id, reviewer="test-reviewer", approved=True)
+        await engine.review(
+            ReviewRequest(
+                scope=SCOPE,
+                artifact_id=artifact.artifact_id,
+                reviewer="test-reviewer",
+                approved=True,
+            )
+        )
 
 
 async def test_a_reviewed_lesson_reaches_the_agent(
@@ -213,6 +240,8 @@ async def test_invalidated_feedback_sends_the_lesson_back_to_review(
     feedback_id = artifact.evidence[0].feedback_id
     assert feedback_id is not None
 
-    (changed,) = await engine.invalidate_feedback(SCOPE, feedback_id)
+    (changed,) = await engine.invalidate_feedback(
+        InvalidateFeedbackRequest(scope=SCOPE, feedback_id=feedback_id)
+    )
     assert changed.status is ArtifactStatus.UNDER_REVIEW
     assert not (await engine.retrieve(request())).results

@@ -15,7 +15,7 @@ description: >-
 license: Apache-2.0
 compatibility: >-
   Python 3.12 or newer with feedback-manager 0.2.x. RetrievalLoom is included
-  with the core package. The legacy LanceDB and LadybugDB adapters are optional;
+  with the core package. LanceDB and LadybugDB components are optional extras;
   the local BGE-M3 example needs the source-repository models group and local
   checkpoint. scripts/verify_learning.py runs offline and needs no extra.
 metadata:
@@ -77,21 +77,26 @@ The lifecycle is: feedback → `LearningSignal` → pattern → candidate
    the execution context names the agent and run:
 
    ```python
+   from feedback_manager import SubmitFeedbackRequest
+
    await manager.for_tenant("acme").submit(
-       source="human",
-       category="correction",
-       target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
-       payload={"correction": "Validate tool results before acting."},
-       execution_context=ExecutionContext(agent_id="researcher", run_id=run_id),
-       idempotency_key=f"correction:{run_id}",
+       SubmitFeedbackRequest(
+           source="human",
+           category="correction",
+           target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
+           payload={"correction": "Validate tool results before acting."},
+           execution_context=ExecutionContext(agent_id="researcher", run_id=run_id),
+           idempotency_key=f"correction:{run_id}",
+       )
    )
    ```
 
 3. Independently assess the feedback against its archived experience and
    supporting evidence, and record a separate acceptance decision. Enqueue
-   the accepted assessment with `await learner.enqueue_assessment(feedback_id,
-   assessment_id, assessment_version=version)`. At startup, call
-   `await learner.recover_assessments(assessments)` to replay accepted decisions
+   the accepted assessment with `await learner.enqueue_assessment(AssessmentJobRequest(
+   feedback_id=..., assessment_id=..., assessment_version=version))`. At startup, call
+   `await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))`
+   to replay accepted decisions
    whose job was lost in a crash; it reads the repository's commit-ordered
    decision feed under its own checkpoint.
    In tests and scripts, call `await learner.drain()`.
@@ -99,10 +104,15 @@ The lifecycle is: feedback → `LearningSignal` → pattern → candidate
    person approves them:
 
    ```python
+   from feedback_manager.learning import ArtifactRequest, ReviewRequest
+
    scope = ArtifactScope(tenant_id="acme", agent_id="researcher")
-   await engine.request_review(scope, artifact_id)
-   await engine.review(scope, artifact_id, reviewer=user_id, approved=True)
-   await engine.activate(scope, artifact_id)
+   artifact = ArtifactRequest(scope=scope, artifact_id=artifact_id)
+   await engine.request_review(artifact)
+   await engine.review(
+       ReviewRequest(scope=scope, artifact_id=artifact_id, reviewer=user_id, approved=True)
+   )
+   await engine.activate(artifact)
    ```
 
 5. Retrieve and inject before the agent runs:
@@ -122,7 +132,7 @@ The lifecycle is: feedback → `LearningSignal` → pattern → candidate
 
 Read [references/learning.md](references/learning.md) for signals, evidence,
 validation, and review; [references/retrieval.md](references/retrieval.md) for
-RetrievalLoom, custom embeddings, and legacy adapters; and
+RetrievalLoom, custom embeddings, LanceDB, and LadybugDB; and
 [references/operations.md](references/operations.md) for durability, retries,
 and recovery.
 
@@ -157,8 +167,8 @@ and recovery.
   tenant. That is isolation working.
 - `drain()` does not wait for delayed retries. Inspect dead letters in the
   job store and requeue them with `replay_dead_letters()`.
-- The legacy LadybugDB adapter allows one writer process. If you use it, index
-  from one process per tenant and namespace.
+- An embedded LadybugDB graph store allows one writer process. If you use it,
+  index from one process per tenant and namespace.
 
 ## Files
 

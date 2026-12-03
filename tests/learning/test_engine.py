@@ -7,12 +7,15 @@ import pytest
 
 from feedback_manager.learning import (
     ArtifactConflictError,
+    ArtifactRequest,
     ArtifactScope,
     ArtifactStatus,
     Evidence,
+    InvalidateFeedbackRequest,
     LearningScopeError,
     LearningSignal,
     LearningValidationError,
+    ReviewRequest,
     SignalType,
     TenantScope,
     ValidationRecord,
@@ -85,22 +88,45 @@ async def test_manual_review_and_activation_enforce_policy_and_scope() -> None:
     candidate = (await engine.process([first])).artifacts[0]
     with pytest.raises(ArtifactConflictError, match="under review"):
         await engine.review(
-            candidate.scope, candidate.artifact_id, reviewer="reviewer", approved=True
+            ReviewRequest(
+                scope=candidate.scope,
+                artifact_id=candidate.artifact_id,
+                reviewer="reviewer",
+                approved=True,
+            )
         )
-    review = await engine.request_review(candidate.scope, candidate.artifact_id)
-    assert await engine.request_review(candidate.scope, candidate.artifact_id) == review
+    review = await engine.request_review(
+        ArtifactRequest(scope=candidate.scope, artifact_id=candidate.artifact_id)
+    )
+    assert (
+        await engine.request_review(
+            ArtifactRequest(scope=candidate.scope, artifact_id=candidate.artifact_id)
+        )
+        == review
+    )
     with pytest.raises(ArtifactConflictError, match="validated before activation"):
-        await engine.activate(review.scope, review.artifact_id)
+        await engine.activate(ArtifactRequest(scope=review.scope, artifact_id=review.artifact_id))
     with pytest.raises(LearningValidationError, match="validation policy"):
-        await engine.review(review.scope, review.artifact_id, reviewer="reviewer", approved=True)
+        await engine.review(
+            ReviewRequest(
+                scope=review.scope,
+                artifact_id=review.artifact_id,
+                reviewer="reviewer",
+                approved=True,
+            )
+        )
     assert (await repository.get(review.scope, review.artifact_id)).version == review.version
     ready = (await engine.process([second])).artifacts[0]
     validated = await engine.review(
-        ready.scope, ready.artifact_id, reviewer="reviewer", approved=True
+        ReviewRequest(
+            scope=ready.scope, artifact_id=ready.artifact_id, reviewer="reviewer", approved=True
+        )
     )
     assert validated.status is ArtifactStatus.VALIDATED
     assert validated.validation_history[-1].reviewed_version == ready.version
-    active = await engine.activate(validated.scope, validated.artifact_id)
+    active = await engine.activate(
+        ArtifactRequest(scope=validated.scope, artifact_id=validated.artifact_id)
+    )
     assert active.status is ArtifactStatus.ACTIVE
     result = await engine.retrieve(
         RetrievalRequest(scope=active.scope, agent_id="agent", task="search validate execute")
@@ -118,9 +144,15 @@ async def test_rejected_review_is_audited_and_terminal() -> None:
     repository = InMemoryArtifactRepository()
     engine = LearningEngine(repository)
     item = (await engine.process([signal()])).artifacts[0]
-    await engine.request_review(item.scope, item.artifact_id)
+    await engine.request_review(ArtifactRequest(scope=item.scope, artifact_id=item.artifact_id))
     rejected = await engine.review(
-        item.scope, item.artifact_id, reviewer="reviewer", approved=False, reason="unsupported"
+        ReviewRequest(
+            scope=item.scope,
+            artifact_id=item.artifact_id,
+            reviewer="reviewer",
+            approved=False,
+            reason="unsupported",
+        )
     )
     assert rejected.status is ArtifactStatus.REJECTED
     assert rejected.validation_history[-1].reason == "unsupported"
@@ -133,11 +165,24 @@ async def test_invalidated_feedback_requires_review_and_cannot_be_restored_by_re
     engine = LearningEngine(repository)
     first, second = signal(run="run-1"), signal(run="run-2")
     candidate = (await engine.process([first, second])).artifacts[0]
-    await engine.request_review(candidate.scope, candidate.artifact_id)
-    await engine.review(candidate.scope, candidate.artifact_id, reviewer="human", approved=True)
-    active = await engine.activate(candidate.scope, candidate.artifact_id)
+    await engine.request_review(
+        ArtifactRequest(scope=candidate.scope, artifact_id=candidate.artifact_id)
+    )
+    await engine.review(
+        ReviewRequest(
+            scope=candidate.scope,
+            artifact_id=candidate.artifact_id,
+            reviewer="human",
+            approved=True,
+        )
+    )
+    active = await engine.activate(
+        ArtifactRequest(scope=candidate.scope, artifact_id=candidate.artifact_id)
+    )
     assert first.evidence.feedback_id is not None
-    invalidated = await engine.invalidate_feedback(active.scope, first.evidence.feedback_id)
+    invalidated = await engine.invalidate_feedback(
+        InvalidateFeedbackRequest(scope=active.scope, feedback_id=first.evidence.feedback_id)
+    )
     assert len(invalidated) == 1
     assert invalidated[0].status is ArtifactStatus.UNDER_REVIEW
     assert invalidated[0].evidence_count == 1
@@ -145,9 +190,11 @@ async def test_invalidated_feedback_requires_review_and_cannot_be_restored_by_re
     replayed = (await engine.process([first])).artifacts[0]
     assert replayed.version == invalidated[0].version
     assert replayed.evidence_count == 1
-    assert (await engine.invalidate_feedback(active.scope, first.evidence.feedback_id))[
-        0
-    ] == replayed
+    assert (
+        await engine.invalidate_feedback(
+            InvalidateFeedbackRequest(scope=active.scope, feedback_id=first.evidence.feedback_id)
+        )
+    )[0] == replayed
     assert not (
         await engine.retrieve(
             RetrievalRequest(scope=active.scope, agent_id="agent", task="search validate execute")
@@ -227,7 +274,9 @@ async def test_invalidating_many_artifacts_paginates_and_preserves_audit() -> No
     for number in range(51):
         await engine.process([original.model_copy(update={"content": f"lesson {number}"})])
     assert original.evidence.feedback_id is not None
-    changed = await engine.invalidate_feedback(original.scope, original.evidence.feedback_id)
+    changed = await engine.invalidate_feedback(
+        InvalidateFeedbackRequest(scope=original.scope, feedback_id=original.evidence.feedback_id)
+    )
     assert len(changed) == 51
     assert all(item.evidence_count == 0 for item in changed)
 
@@ -237,11 +286,17 @@ async def test_terminal_artifact_refuses_evidence_invalidation() -> None:
     engine = LearningEngine(repository)
     original = signal()
     item = (await engine.process([original])).artifacts[0]
-    await engine.request_review(item.scope, item.artifact_id)
-    await engine.review(item.scope, item.artifact_id, reviewer="human", approved=False)
+    await engine.request_review(ArtifactRequest(scope=item.scope, artifact_id=item.artifact_id))
+    await engine.review(
+        ReviewRequest(
+            scope=item.scope, artifact_id=item.artifact_id, reviewer="human", approved=False
+        )
+    )
     assert original.evidence.feedback_id is not None
     with pytest.raises(ArtifactConflictError, match="terminal artifact"):
-        await engine.invalidate_feedback(item.scope, original.evidence.feedback_id)
+        await engine.invalidate_feedback(
+            InvalidateFeedbackRequest(scope=item.scope, feedback_id=original.evidence.feedback_id)
+        )
 
 
 async def test_lifecycle_rejects_mis_scoped_repository_get() -> None:
@@ -258,15 +313,21 @@ async def test_lifecycle_rejects_mis_scoped_repository_get() -> None:
 
     repository.get = wrong_get
     with pytest.raises(LearningScopeError, match="out-of-scope"):
-        await engine.request_review(TenantScope(tenant_id="tenant"), item.artifact_id)
+        await engine.request_review(
+            ArtifactRequest(scope=TenantScope(tenant_id="tenant"), artifact_id=item.artifact_id)
+        )
 
 
 async def test_activation_rechecks_changed_policy() -> None:
     repository = InMemoryArtifactRepository()
     engine = LearningEngine(repository)
     item = (await engine.process([signal(run="1"), signal(run="2")])).artifacts[0]
-    await engine.request_review(item.scope, item.artifact_id)
-    await engine.review(item.scope, item.artifact_id, reviewer="human", approved=True)
+    await engine.request_review(ArtifactRequest(scope=item.scope, artifact_id=item.artifact_id))
+    await engine.review(
+        ReviewRequest(
+            scope=item.scope, artifact_id=item.artifact_id, reviewer="human", approved=True
+        )
+    )
     stricter = LearningEngine(
         repository,
         validation_policy=DefaultLearningValidationPolicy(
@@ -274,7 +335,7 @@ async def test_activation_rechecks_changed_policy() -> None:
         ),
     )
     with pytest.raises(LearningValidationError, match="validation policy"):
-        await stricter.activate(item.scope, item.artifact_id)
+        await stricter.activate(ArtifactRequest(scope=item.scope, artifact_id=item.artifact_id))
 
 
 async def test_engine_fails_explicitly_after_conflicts_and_preserves_errors() -> None:
@@ -297,7 +358,11 @@ async def test_engine_fails_explicitly_after_conflicts_and_preserves_errors() ->
                 await engine.process([second])
             assert first.evidence.feedback_id is not None
             with pytest.raises(ArtifactConflictError, match=message):
-                await engine.invalidate_feedback(item.scope, first.evidence.feedback_id)
+                await engine.invalidate_feedback(
+                    InvalidateFeedbackRequest(
+                        scope=item.scope, feedback_id=first.evidence.feedback_id
+                    )
+                )
 
 
 async def test_engine_checks_repository_and_candidate_provenance() -> None:
@@ -344,4 +409,8 @@ async def test_invalidation_rejects_invalid_repository_pages() -> None:
             patch.object(repository, "query", return_value=page),
             pytest.raises(LearningScopeError, match=message),
         ):
-            await engine.invalidate_feedback(item.scope, original.evidence.feedback_id)
+            await engine.invalidate_feedback(
+                InvalidateFeedbackRequest(
+                    scope=item.scope, feedback_id=original.evidence.feedback_id
+                )
+            )

@@ -7,7 +7,7 @@ from uuid import UUID
 import pytest
 
 from examples.sqlite_artifact_repository import SQLiteArtifactRepository
-from feedback_manager.retrieval import RetrievalLoomRetriever, RetrievalRequest
+from feedback_manager.retrieval import DrainIntentsRequest, RetrievalLoomRetriever, RetrievalRequest
 from tests.learning import _processes
 from tests.learning._processes import TENANT
 
@@ -78,7 +78,7 @@ async def test_concurrent_outbox_consumers_in_separate_processes_converge(tmp_pa
     repository = SQLiteArtifactRepository(path)
     retriever = RetrievalLoomRetriever(repository)
     try:
-        await retriever.drain_intents(TENANT)
+        await retriever.drain_intents(DrainIntentsRequest(scope=TENANT))
         assert await repository.pending_projections(TENANT) == ()
         assert await returned(retriever) == expected
         for artifact_id in expected:
