@@ -33,6 +33,7 @@ from feedback_manager import (
     HumanResponseRequest,
     SubmitFeedbackRequest,
 )
+from feedback_manager.api.requests import ResumeCommandRequest
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
 from feedback_manager.integrations.frameworks.langchain import (
     FeedbackCallbackHandler,
@@ -189,7 +190,9 @@ async def test_human_decisions_are_recorded(
     await bridge.resolve(
         HumanResponseRequest(feedback_id=request.feedback_id, response=response, approved=approved)
     )
-    result = await graph.ainvoke(bridge.resume_command(response), config)
+    result = await graph.ainvoke(
+        bridge.resume_command(ResumeCommandRequest(response=response)), config
+    )
 
     stored = await manager.get(FeedbackIdRequest(feedback_id=request.feedback_id))
     assert stored is not None

@@ -1,4 +1,3 @@
-from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -7,6 +6,7 @@ from pydantic import ValidationError
 
 from feedback_manager import FeedbackManager, FeedbackStatus
 from feedback_manager.assessment import LearningDecision
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 from feedback_manager.learning import (
     ArtifactRequest,
     AssessmentJobRequest,
@@ -37,21 +37,25 @@ from feedback_manager.learning.models import (
     Evidence,
     ExecutionOutcome,
 )
-from feedback_manager.learning.signals import LearningSignalExtractor
+from feedback_manager.learning.signals import ExtractSignalRequest, LearningSignalExtractor
 from feedback_manager.learning.worker import BackgroundLearner, ContextScopeResolver
 from feedback_manager.retrieval import RetrievalLoomRetriever, RetrievalRequest
 from feedback_manager.retrieval.base import LearnedArtifactRetriever
 from feedback_manager.retrieval.models import RetrievalResult, RetrievedArtifact
 from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
+from feedback_manager.storage.artifacts.base import ArtifactVersionsRequest, GetArtifactRequest
+from feedback_manager.storage.assessment import UpdateAssessmentRequest
 from tests.learning._artifacts import active_artifact
-from tests.learning.test_assessment import SCOPE
+from tests.learning.test_assessment import SCOPE, after
 from tests.learning.test_assessment_verification import verified_setup
 
 
 async def test_engine_rejects_unassessed_and_tampered_feedback_signals() -> None:
     verifier, feedback, _, _, assessment, _ = await verified_setup(text_correction=True)
     scope = ArtifactScope.model_validate(SCOPE.model_dump())
-    extraction = LearningSignalExtractor().extract(feedback, scope=scope)
+    extraction = LearningSignalExtractor().extract(
+        ExtractSignalRequest(feedback=feedback, scope=scope)
+    )
     assert extraction.signal is not None
     unassessed = extraction.signal
     assessed = unassessed.model_copy(
@@ -73,7 +77,11 @@ async def test_engine_rejects_unassessed_and_tampered_feedback_signals() -> None
     assert not (await repository.query(ArtifactQuery(scope=scope))).artifacts
     assert (await engine.process([assessed])).artifacts
     await verifier.feedback.transition(
-        feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        TransitionFeedbackRequest(
+            feedback_id=feedback.feedback_id,
+            status=FeedbackStatus.ACKNOWLEDGED,
+            expected=FeedbackStatus.RECEIVED,
+        )
     )
     with pytest.raises(LearningValidationError, match="feedback_changed"):
         await engine.process([assessed])
@@ -82,7 +90,11 @@ async def test_engine_rejects_unassessed_and_tampered_feedback_signals() -> None
 async def test_engine_without_verifier_does_not_accept_feedback_but_allows_outcomes() -> None:
     _, feedback, _, _, _, _ = await verified_setup(text_correction=True)
     scope = ArtifactScope.model_validate(SCOPE.model_dump())
-    signal = LearningSignalExtractor().extract(feedback, scope=scope).signal
+    signal = (
+        LearningSignalExtractor()
+        .extract(ExtractSignalRequest(feedback=feedback, scope=scope))
+        .signal
+    )
     assert signal is not None
     engine = LearningEngine(InMemoryArtifactRepository())
     with pytest.raises(LearningValidationError, match="assessment"):
@@ -95,8 +107,9 @@ async def test_custom_signal_extractor_is_reused_for_authoritative_verification(
     verifier, feedback, _, _, assessment, _ = await verified_setup(text_correction=True)
 
     class CustomExtractor(LearningSignalExtractor):
-        def extract(self, feedback, *, scope):
-            result = super().extract(feedback, scope=scope)
+        def extract(self, request: ExtractSignalRequest):
+            feedback, scope = request.feedback, request.scope
+            result = super().extract(ExtractSignalRequest(feedback=feedback, scope=scope))
             if result.signal is None:
                 return result
             return result.model_copy(
@@ -176,7 +189,11 @@ async def test_worker_enqueues_an_accepted_assessment_after_the_feedback_job() -
 async def test_retrieval_quarantines_legacy_and_stale_feedback_evidence() -> None:
     verifier, feedback, _, _, assessment, _ = await verified_setup(text_correction=True)
     scope = ArtifactScope.model_validate(SCOPE.model_dump())
-    signal = LearningSignalExtractor().extract(feedback, scope=scope).signal
+    signal = (
+        LearningSignalExtractor()
+        .extract(ExtractSignalRequest(feedback=feedback, scope=scope))
+        .signal
+    )
     assert signal is not None
     assessed = signal.evidence.model_copy(
         update={
@@ -198,7 +215,11 @@ async def test_retrieval_quarantines_legacy_and_stale_feedback_evidence() -> Non
         assert (await retriever.retrieve(request)).artifacts == (active,)
         assert legacy not in (await retriever.retrieve(request)).artifacts
         await verifier.feedback.transition(
-            feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+            TransitionFeedbackRequest(
+                feedback_id=feedback.feedback_id,
+                status=FeedbackStatus.ACKNOWLEDGED,
+                expected=FeedbackStatus.RECEIVED,
+            )
         )
         assert not (await retriever.retrieve(request)).artifacts
     finally:
@@ -209,7 +230,11 @@ async def test_retrieval_quarantines_legacy_and_stale_feedback_evidence() -> Non
 async def test_reassessment_updates_evidence_without_restoring_invalidation() -> None:
     verifier, feedback, _, _, assessment, _ = await verified_setup(text_correction=True)
     scope = ArtifactScope.model_validate(SCOPE.model_dump())
-    signal = LearningSignalExtractor().extract(feedback, scope=scope).signal
+    signal = (
+        LearningSignalExtractor()
+        .extract(ExtractSignalRequest(feedback=feedback, scope=scope))
+        .signal
+    )
     assert signal is not None
     evidence = signal.evidence.model_copy(
         update={
@@ -229,10 +254,12 @@ async def test_reassessment_updates_evidence_without_restoring_invalidation() ->
     newer = assessment.model_copy(
         update={
             "version": assessment.version + 1,
-            "assessed_at": assessment.assessed_at + timedelta(microseconds=1),
+            "assessed_at": await after(assessment.assessed_at),
         }
     )
-    await verifier.assessments.update(newer, expected_version=assessment.version)
+    await verifier.assessments.update(
+        UpdateAssessmentRequest(assessment=newer, expected_version=assessment.version)
+    )
     await verifier.assessments.decide(
         LearningDecision(
             scope=SCOPE,
@@ -257,7 +284,11 @@ async def test_reassessment_updates_evidence_without_restoring_invalidation() ->
 async def test_verifier_fails_closed_when_sources_change_between_reads() -> None:
     verifier, feedback, _, _, assessment, _ = await verified_setup(text_correction=True)
     scope = ArtifactScope.model_validate(SCOPE.model_dump())
-    signal = LearningSignalExtractor().extract(feedback, scope=scope).signal
+    signal = (
+        LearningSignalExtractor()
+        .extract(ExtractSignalRequest(feedback=feedback, scope=scope))
+        .signal
+    )
     assert signal is not None
     evidence = signal.evidence.model_copy(
         update={"assessment_id": assessment.assessment_id, "assessment_version": assessment.version}
@@ -340,7 +371,11 @@ async def test_assessment_enqueue_rejects_missing_or_unauthorized_inputs() -> No
         )
     )
     await verifier.feedback.transition(
-        feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        TransitionFeedbackRequest(
+            feedback_id=feedback.feedback_id,
+            status=FeedbackStatus.ACKNOWLEDGED,
+            expected=FeedbackStatus.RECEIVED,
+        )
     )
     await worker.drain()
     assert (await worker.store.get(job.job_id)).status is LearningJobStatus.DEAD_LETTERED
@@ -371,7 +406,11 @@ def test_assessment_references_must_be_complete() -> None:
 async def test_stale_evidence_prevents_review_and_activation() -> None:
     verifier, feedback, _, _, assessment, _ = await verified_setup(text_correction=True)
     scope = ArtifactScope.model_validate(SCOPE.model_dump())
-    signal = LearningSignalExtractor().extract(feedback, scope=scope).signal
+    signal = (
+        LearningSignalExtractor()
+        .extract(ExtractSignalRequest(feedback=feedback, scope=scope))
+        .signal
+    )
     assert signal is not None
     evidence = signal.evidence.model_copy(
         update={"assessment_id": assessment.assessment_id, "assessment_version": assessment.version}
@@ -393,7 +432,11 @@ async def test_stale_evidence_prevents_review_and_activation() -> None:
         )
     )
     await verifier.feedback.transition(
-        feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        TransitionFeedbackRequest(
+            feedback_id=feedback.feedback_id,
+            status=FeedbackStatus.ACKNOWLEDGED,
+            expected=FeedbackStatus.RECEIVED,
+        )
     )
     with pytest.raises(LearningValidationError, match="assessment verification"):
         await engine.activate(ArtifactRequest(scope=scope, artifact_id=validated.artifact_id))
@@ -500,7 +543,11 @@ async def test_engine_guards_supplied_retrievers_and_rechecks_current_snapshot()
 async def test_revalidation_returns_legacy_artifacts_to_review_and_keeps_history() -> None:
     verifier, feedback, _, _, assessment, _ = await verified_setup(text_correction=True)
     scope = ArtifactScope.model_validate(SCOPE.model_dump())
-    signal = LearningSignalExtractor().extract(feedback, scope=scope).signal
+    signal = (
+        LearningSignalExtractor()
+        .extract(ExtractSignalRequest(feedback=feedback, scope=scope))
+        .signal
+    )
     assert signal is not None
     assessed = signal.evidence.model_copy(
         update={"assessment_id": assessment.assessment_id, "assessment_version": assessment.version}
@@ -521,17 +568,25 @@ async def test_revalidation_returns_legacy_artifacts_to_review_and_keeps_history
         (legacy.artifact_id,),
         0,
     )
-    history = await repository.versions(scope, legacy.artifact_id)
+    history = await repository.versions(
+        ArtifactVersionsRequest(scope=scope, artifact_id=legacy.artifact_id)
+    )
     assert [item.status for item in history][-2:] == [
         ArtifactStatus.ACTIVE,
         ArtifactStatus.UNDER_REVIEW,
     ]
     assert history[-1].validation_history == legacy.validation_history
-    assert (await repository.get(scope, current.artifact_id)) == current
+    assert (
+        await repository.get(GetArtifactRequest(scope=scope, artifact_id=current.artifact_id))
+    ) == current
     assert (await engine.revalidate_artifacts(request)).checked == 1
 
     await verifier.feedback.transition(
-        feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        TransitionFeedbackRequest(
+            feedback_id=feedback.feedback_id,
+            status=FeedbackStatus.ACKNOWLEDGED,
+            expected=FeedbackStatus.RECEIVED,
+        )
     )
     with patch.object(engine, "request_review", side_effect=ArtifactConflictError("raced")):
         raced = await engine.revalidate_artifacts(request)

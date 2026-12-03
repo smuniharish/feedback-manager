@@ -14,7 +14,7 @@ from feedback_manager import (
 from feedback_manager.learning import ArtifactRequest, ArtifactScope, ReviewRequest
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.learning.signals import LearningSignalExtractor
+from feedback_manager.learning.signals import ExtractSignalRequest, LearningSignalExtractor
 from feedback_manager.retrieval import RetrievalRequest
 from feedback_manager.storage import InMemoryFeedbackStore
 from feedback_manager.storage.artifacts import InMemoryArtifactRepository
@@ -46,7 +46,7 @@ async def main() -> None:
         events.append(event)
     assessments = await assess_demo_feedback(events, scope, verifier)
     for event, assessment in zip(events, assessments, strict=True):
-        extracted = extractor.extract(event, scope=scope)
+        extracted = extractor.extract(ExtractSignalRequest(feedback=event, scope=scope))
         if extracted.signal is None:
             raise RuntimeError(f"Feedback could not be learned: {extracted.reason}")
         evidence = extracted.signal.evidence.model_copy(

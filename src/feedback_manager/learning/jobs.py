@@ -131,6 +131,56 @@ def _truncate(error: str) -> str:
     return error[:MAX_ERROR_LENGTH]
 
 
+class _Request(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class SaveCheckpointRequest(_Request):
+    """Advance the change-feed checkpoint of ``source`` to ``cursor``."""
+
+    source: str = Field(strict=True)
+    cursor: str = Field(strict=True)
+
+
+class ClaimJobsRequest(_Request):
+    """Lease up to ``limit`` due jobs for ``lease``, evaluated at ``now`` or the current time."""
+
+    limit: int = Field(strict=True)
+    lease: timedelta
+    now: datetime | None = None
+
+
+class CompleteJobRequest(_Request):
+    """Mark the leased ``attempt`` of a job as succeeded."""
+
+    job_id: UUID
+    attempt: int = Field(strict=True)
+
+
+class RetryJobRequest(_Request):
+    """Return the failed ``attempt`` of a job to the queue, due at ``available_at``."""
+
+    job_id: UUID
+    attempt: int = Field(strict=True)
+    error: str = Field(strict=True)
+    available_at: datetime
+
+
+class DeadLetterJobRequest(_Request):
+    """Park the failed ``attempt`` of a job that must not be retried automatically."""
+
+    job_id: UUID
+    attempt: int = Field(strict=True)
+    error: str = Field(strict=True)
+
+
+class ListJobsRequest(_Request):
+    """List up to ``limit`` jobs, oldest first, optionally only those in ``status``."""
+
+    status: LearningJobStatus | None = None
+    limit: int = Field(default=100, strict=True)
+
+
 class LearningJobStore(ABC):
     """Persistence for learning jobs.
 
@@ -146,7 +196,7 @@ class LearningJobStore(ABC):
         """Return the last durably enqueued change position for a source."""
 
     @abstractmethod
-    async def save_checkpoint(self, source: str, cursor: str) -> None:
+    async def save_checkpoint(self, request: SaveCheckpointRequest) -> None:
         """Advance a checkpoint only after all preceding jobs have been persisted."""
 
     @abstractmethod
@@ -154,23 +204,19 @@ class LearningJobStore(ABC):
         """Store ``job`` unless a job with the same ID exists; return whether it was added."""
 
     @abstractmethod
-    async def claim(
-        self, *, limit: int, lease: timedelta, now: datetime | None = None
-    ) -> tuple[LearningJob, ...]:
+    async def claim(self, request: ClaimJobsRequest) -> tuple[LearningJob, ...]:
         """Lease up to ``limit`` due pending jobs and expired running jobs, oldest first."""
 
     @abstractmethod
-    async def complete(self, job_id: UUID, *, attempt: int) -> LearningJob:
+    async def complete(self, request: CompleteJobRequest) -> LearningJob:
         """Mark a job as succeeded."""
 
     @abstractmethod
-    async def retry(
-        self, job_id: UUID, *, attempt: int, error: str, available_at: datetime
-    ) -> LearningJob:
+    async def retry(self, request: RetryJobRequest) -> LearningJob:
         """Return a failed job to the queue, due at ``available_at``."""
 
     @abstractmethod
-    async def dead_letter(self, job_id: UUID, *, attempt: int, error: str) -> LearningJob:
+    async def dead_letter(self, request: DeadLetterJobRequest) -> LearningJob:
         """Park a job that must not be retried automatically."""
 
     @abstractmethod
@@ -182,9 +228,7 @@ class LearningJobStore(ABC):
         """Return a job or raise `LearningJobNotFoundError`."""
 
     @abstractmethod
-    async def list(
-        self, *, status: LearningJobStatus | None = None, limit: int = 100
-    ) -> tuple[LearningJob, ...]:
+    async def list(self, request: ListJobsRequest) -> tuple[LearningJob, ...]:
         """Return up to ``limit`` jobs, oldest first, optionally filtered by status."""
 
     @abstractmethod
@@ -299,8 +343,9 @@ class InMemoryLearningJobStore(LearningJobStore):
         """Read a process-local change-feed checkpoint."""
         return self._checkpoints.get(source)
 
-    async def save_checkpoint(self, source: str, cursor: str) -> None:
+    async def save_checkpoint(self, request: SaveCheckpointRequest) -> None:
         """Save a process-local change-feed checkpoint."""
+        source, cursor = request.source, request.cursor
         self._checkpoints[source] = cursor
 
     async def enqueue(self, job: LearningJob) -> bool:
@@ -311,10 +356,9 @@ class InMemoryLearningJobStore(LearningJobStore):
             self._jobs[job.job_id] = job
             return True
 
-    async def claim(
-        self, *, limit: int, lease: timedelta, now: datetime | None = None
-    ) -> tuple[LearningJob, ...]:
+    async def claim(self, request: ClaimJobsRequest) -> tuple[LearningJob, ...]:
         """Lease due jobs, incrementing the fencing counter."""
+        limit, lease, now = request.limit, request.lease, request.now
         _check_limit(limit)
         _check_claim(lease, now)
         moment = now or _now()
@@ -339,18 +383,24 @@ class InMemoryLearningJobStore(LearningJobStore):
             self._jobs[job_id] = updated
             return updated
 
-    async def complete(self, job_id: UUID, *, attempt: int) -> LearningJob:
+    async def complete(self, request: CompleteJobRequest) -> LearningJob:
         """Complete the current claim, rejecting stale workers."""
+        job_id, attempt = request.job_id, request.attempt
         return await self._replace(job_id, lambda job: _completed(job, attempt))
 
-    async def retry(
-        self, job_id: UUID, *, attempt: int, error: str, available_at: datetime
-    ) -> LearningJob:
+    async def retry(self, request: RetryJobRequest) -> LearningJob:
         """Schedule the current claim for retry."""
+        job_id, attempt, error, available_at = (
+            request.job_id,
+            request.attempt,
+            request.error,
+            request.available_at,
+        )
         return await self._replace(job_id, lambda job: _retried(job, attempt, error, available_at))
 
-    async def dead_letter(self, job_id: UUID, *, attempt: int, error: str) -> LearningJob:
+    async def dead_letter(self, request: DeadLetterJobRequest) -> LearningJob:
         """Park the current claim for operator intervention."""
+        job_id, attempt, error = request.job_id, request.attempt, request.error
         return await self._replace(job_id, lambda job: _dead(job, attempt, error))
 
     async def requeue(self, job_id: UUID) -> LearningJob:
@@ -364,10 +414,9 @@ class InMemoryLearningJobStore(LearningJobStore):
             raise LearningJobNotFoundError(f"learning job {job_id} not found")
         return job
 
-    async def list(
-        self, *, status: LearningJobStatus | None = None, limit: int = 100
-    ) -> tuple[LearningJob, ...]:
+    async def list(self, request: ListJobsRequest) -> tuple[LearningJob, ...]:
         """List jobs in creation order."""
+        status, limit = request.status, request.limit
         _check_limit(limit)
         jobs = sorted(self._jobs.values(), key=lambda job: job.created_at)
         return tuple(job for job in jobs if status is None or job.status is status)[:limit]
@@ -434,8 +483,9 @@ class SQLiteLearningJobStore(LearningJobStore):
                 "INSERT OR REPLACE INTO learning_checkpoints VALUES (?,?)", (source, cursor)
             )
 
-    async def save_checkpoint(self, source: str, cursor: str) -> None:
+    async def save_checkpoint(self, request: SaveCheckpointRequest) -> None:
         """Persist a position after the corresponding jobs have been recorded."""
+        source, cursor = request.source, request.cursor
         await asyncio.to_thread(self._save_checkpoint, source, cursor)
 
     def _write(self, job: LearningJob) -> None:
@@ -496,10 +546,9 @@ class SQLiteLearningJobStore(LearningJobStore):
                 self._write(job)
             return claimed
 
-    async def claim(
-        self, *, limit: int, lease: timedelta, now: datetime | None = None
-    ) -> tuple[LearningJob, ...]:
+    async def claim(self, request: ClaimJobsRequest) -> tuple[LearningJob, ...]:
         """Atomically lease due jobs across connections."""
+        limit, lease, now = request.limit, request.lease, request.now
         _check_limit(limit)
         _check_claim(lease, now)
         return await asyncio.to_thread(self._claim, limit, lease, now or _now())
@@ -518,18 +567,24 @@ class SQLiteLearningJobStore(LearningJobStore):
     ) -> LearningJob:
         return await asyncio.to_thread(self._replace_sync, job_id, change)
 
-    async def complete(self, job_id: UUID, *, attempt: int) -> LearningJob:
+    async def complete(self, request: CompleteJobRequest) -> LearningJob:
         """Complete the current claim, rejecting stale workers."""
+        job_id, attempt = request.job_id, request.attempt
         return await self._replace(job_id, lambda job: _completed(job, attempt))
 
-    async def retry(
-        self, job_id: UUID, *, attempt: int, error: str, available_at: datetime
-    ) -> LearningJob:
+    async def retry(self, request: RetryJobRequest) -> LearningJob:
         """Schedule the current claim for retry."""
+        job_id, attempt, error, available_at = (
+            request.job_id,
+            request.attempt,
+            request.error,
+            request.available_at,
+        )
         return await self._replace(job_id, lambda job: _retried(job, attempt, error, available_at))
 
-    async def dead_letter(self, job_id: UUID, *, attempt: int, error: str) -> LearningJob:
+    async def dead_letter(self, request: DeadLetterJobRequest) -> LearningJob:
         """Park the current claim for operator intervention."""
+        job_id, attempt, error = request.job_id, request.attempt, request.error
         return await self._replace(job_id, lambda job: _dead(job, attempt, error))
 
     async def requeue(self, job_id: UUID) -> LearningJob:
@@ -558,10 +613,9 @@ class SQLiteLearningJobStore(LearningJobStore):
                 ).fetchall()
         return [LearningJob.model_validate_json(row[0]) for row in rows]
 
-    async def list(
-        self, *, status: LearningJobStatus | None = None, limit: int = 100
-    ) -> tuple[LearningJob, ...]:
+    async def list(self, request: ListJobsRequest) -> tuple[LearningJob, ...]:
         """List durable jobs in creation order."""
+        status, limit = request.status, request.limit
         _check_limit(limit)
         return tuple(await asyncio.to_thread(self._list, status, limit))
 
@@ -586,11 +640,17 @@ class SQLiteLearningJobStore(LearningJobStore):
 
 
 __all__ = [
+    "ClaimJobsRequest",
+    "CompleteJobRequest",
+    "DeadLetterJobRequest",
     "InMemoryLearningJobStore",
     "LearningJob",
     "LearningJobNotFoundError",
     "LearningJobStatus",
     "LearningJobStore",
     "LearningLeaseLostError",
+    "ListJobsRequest",
+    "RetryJobRequest",
     "SQLiteLearningJobStore",
+    "SaveCheckpointRequest",
 ]

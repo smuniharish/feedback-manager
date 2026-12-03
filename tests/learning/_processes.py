@@ -21,6 +21,7 @@ from feedback_manager.learning.models import (
     ValidationRecord,
 )
 from feedback_manager.retrieval import DrainIntentsRequest, RetrievalLoomRetriever
+from feedback_manager.storage.artifacts.base import GetArtifactRequest, UpdateArtifactRequest
 
 SCOPE = ArtifactScope(tenant_id="tenant", agent_id="agent")
 TENANT = TenantScope(tenant_id="tenant")
@@ -52,7 +53,9 @@ async def _activate(repository: SQLiteArtifactRepository, content: str) -> Learn
         )
     )
     review = await repository.update_with_projection(
-        _next(candidate, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        UpdateArtifactRequest(
+            artifact=_next(candidate, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        )
     )
     record = ValidationRecord(
         reviewer="reviewer",
@@ -62,11 +65,15 @@ async def _activate(repository: SQLiteArtifactRepository, content: str) -> Learn
         artifact_digest=review.review_digest(),
     )
     validated = await repository.update_with_projection(
-        _next(review, status=ArtifactStatus.VALIDATED, validation_history=(record,)),
-        expected_version=2,
+        UpdateArtifactRequest(
+            artifact=_next(review, status=ArtifactStatus.VALIDATED, validation_history=(record,)),
+            expected_version=2,
+        )
     )
     return await repository.update_with_projection(
-        _next(validated, status=ArtifactStatus.ACTIVE), expected_version=3
+        UpdateArtifactRequest(
+            artifact=_next(validated, status=ArtifactStatus.ACTIVE), expected_version=3
+        )
     )
 
 
@@ -95,9 +102,12 @@ async def _deprecate(path: Path, artifact_id: UUID) -> None:
     repository = SQLiteArtifactRepository(path)
     retriever = RetrievalLoomRetriever(repository)
     try:
-        current = await repository.get(TENANT, artifact_id)
+        current = await repository.get(GetArtifactRequest(scope=TENANT, artifact_id=artifact_id))
         await repository.update_with_projection(
-            _next(current, status=ArtifactStatus.DEPRECATED), expected_version=current.version
+            UpdateArtifactRequest(
+                artifact=_next(current, status=ArtifactStatus.DEPRECATED),
+                expected_version=current.version,
+            )
         )
         await retriever.drain_intents(DrainIntentsRequest(scope=TENANT))
     finally:

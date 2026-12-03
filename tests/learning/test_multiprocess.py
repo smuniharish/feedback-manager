@@ -8,6 +8,10 @@ import pytest
 
 from examples.sqlite_artifact_repository import SQLiteArtifactRepository
 from feedback_manager.retrieval import DrainIntentsRequest, RetrievalLoomRetriever, RetrievalRequest
+from feedback_manager.storage.artifacts.base import (
+    ArtifactVersionsRequest,
+    PendingProjectionsRequest,
+)
 from tests.learning import _processes
 from tests.learning._processes import TENANT
 
@@ -52,7 +56,7 @@ async def test_owned_projection_catches_up_with_another_process_within_its_ttl(t
         [[published]] = await in_processes(1, _processes.publish, (str(path), ["reconcile ledger"]))
         artifact_id = UUID(published)
         # The other process consumed the shared outbox, so this engine got no intent.
-        assert await repository.pending_projections(TENANT) == ()
+        assert await repository.pending_projections(PendingProjectionsRequest(scope=TENANT)) == ()
         assert await returned(retriever) == set()
         clock.now += 30
         assert await returned(retriever) == {artifact_id}
@@ -79,10 +83,12 @@ async def test_concurrent_outbox_consumers_in_separate_processes_converge(tmp_pa
     retriever = RetrievalLoomRetriever(repository)
     try:
         await retriever.drain_intents(DrainIntentsRequest(scope=TENANT))
-        assert await repository.pending_projections(TENANT) == ()
+        assert await repository.pending_projections(PendingProjectionsRequest(scope=TENANT)) == ()
         assert await returned(retriever) == expected
         for artifact_id in expected:
-            history = await repository.versions(TENANT, artifact_id)
+            history = await repository.versions(
+                ArtifactVersionsRequest(scope=TENANT, artifact_id=artifact_id)
+            )
             assert [item.version for item in history] == [1, 2, 3, 4]
     finally:
         await retriever.aclose()

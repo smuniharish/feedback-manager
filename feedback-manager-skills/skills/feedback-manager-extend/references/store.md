@@ -69,13 +69,17 @@ Order by the insertion sequence, not by `created_at`: timestamps can tie.
 
 ```python
 from feedback_manager.contracts import FeedbackStore
-from feedback_manager.contracts.changes import FeedbackChangePage, FeedbackChangeSource
+from feedback_manager.contracts.changes import (
+    FeedbackChangePage,
+    FeedbackChangeSource,
+    ReadChangesRequest,
+)
 
 
 class PostgresFeedbackStore(FeedbackStore, FeedbackChangeSource):
-    async def read_changes(self, *, after: str | None, limit: int) -> FeedbackChangePage:
-        # SELECT change_id, event FROM feedback_changes WHERE change_id > :after
-        #   ORDER BY change_id LIMIT :limit + 1
+    async def read_changes(self, request: ReadChangesRequest) -> FeedbackChangePage:
+        # SELECT change_id, event FROM feedback_changes WHERE change_id > :request.after
+        #   ORDER BY change_id LIMIT :request.limit + 1
         return FeedbackChangePage(events=events, cursor=last_change_id, has_more=more)
 ```
 

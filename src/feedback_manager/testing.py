@@ -47,7 +47,8 @@ from feedback_manager.assessment import (
     FeedbackAssessment,
     LearningDecision,
 )
-from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore
+from feedback_manager.contracts.changes import ReadChangesRequest
+from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore, TransitionFeedbackRequest
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTarget
@@ -64,11 +65,17 @@ from feedback_manager.learning.errors import (
     LearningValidationError,
 )
 from feedback_manager.learning.jobs import (
+    ClaimJobsRequest,
+    CompleteJobRequest,
+    DeadLetterJobRequest,
     LearningJob,
     LearningJobNotFoundError,
     LearningJobStatus,
     LearningJobStore,
     LearningLeaseLostError,
+    ListJobsRequest,
+    RetryJobRequest,
+    SaveCheckpointRequest,
 )
 from feedback_manager.learning.models import (
     ArtifactScope,
@@ -77,22 +84,43 @@ from feedback_manager.learning.models import (
     LearnedArtifact,
     TenantScope,
 )
-from feedback_manager.storage.artifacts.base import ArtifactQuery, ArtifactRepository
+from feedback_manager.storage.artifacts.base import (
+    ArtifactQuery,
+    ArtifactRepository,
+    ArtifactVersionsRequest,
+    GetArtifactRequest,
+    GetArtifactsRequest,
+    UpdateArtifactRequest,
+)
 from feedback_manager.storage.assessment import (
     AssessmentConflictError,
     AssessmentNotFoundError,
     AssessmentRepositoryABC,
+    AssessmentsForExperienceRequest,
+    AssessmentsForFeedbackRequest,
+    AssessmentVersionsRequest,
+    DeleteExperienceAssessmentsRequest,
+    GetAssessmentRequest,
+    GetDecisionRequest,
+    UpdateAssessmentRequest,
 )
 from feedback_manager.storage.experience import (
+    DeleteExperienceRequest,
     ExperienceConflictError,
     ExperienceNotFoundError,
     ExperienceRepositoryABC,
+    ExperienceVersionsRequest,
+    GetExperienceRequest,
+    QueryExperiencesRequest,
+    UpdateExperienceRequest,
 )
 from feedback_manager.storage.payload import (
     PayloadConflictError,
     PayloadNotFoundError,
+    PayloadRequest,
     PayloadScope,
     PayloadStoreABC,
+    WritePayloadRequest,
 )
 
 if TYPE_CHECKING:
@@ -230,7 +258,11 @@ class FeedbackStoreContract(_Contract[FeedbackStore]):
         async def scenario(store: FeedbackStore) -> None:
             event = await store.create(_feedback())
             moved = await store.transition(
-                event.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+                TransitionFeedbackRequest(
+                    feedback_id=event.feedback_id,
+                    status=FeedbackStatus.ACKNOWLEDGED,
+                    expected=FeedbackStatus.RECEIVED,
+                )
             )
             _check(moved.status is FeedbackStatus.ACKNOWLEDGED, f"status is {moved.status!r}")
             _check(moved.updated_at > event.updated_at, "updated_at must move forward")
@@ -238,23 +270,33 @@ class FeedbackStoreContract(_Contract[FeedbackStore]):
             await _raises(
                 FeedbackConflictError,
                 store.transition(
-                    event.feedback_id, FeedbackStatus.CANCELLED, expected=FeedbackStatus.RECEIVED
+                    TransitionFeedbackRequest(
+                        feedback_id=event.feedback_id,
+                        status=FeedbackStatus.CANCELLED,
+                        expected=FeedbackStatus.RECEIVED,
+                    )
                 ),
                 "a stale expected status must raise FeedbackConflictError",
             )
             await _raises(
                 FeedbackLifecycleError,
                 store.transition(
-                    event.feedback_id,
-                    FeedbackStatus.RESOLVED,
-                    expected=FeedbackStatus.ACKNOWLEDGED,
+                    TransitionFeedbackRequest(
+                        feedback_id=event.feedback_id,
+                        status=FeedbackStatus.RESOLVED,
+                        expected=FeedbackStatus.ACKNOWLEDGED,
+                    )
                 ),
                 "an illegal lifecycle move must raise FeedbackLifecycleError",
             )
             await _raises(
                 FeedbackNotFoundError,
                 store.transition(
-                    uuid4(), FeedbackStatus.CANCELLED, expected=FeedbackStatus.RECEIVED
+                    TransitionFeedbackRequest(
+                        feedback_id=uuid4(),
+                        status=FeedbackStatus.CANCELLED,
+                        expected=FeedbackStatus.RECEIVED,
+                    )
                 ),
                 "transitioning an unknown event must raise FeedbackNotFoundError",
             )
@@ -267,16 +309,20 @@ class FeedbackStoreContract(_Contract[FeedbackStore]):
         async def scenario(store: FeedbackStore) -> None:
             event = await store.create(_feedback())
             rejected = await store.transition(
-                event.feedback_id,
-                FeedbackStatus.REJECTED,
-                expected=FeedbackStatus.RECEIVED,
-                resolution={"reason": "duplicate"},
+                TransitionFeedbackRequest(
+                    feedback_id=event.feedback_id,
+                    status=FeedbackStatus.REJECTED,
+                    expected=FeedbackStatus.RECEIVED,
+                    resolution={"reason": "duplicate"},
+                )
             )
             repeated = await store.transition(
-                event.feedback_id,
-                FeedbackStatus.REJECTED,
-                expected=FeedbackStatus.REJECTED,
-                resolution={"reason": "other"},
+                TransitionFeedbackRequest(
+                    feedback_id=event.feedback_id,
+                    status=FeedbackStatus.REJECTED,
+                    expected=FeedbackStatus.REJECTED,
+                    resolution={"reason": "other"},
+                )
             )
             _check(
                 rejected.resolution == repeated.resolution == {"reason": "duplicate"},
@@ -370,14 +416,22 @@ class ArtifactRepositoryContract(_Contract[ArtifactRepository]):
             artifact = _artifact()
             await repository.create(artifact)
             updated = await repository.update(
-                _next(artifact, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+                UpdateArtifactRequest(
+                    artifact=_next(artifact, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+                )
             )
             _check(updated.version == 2, f"update returned version {updated.version}")
-            history = await repository.versions(_SCOPE, artifact.artifact_id)
+            history = await repository.versions(
+                ArtifactVersionsRequest(scope=_SCOPE, artifact_id=artifact.artifact_id)
+            )
             _check([item.version for item in history] == [1, 2], f"versions were {history!r}")
-            first = await repository.get(_SCOPE, artifact.artifact_id, version=1)
+            first = await repository.get(
+                GetArtifactRequest(scope=_SCOPE, artifact_id=artifact.artifact_id, version=1)
+            )
             _check(first.status is ArtifactStatus.CANDIDATE, "version 1 must be unchanged")
-            current = await repository.get_many(_SCOPE, [artifact.artifact_id])
+            current = await repository.get_many(
+                GetArtifactsRequest(scope=_SCOPE, artifact_ids=[artifact.artifact_id])
+            )
             _check([item.version for item in current] == [2], "get_many must return the latest")
             await repository.health()
 
@@ -411,15 +465,19 @@ class ArtifactRepositoryContract(_Contract[ArtifactRepository]):
             artifact = _artifact()
             await repository.create(artifact)
             reviewed = _next(artifact, status=ArtifactStatus.UNDER_REVIEW)
-            await repository.update(reviewed, expected_version=1)
+            await repository.update(UpdateArtifactRequest(artifact=reviewed, expected_version=1))
             await _raises(
                 ArtifactConflictError,
-                repository.update(_next(reviewed), expected_version=1),
+                repository.update(
+                    UpdateArtifactRequest(artifact=_next(reviewed), expected_version=1)
+                ),
                 "a stale expected_version must raise ArtifactConflictError",
             )
             await _raises(
                 ArtifactNotFoundError,
-                repository.update(_next(_artifact()), expected_version=1),
+                repository.update(
+                    UpdateArtifactRequest(artifact=_next(_artifact()), expected_version=1)
+                ),
                 "updating an unknown artifact must raise ArtifactNotFoundError",
             )
 
@@ -434,19 +492,23 @@ class ArtifactRepositoryContract(_Contract[ArtifactRepository]):
             for scope in (_OTHER_TENANT, _OTHER_NAMESPACE):
                 await _raises(
                     ArtifactNotFoundError,
-                    repository.get(scope, artifact.artifact_id),
+                    repository.get(
+                        GetArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
+                    ),
                     f"an artifact leaked into {scope!r}",
                 )
                 page = await repository.query(ArtifactQuery(scope=scope))
                 _check(page.artifacts == (), f"query in {scope!r} returned {page.artifacts!r}")
             await _raises(
                 ArtifactNotFoundError,
-                repository.get_many(_SCOPE, [artifact.artifact_id, uuid4()]),
+                repository.get_many(
+                    GetArtifactsRequest(scope=_SCOPE, artifact_ids=[artifact.artifact_id, uuid4()])
+                ),
                 "get_many must reject a missing ID",
             )
             await _raises(
                 ArtifactNotFoundError,
-                repository.versions(_SCOPE, uuid4()),
+                repository.versions(ArtifactVersionsRequest(scope=_SCOPE, artifact_id=uuid4())),
                 "versions of an unknown artifact must raise ArtifactNotFoundError",
             )
 
@@ -460,7 +522,10 @@ class ArtifactRepositoryContract(_Contract[ArtifactRepository]):
             for artifact in created:
                 await repository.create(artifact)
             await repository.update(
-                _next(created[0], status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+                UpdateArtifactRequest(
+                    artifact=_next(created[0], status=ArtifactStatus.UNDER_REVIEW),
+                    expected_version=1,
+                )
             )
             seen: list[UUID] = []
             cursor: str | None = None
@@ -505,24 +570,38 @@ class PayloadStoreContract(_Contract[PayloadStoreABC]):
             scope = PayloadScope(tenant_id="tenant", namespace="app", agent_id="agent")
             data = b'{"value":[1,2]}'
             record = await store.write(
-                scope, data, content_type="application/json", serialization_version="1"
+                WritePayloadRequest(
+                    scope=scope,
+                    data=data,
+                    content_type="application/json",
+                    serialization_version="1",
+                )
             )
             _check(record.scope == scope, "write returned the wrong scope")
             _check(record.digest == hashlib.sha256(data).hexdigest(), "wrong payload digest")
             _check(record.size == len(data), "wrong payload size")
             _check(record.content_type == "application/json", "wrong content type")
             _check(record.serialization_version == "1", "wrong serialization version")
-            _check(await store.read(scope, record.payload_id) == data, "payload did not round-trip")
-            _check(await store.metadata(scope, record.payload_id) == record, "metadata changed")
             _check(
-                await store.delete(scope, record.payload_id), "delete did not remove the payload"
+                await store.read(PayloadRequest(scope=scope, payload_id=record.payload_id)) == data,
+                "payload did not round-trip",
             )
             _check(
-                not await store.delete(scope, record.payload_id), "repeated delete must be false"
+                await store.metadata(PayloadRequest(scope=scope, payload_id=record.payload_id))
+                == record,
+                "metadata changed",
+            )
+            _check(
+                await store.delete(PayloadRequest(scope=scope, payload_id=record.payload_id)),
+                "delete did not remove the payload",
+            )
+            _check(
+                not await store.delete(PayloadRequest(scope=scope, payload_id=record.payload_id)),
+                "repeated delete must be false",
             )
             await _raises(
                 PayloadNotFoundError,
-                store.read(scope, record.payload_id),
+                store.read(PayloadRequest(scope=scope, payload_id=record.payload_id)),
                 "reading a deleted payload must raise PayloadNotFoundError",
             )
             await store.health()
@@ -538,11 +617,13 @@ class PayloadStoreContract(_Contract[PayloadStoreABC]):
             results = await asyncio.gather(
                 *(
                     store.write(
-                        scope,
-                        b"content",
-                        content_type="text/plain",
-                        serialization_version="1",
-                        payload_id=payload_id,
+                        WritePayloadRequest(
+                            scope=scope,
+                            data=b"content",
+                            content_type="text/plain",
+                            serialization_version="1",
+                            payload_id=payload_id,
+                        )
                     )
                     for _ in range(5)
                 )
@@ -551,22 +632,26 @@ class PayloadStoreContract(_Contract[PayloadStoreABC]):
             await _raises(
                 PayloadConflictError,
                 store.write(
-                    scope,
-                    b"different",
-                    content_type="text/plain",
-                    serialization_version="1",
-                    payload_id=payload_id,
+                    WritePayloadRequest(
+                        scope=scope,
+                        data=b"different",
+                        content_type="text/plain",
+                        serialization_version="1",
+                        payload_id=payload_id,
+                    )
                 ),
                 "different bytes with the same ID must conflict",
             )
             await _raises(
                 PayloadConflictError,
                 store.write(
-                    scope,
-                    b"content",
-                    content_type="application/json",
-                    serialization_version="1",
-                    payload_id=payload_id,
+                    WritePayloadRequest(
+                        scope=scope,
+                        data=b"content",
+                        content_type="application/json",
+                        serialization_version="1",
+                        payload_id=payload_id,
+                    )
                 ),
                 "different metadata with the same ID must conflict",
             )
@@ -579,7 +664,12 @@ class PayloadStoreContract(_Contract[PayloadStoreABC]):
         async def scenario(store: PayloadStoreABC) -> None:
             scope = PayloadScope(tenant_id="tenant", namespace="app", agent_id="agent")
             record = await store.write(
-                scope, b"private", content_type="text/plain", serialization_version="1"
+                WritePayloadRequest(
+                    scope=scope,
+                    data=b"private",
+                    content_type="text/plain",
+                    serialization_version="1",
+                )
             )
             for other in (
                 PayloadScope(tenant_id="other", namespace="app", agent_id="agent"),
@@ -588,16 +678,25 @@ class PayloadStoreContract(_Contract[PayloadStoreABC]):
             ):
                 await _raises(
                     PayloadNotFoundError,
-                    store.read(other, record.payload_id),
+                    store.read(PayloadRequest(scope=other, payload_id=record.payload_id)),
                     "read must not cross payload scopes",
                 )
                 await _raises(
                     PayloadNotFoundError,
-                    store.metadata(other, record.payload_id),
+                    store.metadata(PayloadRequest(scope=other, payload_id=record.payload_id)),
                     "metadata must not cross payload scopes",
                 )
-                _check(not await store.delete(other, record.payload_id), "delete crossed scopes")
-            _check(await store.read(scope, record.payload_id) == b"private", "payload was deleted")
+                _check(
+                    not await store.delete(
+                        PayloadRequest(scope=other, payload_id=record.payload_id)
+                    ),
+                    "delete crossed scopes",
+                )
+            _check(
+                await store.read(PayloadRequest(scope=scope, payload_id=record.payload_id))
+                == b"private",
+                "payload was deleted",
+            )
 
         self._run(scenario)
 
@@ -652,7 +751,11 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
                 "unknown assessment decisions must fail",
             )
             _check(
-                await repository.decision(scope, assessment.assessment_id, assessment_version=1)
+                await repository.decision(
+                    GetDecisionRequest(
+                        scope=scope, assessment_id=assessment.assessment_id, assessment_version=1
+                    )
+                )
                 is None,
                 "undecided assessment must not have a decision",
             )
@@ -676,7 +779,9 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
                     "assessed_at": _EPOCH + timedelta(seconds=2),
                 }
             )
-            await repository.update(supported, expected_version=1)
+            await repository.update(
+                UpdateAssessmentRequest(assessment=supported, expected_version=1)
+            )
             await _raises(
                 AssessmentConflictError,
                 repository.decide(rejected),
@@ -703,19 +808,31 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
             )
             _check(await repository.decide(accepted) == accepted, "acceptance changed")
             _check(
-                await repository.decision(scope, assessment.assessment_id, assessment_version=1)
+                await repository.decision(
+                    GetDecisionRequest(
+                        scope=scope, assessment_id=assessment.assessment_id, assessment_version=1
+                    )
+                )
                 == rejected,
                 "historical decision changed",
             )
             _check(
-                await repository.decision(scope, assessment.assessment_id, assessment_version=2)
+                await repository.decision(
+                    GetDecisionRequest(
+                        scope=scope, assessment_id=assessment.assessment_id, assessment_version=2
+                    )
+                )
                 == accepted,
                 "current decision changed",
             )
             other = PayloadScope(tenant_id="other", namespace="app", agent_id="agent")
             await _raises(
                 AssessmentNotFoundError,
-                repository.decision(other, assessment.assessment_id, assessment_version=2),
+                repository.decision(
+                    GetDecisionRequest(
+                        scope=other, assessment_id=assessment.assessment_id, assessment_version=2
+                    )
+                ),
                 "decisions must be scoped",
             )
 
@@ -759,7 +876,10 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
                 }
             )
             _check(
-                await repository.update(updated, expected_version=1) == updated,
+                await repository.update(
+                    UpdateAssessmentRequest(assessment=updated, expected_version=1)
+                )
+                == updated,
                 "update changed assessment",
             )
             _check(
@@ -767,18 +887,34 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
                 "create retry did not return current assessment",
             )
             _check(
-                await repository.get(scope, assessment.assessment_id, version=1) == assessment,
+                await repository.get(
+                    GetAssessmentRequest(
+                        scope=scope, assessment_id=assessment.assessment_id, version=1
+                    )
+                )
+                == assessment,
                 "first version changed",
             )
             _check(
-                tuple(await repository.versions(scope, assessment.assessment_id, limit=1))
+                tuple(
+                    await repository.versions(
+                        AssessmentVersionsRequest(
+                            scope=scope, assessment_id=assessment.assessment_id, limit=1
+                        )
+                    )
+                )
                 == (assessment,),
                 "first history page changed",
             )
             _check(
                 tuple(
                     await repository.versions(
-                        scope, assessment.assessment_id, after_version=1, limit=1
+                        AssessmentVersionsRequest(
+                            scope=scope,
+                            assessment_id=assessment.assessment_id,
+                            after_version=1,
+                            limit=1,
+                        )
                     )
                 )
                 == (updated,),
@@ -786,7 +922,7 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
             )
             await _raises(
                 AssessmentConflictError,
-                repository.update(updated, expected_version=1),
+                repository.update(UpdateAssessmentRequest(assessment=updated, expected_version=1)),
                 "stale updates must fail",
             )
             for other in (
@@ -796,11 +932,19 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
             ):
                 await _raises(
                     AssessmentNotFoundError,
-                    repository.get(other, assessment.assessment_id),
+                    repository.get(
+                        GetAssessmentRequest(scope=other, assessment_id=assessment.assessment_id)
+                    ),
                     "assessment reads must not cross scopes",
                 )
                 _check(
-                    not (await repository.for_feedback(other, assessment.feedback_id)).assessments,
+                    not (
+                        await repository.for_feedback(
+                            AssessmentsForFeedbackRequest(
+                                scope=other, feedback_id=assessment.feedback_id
+                            )
+                        )
+                    ).assessments,
                     "assessment query crossed scopes",
                 )
             await repository.health()
@@ -827,31 +971,36 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
             unrelated = first.model_copy(update={"assessment_id": uuid4(), "feedback_id": uuid4()})
             for item in (first, unrelated, second):
                 await repository.create(item)
-            page = await repository.for_feedback(scope, first.feedback_id, limit=1)
+            page = await repository.for_feedback(
+                AssessmentsForFeedbackRequest(scope=scope, feedback_id=first.feedback_id, limit=1)
+            )
             _check(page.assessments == (first,), "first assessment page changed")
             _check(page.next_cursor is not None, "first assessment page has no cursor")
             page = await repository.for_feedback(
-                scope, first.feedback_id, limit=1, cursor=page.next_cursor
+                AssessmentsForFeedbackRequest(
+                    scope=scope, feedback_id=first.feedback_id, limit=1, cursor=page.next_cursor
+                )
             )
             _check(page.assessments == (second,), "second assessment page changed")
             _check(page.next_cursor is None, "final assessment page has a cursor")
             _check(
                 not (
                     await repository.for_feedback(
-                        scope, first.feedback_id, cursor=second.assessment_id
+                        AssessmentsForFeedbackRequest(
+                            scope=scope, feedback_id=first.feedback_id, cursor=second.assessment_id
+                        )
                     )
                 ).assessments,
                 "cursor after final assessment must produce an empty page",
             )
             await _raises(
                 LearningValidationError,
-                repository.for_feedback(scope, first.feedback_id, cursor=unrelated.assessment_id),
+                repository.for_feedback(
+                    AssessmentsForFeedbackRequest(
+                        scope=scope, feedback_id=first.feedback_id, cursor=unrelated.assessment_id
+                    )
+                ),
                 "cursor must belong to the requested feedback",
-            )
-            await _raises(
-                LearningValidationError,
-                repository.for_feedback(scope, first.feedback_id, cursor="invalid"),  # type: ignore[arg-type]
-                "assessment cursor must be a UUID",
             )
 
         self._run(scenario)
@@ -906,7 +1055,7 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
                         )
                     )
                 )
-            first = await repository.decision_changes(limit=2)
+            first = await repository.decision_changes(ReadChangesRequest(limit=2))
             _check(
                 [(change.feedback_id, change.decision) for change in first.changes]
                 == [
@@ -916,56 +1065,80 @@ class AssessmentRepositoryContract(_Contract[AssessmentRepositoryABC]):
                 "first decision feed page changed",
             )
             _check(first.has_more and first.cursor is not None, "first feed page is incomplete")
-            second = await repository.decision_changes(after=first.cursor, limit=2)
+            second = await repository.decision_changes(
+                ReadChangesRequest(after=first.cursor, limit=2)
+            )
             _check(
                 [change.decision for change in second.changes] == decisions[2:],
                 "second decision feed page changed",
             )
             _check(not second.has_more, "final feed page has more")
-            end = await repository.decision_changes(after=second.cursor)
+            end = await repository.decision_changes(ReadChangesRequest(after=second.cursor))
             _check(
                 not end.changes and end.cursor == second.cursor and not end.has_more,
                 "empty feed page must keep its cursor",
             )
             await _raises(
                 LearningValidationError,
-                repository.decision_changes(after="not-a-cursor"),
+                repository.decision_changes(ReadChangesRequest(after="not-a-cursor")),
                 "invalid feed cursors must fail",
             )
-            page = await repository.for_experience(scope, experience_id, limit=1)
+            page = await repository.for_experience(
+                AssessmentsForExperienceRequest(scope=scope, experience_id=experience_id, limit=1)
+            )
             _check(
                 page.assessments == (items[0],) and page.next_cursor is None,
                 "experience assessment page changed",
             )
             await _raises(
                 LearningValidationError,
-                repository.for_experience(scope, experience_id, cursor=items[1].assessment_id),
+                repository.for_experience(
+                    AssessmentsForExperienceRequest(
+                        scope=scope, experience_id=experience_id, cursor=items[1].assessment_id
+                    )
+                ),
                 "cursor must belong to the requested experience",
             )
-            deleted = await repository.delete_for_experience(scope, experience_id)
+            deleted = await repository.delete_for_experience(
+                DeleteExperienceAssessmentsRequest(scope=scope, experience_id=experience_id)
+            )
             _check(
                 deleted.assessments == (items[0],) and deleted.decisions == (decisions[0],),
                 "deletion did not report the experience's records",
             )
             await _raises(
                 AssessmentNotFoundError,
-                repository.get(scope, items[0].assessment_id),
+                repository.get(
+                    GetAssessmentRequest(scope=scope, assessment_id=items[0].assessment_id)
+                ),
                 "deleted assessments must not be readable",
             )
             _check(
-                [change.decision for change in (await repository.decision_changes()).changes]
+                [
+                    change.decision
+                    for change in (await repository.decision_changes(ReadChangesRequest())).changes
+                ]
                 == decisions[1:],
                 "deleted decisions must leave the feed",
             )
             _check(
-                await repository.get(other, items[2].assessment_id) == items[2],
+                await repository.get(
+                    GetAssessmentRequest(scope=other, assessment_id=items[2].assessment_id)
+                )
+                == items[2],
                 "deletion crossed scopes",
             )
             _check(
-                not (await repository.for_experience(scope, experience_id)).assessments,
+                not (
+                    await repository.for_experience(
+                        AssessmentsForExperienceRequest(scope=scope, experience_id=experience_id)
+                    )
+                ).assessments,
                 "deleted assessments must leave experience pages",
             )
-            repeated = await repository.delete_for_experience(scope, experience_id)
+            repeated = await repository.delete_for_experience(
+                DeleteExperienceAssessmentsRequest(scope=scope, experience_id=experience_id)
+            )
             _check(
                 not repeated.assessments and not repeated.decisions,
                 "repeated deletion must be a no-op",
@@ -1013,7 +1186,10 @@ class ExperienceRepositoryContract(_Contract[ExperienceRepositoryABC]):
                 }
             )
             _check(
-                await repository.update(updated, expected_version=1) == updated,
+                await repository.update(
+                    UpdateExperienceRequest(experience=updated, expected_version=1)
+                )
+                == updated,
                 "update changed experience",
             )
             _check(
@@ -1021,27 +1197,52 @@ class ExperienceRepositoryContract(_Contract[ExperienceRepositoryABC]):
                 "identical create retry did not return the current version",
             )
             _check(
-                await repository.get(scope, experience.experience_id, version=1) == experience,
+                await repository.get(
+                    GetExperienceRequest(
+                        scope=scope, experience_id=experience.experience_id, version=1
+                    )
+                )
+                == experience,
                 "the first version changed",
             )
             _check(
-                await repository.get(scope, experience.experience_id) == updated,
+                await repository.get(
+                    GetExperienceRequest(scope=scope, experience_id=experience.experience_id)
+                )
+                == updated,
                 "get did not return the current version",
             )
             _check(
-                tuple(await repository.versions(scope, experience.experience_id))
+                tuple(
+                    await repository.versions(
+                        ExperienceVersionsRequest(
+                            scope=scope, experience_id=experience.experience_id
+                        )
+                    )
+                )
                 == (experience, updated),
                 "version history changed",
             )
             _check(
-                tuple(await repository.versions(scope, experience.experience_id, limit=1))
+                tuple(
+                    await repository.versions(
+                        ExperienceVersionsRequest(
+                            scope=scope, experience_id=experience.experience_id, limit=1
+                        )
+                    )
+                )
                 == (experience,),
                 "first history page changed",
             )
             _check(
                 tuple(
                     await repository.versions(
-                        scope, experience.experience_id, after_version=1, limit=1
+                        ExperienceVersionsRequest(
+                            scope=scope,
+                            experience_id=experience.experience_id,
+                            after_version=1,
+                            limit=1,
+                        )
                     )
                 )
                 == (updated,),
@@ -1049,7 +1250,7 @@ class ExperienceRepositoryContract(_Contract[ExperienceRepositoryABC]):
             )
             await _raises(
                 ExperienceConflictError,
-                repository.update(updated, expected_version=1),
+                repository.update(UpdateExperienceRequest(experience=updated, expected_version=1)),
                 "stale updates must conflict",
             )
             await repository.health()
@@ -1063,21 +1264,18 @@ class ExperienceRepositoryContract(_Contract[ExperienceRepositoryABC]):
             scope = PayloadScope(tenant_id="tenant", namespace="app", agent_id="agent")
             first = await repository.create(ExecutionExperience(scope=scope, execution_id="one"))
             second = await repository.create(ExecutionExperience(scope=scope, execution_id="two"))
-            page = await repository.query(scope, limit=1)
+            page = await repository.query(QueryExperiencesRequest(scope=scope, limit=1))
             _check(page.experiences == (first,), "first page changed")
             _check(page.next_cursor is not None, "first page has no cursor")
-            next_page = await repository.query(scope, limit=1, cursor=page.next_cursor)
+            next_page = await repository.query(
+                QueryExperiencesRequest(scope=scope, limit=1, cursor=page.next_cursor)
+            )
             _check(next_page.experiences == (second,), "second page changed")
             _check(next_page.next_cursor is None, "final page has a cursor")
             await _raises(
                 LearningValidationError,
-                repository.query(scope, cursor=uuid4()),
+                repository.query(QueryExperiencesRequest(scope=scope, cursor=uuid4())),
                 "unknown cursors must fail",
-            )
-            await _raises(
-                LearningValidationError,
-                repository.query(scope, cursor="invalid"),  # type: ignore[arg-type]
-                "non-UUID cursors must fail",
             )
             for other in (
                 PayloadScope(tenant_id="other", namespace="app", agent_id="agent"),
@@ -1086,13 +1284,20 @@ class ExperienceRepositoryContract(_Contract[ExperienceRepositoryABC]):
             ):
                 await _raises(
                     ExperienceNotFoundError,
-                    repository.get(other, first.experience_id),
+                    repository.get(
+                        GetExperienceRequest(scope=other, experience_id=first.experience_id)
+                    ),
                     "get must not cross experience scopes",
                 )
-                _check(not (await repository.query(other)).experiences, "query crossed scopes")
+                _check(
+                    not (await repository.query(QueryExperiencesRequest(scope=other))).experiences,
+                    "query crossed scopes",
+                )
                 await _raises(
                     ExperienceNotFoundError,
-                    repository.versions(other, first.experience_id),
+                    repository.versions(
+                        ExperienceVersionsRequest(scope=other, experience_id=first.experience_id)
+                    ),
                     "version history must not cross experience scopes",
                 )
 
@@ -1108,30 +1313,46 @@ class ExperienceRepositoryContract(_Contract[ExperienceRepositoryABC]):
             )
             await repository.create(experience)
             await repository.update(
-                experience.model_copy(
-                    update={"version": 2, "updated_at": _EPOCH + timedelta(seconds=1)}
-                ),
-                expected_version=1,
+                UpdateExperienceRequest(
+                    experience=experience.model_copy(
+                        update={"version": 2, "updated_at": _EPOCH + timedelta(seconds=1)}
+                    ),
+                    expected_version=1,
+                )
             )
             kept = await repository.create(ExecutionExperience(scope=scope, execution_id="kept"))
             other = PayloadScope(tenant_id="other", namespace="app", agent_id="agent")
             _check(
-                not await repository.delete(other, experience.experience_id),
+                not await repository.delete(
+                    DeleteExperienceRequest(scope=other, experience_id=experience.experience_id)
+                ),
                 "delete crossed experience scopes",
             )
-            _check(await repository.delete(scope, experience.experience_id), "delete missed")
             _check(
-                not await repository.delete(scope, experience.experience_id),
+                await repository.delete(
+                    DeleteExperienceRequest(scope=scope, experience_id=experience.experience_id)
+                ),
+                "delete missed",
+            )
+            _check(
+                not await repository.delete(
+                    DeleteExperienceRequest(scope=scope, experience_id=experience.experience_id)
+                ),
                 "repeated delete must report a missing experience",
             )
             for version in (None, 1):
                 await _raises(
                     ExperienceNotFoundError,
-                    repository.get(scope, experience.experience_id, version=version),
+                    repository.get(
+                        GetExperienceRequest(
+                            scope=scope, experience_id=experience.experience_id, version=version
+                        )
+                    ),
                     "deleted experience versions must not be readable",
                 )
             _check(
-                (await repository.query(scope)).experiences == (kept,),
+                (await repository.query(QueryExperiencesRequest(scope=scope))).experiences
+                == (kept,),
                 "delete removed another experience",
             )
             recreated = await repository.create(experience)
@@ -1185,7 +1406,9 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
             later = _job(9).model_copy(update={"available_at": _EPOCH + timedelta(days=1)})
             await store.enqueue(later)
             now = _EPOCH + timedelta(hours=1)
-            claimed = await store.claim(limit=2, lease=timedelta(minutes=1), now=now)
+            claimed = await store.claim(
+                ClaimJobsRequest(limit=2, lease=timedelta(minutes=1), now=now)
+            )
             expected = [jobs[1].job_id, jobs[2].job_id]
             _check([job.job_id for job in claimed] == expected, f"claimed {claimed!r}")
             _check(
@@ -1194,10 +1417,14 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
                 ),
                 "claimed jobs must be running with one attempt",
             )
-            rest = await store.claim(limit=10, lease=timedelta(minutes=1), now=now)
+            rest = await store.claim(
+                ClaimJobsRequest(limit=10, lease=timedelta(minutes=1), now=now)
+            )
             _check([job.job_id for job in rest] == [jobs[0].job_id], f"second claim got {rest!r}")
             expired = await store.claim(
-                limit=10, lease=timedelta(minutes=1), now=now + timedelta(minutes=2)
+                ClaimJobsRequest(
+                    limit=10, lease=timedelta(minutes=1), now=now + timedelta(minutes=2)
+                )
             )
             _check(len(expired) == 3, f"expired leases were not reclaimed: {expired!r}")
             _check(all(job.attempts == 2 for job in expired), "reclaiming must bump attempts")
@@ -1211,16 +1438,22 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
             job = _job(0)
             await store.enqueue(job)
             now = _EPOCH + timedelta(hours=1)
-            (first,) = await store.claim(limit=1, lease=timedelta(seconds=1), now=now)
+            (first,) = await store.claim(
+                ClaimJobsRequest(limit=1, lease=timedelta(seconds=1), now=now)
+            )
             (second,) = await store.claim(
-                limit=1, lease=timedelta(minutes=1), now=now + timedelta(seconds=2)
+                ClaimJobsRequest(
+                    limit=1, lease=timedelta(minutes=1), now=now + timedelta(seconds=2)
+                )
             )
             await _raises(
                 LearningLeaseLostError,
-                store.complete(job.job_id, attempt=first.attempts),
+                store.complete(CompleteJobRequest(job_id=job.job_id, attempt=first.attempts)),
                 "a stale attempt must raise LearningLeaseLostError",
             )
-            done = await store.complete(job.job_id, attempt=second.attempts)
+            done = await store.complete(
+                CompleteJobRequest(job_id=job.job_id, attempt=second.attempts)
+            )
             _check(done.status is LearningJobStatus.SUCCEEDED, f"complete returned {done!r}")
 
         self._run(scenario)
@@ -1232,23 +1465,33 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
             job = _job(0)
             await store.enqueue(job)
             now = _EPOCH + timedelta(hours=1)
-            (claimed,) = await store.claim(limit=1, lease=timedelta(minutes=1), now=now)
+            (claimed,) = await store.claim(
+                ClaimJobsRequest(limit=1, lease=timedelta(minutes=1), now=now)
+            )
             retry_at = now + timedelta(minutes=5)
             retried = await store.retry(
-                job.job_id, attempt=claimed.attempts, error="boom", available_at=retry_at
+                RetryJobRequest(
+                    job_id=job.job_id, attempt=claimed.attempts, error="boom", available_at=retry_at
+                )
             )
             _check(
                 retried.status is LearningJobStatus.PENDING and retried.last_error == "boom",
                 f"retry returned {retried!r}",
             )
-            early = await store.claim(limit=1, lease=timedelta(minutes=1), now=now)
+            early = await store.claim(
+                ClaimJobsRequest(limit=1, lease=timedelta(minutes=1), now=now)
+            )
             _check(early == (), "a retried job was claimed before it was due")
-            (claimed,) = await store.claim(limit=1, lease=timedelta(minutes=1), now=retry_at)
-            dead = await store.dead_letter(job.job_id, attempt=claimed.attempts, error="fatal")
+            (claimed,) = await store.claim(
+                ClaimJobsRequest(limit=1, lease=timedelta(minutes=1), now=retry_at)
+            )
+            dead = await store.dead_letter(
+                DeadLetterJobRequest(job_id=job.job_id, attempt=claimed.attempts, error="fatal")
+            )
             _check(dead.status is LearningJobStatus.DEAD_LETTERED, f"dead_letter returned {dead!r}")
             counts = await store.counts()
             _check(counts[LearningJobStatus.DEAD_LETTERED] == 1, f"counts were {counts!r}")
-            listed = await store.list(status=LearningJobStatus.DEAD_LETTERED)
+            listed = await store.list(ListJobsRequest(status=LearningJobStatus.DEAD_LETTERED))
             _check([item.job_id for item in listed] == [job.job_id], f"list returned {listed!r}")
             requeued = await store.requeue(job.job_id)
             _check(requeued.status is LearningJobStatus.PENDING, f"requeue returned {requeued!r}")
@@ -1260,9 +1503,9 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
 
         async def scenario(store: LearningJobStore) -> None:
             _check(await store.checkpoint("feed") is None, "a new checkpoint must be None")
-            await store.save_checkpoint("feed", "cursor-1")
-            await store.save_checkpoint("feed", "cursor-2")
-            await store.save_checkpoint("other", "cursor-x")
+            await store.save_checkpoint(SaveCheckpointRequest(source="feed", cursor="cursor-1"))
+            await store.save_checkpoint(SaveCheckpointRequest(source="feed", cursor="cursor-2"))
+            await store.save_checkpoint(SaveCheckpointRequest(source="other", cursor="cursor-x"))
             _check(await store.checkpoint("feed") == "cursor-2", "the latest checkpoint was lost")
             _check(await store.checkpoint("other") == "cursor-x", "checkpoints were shared")
 

@@ -17,6 +17,7 @@ from feedback_manager import (
     SubmitFeedbackRequest,
 )
 from feedback_manager.assessment import (
+    AssessFeedbackRequest,
     AssessmentStatus,
     ConservativeFeedbackCritic,
     FeedbackCritic,
@@ -50,7 +51,10 @@ from feedback_manager.retrieval import (
 )
 from feedback_manager.storage import InMemoryFeedbackStore
 from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
-from feedback_manager.storage.assessment import InMemoryAssessmentRepository
+from feedback_manager.storage.assessment import (
+    AssessmentsForFeedbackRequest,
+    InMemoryAssessmentRepository,
+)
 from feedback_manager.storage.experience import InMemoryExperienceRepository
 from feedback_manager.storage.payload import InMemoryPayloadStore, PayloadScope
 from feedback_manager.storage.purge import ExperiencePurger
@@ -62,9 +66,20 @@ TENANT = TenantScope(tenant_id="acme", namespace="finance")
 class PeerAgreementCritic(FeedbackCritic):
     """A domain critic: feedback is supported only when an independent run agrees."""
 
-    async def assess(self, feedback, experience, *, supporting=(), contradictory=()):
+    async def assess(self, request: AssessFeedbackRequest):
+        feedback, experience, supporting, contradictory = (
+            request.feedback,
+            request.experience,
+            request.supporting,
+            request.contradictory,
+        )
         finding = await ConservativeFeedbackCritic().assess(
-            feedback, experience, supporting=supporting, contradictory=contradictory
+            AssessFeedbackRequest(
+                feedback=feedback,
+                experience=experience,
+                supporting=supporting,
+                contradictory=contradictory,
+            )
         )
         if supporting and len(supporting) >= len(contradictory):
             return finding.model_copy(update={"status": AssessmentStatus.SUPPORTED})
@@ -167,7 +182,11 @@ async def main() -> None:
         )
         report = await workflow.run(ReassessLegacyRequest())
         print(f"Assessed: {report.assessed}; awaiting a decision: {report.awaiting_decision}")
-        (assessment,) = (await assessments.for_feedback(SCOPE, event.feedback_id)).assessments
+        (assessment,) = (
+            await assessments.for_feedback(
+                AssessmentsForFeedbackRequest(scope=SCOPE, feedback_id=event.feedback_id)
+            )
+        ).assessments
         supporting = [item.experience_id for item in assessment.supporting_evidence]
         contradictory = [item.experience_id for item in assessment.contradictory_evidence]
         print(

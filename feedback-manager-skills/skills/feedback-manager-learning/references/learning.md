@@ -35,8 +35,11 @@ run it is about.
 4. Decide. Store a `LearningDecision` for the exact assessment version. Only
    then enqueue `AssessmentJobRequest`.
 5. Verify. `AssessmentVerifier(..., payloads=payloads)` checks both evidence
-   lists for scope, version, digest, feedback link and payloads. Any change
-   makes the assessment ineligible until it is reassessed and decided again.
+   lists for scope, version, digest, feedback link and payloads. Payloads are
+   read and checked byte for byte (size and SHA-256); a missing, corrupted or
+   unverifiable payload (references but no payload store) is ineligible, never
+   verified. Any change makes the assessment ineligible until it is reassessed
+   and decided again.
 
 For feedback recorded before assessments existed, run
 `LegacyReassessment(...).run(ReassessLegacyRequest())` until `finished`, decide
@@ -48,7 +51,7 @@ projection with `health` and repair it with `reindex`.
 
 ## Signals
 
-`LearningSignalExtractor.extract(feedback, *, scope)` turns one
+`LearningSignalExtractor.extract(ExtractSignalRequest(feedback, scope))` turns one
 `FeedbackEvent` into a `LearningSignal`, or returns a `reason` when the feedback
 has nothing to learn. Feedback signals are provisional until a separate
 assessment is accepted and verified. Signal types: `correction`, `approval`, `rejection`,
@@ -155,11 +158,11 @@ review. Coordinate it with one learning writer per tenant and namespace.
 ## Manual learning without the background worker
 
 ```python
-from feedback_manager.learning.signals import LearningSignalExtractor
+from feedback_manager.learning.signals import ExtractSignalRequest, LearningSignalExtractor
 
 manager = FeedbackManager(learning=False)
 extractor = LearningSignalExtractor()
-extracted = extractor.extract(event, scope=scope)
+extracted = extractor.extract(ExtractSignalRequest(feedback=event, scope=scope))
 if extracted.signal is not None:
     # `assessment` is an independently accepted current assessment.
     evidence = extracted.signal.evidence.model_copy(

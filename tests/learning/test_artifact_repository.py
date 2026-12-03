@@ -24,6 +24,12 @@ from feedback_manager.storage.artifacts import (
     ArtifactRepository,
     InMemoryArtifactRepository,
 )
+from feedback_manager.storage.artifacts.base import (
+    ArtifactVersionsRequest,
+    GetArtifactRequest,
+    GetArtifactsRequest,
+    UpdateArtifactRequest,
+)
 from tests.learning._artifacts import active_artifact
 
 
@@ -70,38 +76,63 @@ async def test_create_get_and_versions_are_scoped_and_copied(
     stored = await repository.create(artifact)
     artifact.provenance["new"] = "changed"
     stored.provenance["new"] = "changed"
-    assert (await repository.get(scope, artifact.artifact_id)).provenance == {
-        "context": {"value": "original"}
-    }
+    assert (
+        await repository.get(GetArtifactRequest(scope=scope, artifact_id=artifact.artifact_id))
+    ).provenance == {"context": {"value": "original"}}
 
-    original = await repository.get(scope, artifact.artifact_id)
+    original = await repository.get(
+        GetArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
+    )
     updated = evolve(original, status=ArtifactStatus.UNDER_REVIEW)
-    assert (await repository.update(updated, expected_version=1)).version == 2
+    assert (
+        await repository.update(UpdateArtifactRequest(artifact=updated, expected_version=1))
+    ).version == 2
     assert (await repository.create(original)).version == 2
-    assert [item.version for item in await repository.versions(scope, artifact.artifact_id)] == [
+    assert [
+        item.version
+        for item in await repository.versions(
+            ArtifactVersionsRequest(scope=scope, artifact_id=artifact.artifact_id)
+        )
+    ] == [
         1,
         2,
     ]
-    assert (await repository.get(scope, artifact.artifact_id, version=1)).status == (
-        ArtifactStatus.CANDIDATE
-    )
-    assert [item.version for item in await repository.get_many(scope, [artifact.artifact_id])] == [
-        2
-    ]
+    assert (
+        await repository.get(
+            GetArtifactRequest(scope=scope, artifact_id=artifact.artifact_id, version=1)
+        )
+    ).status == (ArtifactStatus.CANDIDATE)
+    assert [
+        item.version
+        for item in await repository.get_many(
+            GetArtifactsRequest(scope=scope, artifact_ids=[artifact.artifact_id])
+        )
+    ] == [2]
     await repository.health()
 
     with pytest.raises(ArtifactNotFoundError):
-        await repository.get(TenantScope(tenant_id="other"), artifact.artifact_id)
-    with pytest.raises(ArtifactNotFoundError):
         await repository.get(
-            TenantScope(tenant_id="tenant", namespace="other"), artifact.artifact_id
+            GetArtifactRequest(
+                scope=TenantScope(tenant_id="other"), artifact_id=artifact.artifact_id
+            )
         )
     with pytest.raises(ArtifactNotFoundError):
-        await repository.get(scope, artifact.artifact_id, version=3)
+        await repository.get(
+            GetArtifactRequest(
+                scope=TenantScope(tenant_id="tenant", namespace="other"),
+                artifact_id=artifact.artifact_id,
+            )
+        )
     with pytest.raises(ArtifactNotFoundError):
-        await repository.get_many(scope, [artifact.artifact_id, uuid4()])
+        await repository.get(
+            GetArtifactRequest(scope=scope, artifact_id=artifact.artifact_id, version=3)
+        )
     with pytest.raises(ArtifactNotFoundError):
-        await repository.versions(scope, uuid4())
+        await repository.get_many(
+            GetArtifactsRequest(scope=scope, artifact_ids=[artifact.artifact_id, uuid4()])
+        )
+    with pytest.raises(ArtifactNotFoundError):
+        await repository.versions(ArtifactVersionsRequest(scope=scope, artifact_id=uuid4()))
 
 
 async def test_creation_conflicts_and_invalid_versions(repository: ArtifactRepository) -> None:
@@ -114,11 +145,19 @@ async def test_creation_conflicts_and_invalid_versions(repository: ArtifactRepos
     with pytest.raises(ArtifactConflictError, match="version 1 candidates"):
         await repository.create(artifact.model_copy(update={"status": ArtifactStatus.ACTIVE}))
     with pytest.raises(LearningValidationError, match="expected_version"):
-        await repository.update(evolve(artifact), expected_version=0)
+        await repository.update(
+            UpdateArtifactRequest(artifact=evolve(artifact), expected_version=0)
+        )
     with pytest.raises(LearningValidationError, match="version"):
-        await repository.get(TenantScope(tenant_id="tenant"), artifact.artifact_id, version=0)
+        await repository.get(
+            GetArtifactRequest(
+                scope=TenantScope(tenant_id="tenant"), artifact_id=artifact.artifact_id, version=0
+            )
+        )
     with pytest.raises(ArtifactNotFoundError):
-        await repository.update(evolve(candidate()), expected_version=1)
+        await repository.update(
+            UpdateArtifactRequest(artifact=evolve(candidate()), expected_version=1)
+        )
 
 
 async def test_lifecycle_requires_review_and_preserves_history(
@@ -126,13 +165,23 @@ async def test_lifecycle_requires_review_and_preserves_history(
 ) -> None:
     artifact = await repository.create(candidate())
     with pytest.raises(ArtifactConflictError, match="illegal artifact lifecycle"):
-        await repository.update(evolve(artifact, status=ArtifactStatus.ACTIVE), expected_version=1)
+        await repository.update(
+            UpdateArtifactRequest(
+                artifact=evolve(artifact, status=ArtifactStatus.ACTIVE), expected_version=1
+            )
+        )
 
     review = await repository.update(
-        evolve(artifact, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        UpdateArtifactRequest(
+            artifact=evolve(artifact, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        )
     )
     with pytest.raises(ArtifactConflictError, match="approved review"):
-        await repository.update(evolve(review, status=ArtifactStatus.VALIDATED), expected_version=2)
+        await repository.update(
+            UpdateArtifactRequest(
+                artifact=evolve(review, status=ArtifactStatus.VALIDATED), expected_version=2
+            )
+        )
 
     decision = ValidationRecord(
         reviewer="reviewer",
@@ -142,18 +191,33 @@ async def test_lifecycle_requires_review_and_preserves_history(
         artifact_digest=review.review_digest(),
     )
     validated = await repository.update(
-        evolve(review, status=ArtifactStatus.VALIDATED, validation_history=(decision,)),
-        expected_version=2,
+        UpdateArtifactRequest(
+            artifact=evolve(
+                review, status=ArtifactStatus.VALIDATED, validation_history=(decision,)
+            ),
+            expected_version=2,
+        )
     )
     active = await repository.update(
-        evolve(validated, status=ArtifactStatus.ACTIVE), expected_version=3
+        UpdateArtifactRequest(
+            artifact=evolve(validated, status=ArtifactStatus.ACTIVE), expected_version=3
+        )
     )
     with pytest.raises(ArtifactConflictError, match="new review"):
-        await repository.update(evolve(active, content="modified"), expected_version=4)
+        await repository.update(
+            UpdateArtifactRequest(artifact=evolve(active, content="modified"), expected_version=4)
+        )
     with pytest.raises(ArtifactConflictError, match="cannot be rewritten"):
-        await repository.update(evolve(active, validation_history=()), expected_version=4)
+        await repository.update(
+            UpdateArtifactRequest(
+                artifact=evolve(active, validation_history=()), expected_version=4
+            )
+        )
     revised = await repository.update(
-        evolve(active, status=ArtifactStatus.UNDER_REVIEW, content="revised"), expected_version=4
+        UpdateArtifactRequest(
+            artifact=evolve(active, status=ArtifactStatus.UNDER_REVIEW, content="revised"),
+            expected_version=4,
+        )
     )
     assert revised.version == 5
 
@@ -161,7 +225,9 @@ async def test_lifecycle_requires_review_and_preserves_history(
 async def test_review_digest_must_match_historical_artifact(repository: ArtifactRepository) -> None:
     artifact = await repository.create(candidate())
     review = await repository.update(
-        evolve(artifact, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        UpdateArtifactRequest(
+            artifact=evolve(artifact, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        )
     )
     decision = ValidationRecord(
         reviewer="reviewer",
@@ -172,8 +238,12 @@ async def test_review_digest_must_match_historical_artifact(repository: Artifact
     )
     with pytest.raises(ArtifactConflictError, match="review does not match"):
         await repository.update(
-            evolve(review, status=ArtifactStatus.VALIDATED, validation_history=(decision,)),
-            expected_version=2,
+            UpdateArtifactRequest(
+                artifact=evolve(
+                    review, status=ArtifactStatus.VALIDATED, validation_history=(decision,)
+                ),
+                expected_version=2,
+            )
         )
 
 
@@ -182,22 +252,34 @@ async def test_updates_check_version_timestamps_type_and_terminal_status(
 ) -> None:
     artifact = await repository.create(candidate())
     with pytest.raises(ArtifactConflictError, match="version changed"):
-        await repository.update(evolve(artifact), expected_version=2)
+        await repository.update(
+            UpdateArtifactRequest(artifact=evolve(artifact), expected_version=2)
+        )
     with pytest.raises(ArtifactConflictError, match="increase by one"):
-        await repository.update(evolve(artifact, version=3), expected_version=1)
+        await repository.update(
+            UpdateArtifactRequest(artifact=evolve(artifact, version=3), expected_version=1)
+        )
     with pytest.raises(ArtifactConflictError, match="timestamps"):
         await repository.update(
-            evolve(artifact, updated_at=artifact.updated_at), expected_version=1
+            UpdateArtifactRequest(
+                artifact=evolve(artifact, updated_at=artifact.updated_at), expected_version=1
+            )
         )
     with pytest.raises(ArtifactConflictError, match="type cannot change"):
         await repository.update(
-            evolve(artifact, artifact_type=ArtifactType.PATTERN), expected_version=1
+            UpdateArtifactRequest(
+                artifact=evolve(artifact, artifact_type=ArtifactType.PATTERN), expected_version=1
+            )
         )
     rejected = await repository.update(
-        evolve(artifact, status=ArtifactStatus.REJECTED), expected_version=1
+        UpdateArtifactRequest(
+            artifact=evolve(artifact, status=ArtifactStatus.REJECTED), expected_version=1
+        )
     )
     with pytest.raises(ArtifactConflictError, match="terminal"):
-        await repository.update(evolve(rejected), expected_version=2)
+        await repository.update(
+            UpdateArtifactRequest(artifact=evolve(rejected), expected_version=2)
+        )
 
 
 async def test_compare_and_set_is_safe_for_concurrent_updates(
@@ -205,8 +287,12 @@ async def test_compare_and_set_is_safe_for_concurrent_updates(
 ) -> None:
     artifact = await repository.create(candidate())
     results = await asyncio.gather(
-        repository.update(evolve(artifact, title="First"), expected_version=1),
-        repository.update(evolve(artifact, title="Second"), expected_version=1),
+        repository.update(
+            UpdateArtifactRequest(artifact=evolve(artifact, title="First"), expected_version=1)
+        ),
+        repository.update(
+            UpdateArtifactRequest(artifact=evolve(artifact, title="Second"), expected_version=1)
+        ),
         return_exceptions=True,
     )
     assert sum(isinstance(item, LearnedArtifact) for item in results) == 1

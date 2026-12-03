@@ -3,6 +3,7 @@
 from uuid import NAMESPACE_URL, uuid5
 
 from feedback_manager.assessment import (
+    AssessFeedbackRequest,
     AssessmentEvidence,
     AssessmentStatus,
     ConservativeFeedbackCritic,
@@ -12,8 +13,12 @@ from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.experience import ExecutionExperience
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.models import ArtifactScope
-from feedback_manager.storage.assessment import AssessmentNotFoundError
-from feedback_manager.storage.experience import ExperienceNotFoundError
+from feedback_manager.storage.assessment import (
+    AssessmentNotFoundError,
+    GetAssessmentRequest,
+    GetDecisionRequest,
+)
+from feedback_manager.storage.experience import ExperienceNotFoundError, GetExperienceRequest
 from feedback_manager.storage.payload import PayloadScope
 
 
@@ -30,7 +35,9 @@ async def assess_demo_feedback(
             raise ValueError("demo feedback needs an execution ID")
         identifier = uuid5(NAMESPACE_URL, f"feedback-manager:demo-experience:{event.feedback_id}")
         try:
-            experience = await verifier.experiences.get(payload_scope, identifier)
+            experience = await verifier.experiences.get(
+                GetExperienceRequest(scope=payload_scope, experience_id=identifier)
+            )
         except ExperienceNotFoundError:
             experience = await verifier.experiences.create(
                 ExecutionExperience(
@@ -46,11 +53,13 @@ async def assess_demo_feedback(
         supporting = experiences[(index + 1) % len(experiences)]
         identifier = uuid5(NAMESPACE_URL, f"feedback-manager:demo-assessment:{event.feedback_id}")
         try:
-            assessment = await verifier.assessments.get(payload_scope, identifier)
+            assessment = await verifier.assessments.get(
+                GetAssessmentRequest(scope=payload_scope, assessment_id=identifier)
+            )
         except AssessmentNotFoundError:
             evidence = AssessmentEvidence.from_experience(supporting)
             finding = await ConservativeFeedbackCritic().assess(
-                event, experience, supporting=(evidence,)
+                AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
             )
             assessment = await verifier.assessments.create(
                 finding.model_copy(
@@ -62,7 +71,9 @@ async def assess_demo_feedback(
                 )
             )
         decision = await verifier.assessments.decision(
-            payload_scope, identifier, assessment_version=assessment.version
+            GetDecisionRequest(
+                scope=payload_scope, assessment_id=identifier, assessment_version=assessment.version
+            )
         )
         if decision is None:
             await verifier.assessments.decide(

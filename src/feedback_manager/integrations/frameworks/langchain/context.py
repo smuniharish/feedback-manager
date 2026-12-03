@@ -21,6 +21,8 @@ from feedback_manager.integrations.base import ExecutionContextExtractor
 if TYPE_CHECKING:
     from langgraph.types import StateSnapshot
 
+    from feedback_manager.api.requests import ExtractContextRequest
+
 
 class LangChainContextExtractor(ExecutionContextExtractor[Mapping[str, Any]]):
     """The `ExecutionContextExtractor` for ``RunnableConfig`` mappings.
@@ -28,24 +30,15 @@ class LangChainContextExtractor(ExecutionContextExtractor[Mapping[str, Any]]):
     It delegates to `execution_context_from_config`.
     """
 
-    def extract(
-        self,
-        source: Mapping[str, Any] | None,
-        *,
-        node_id: str | None = None,
-        tool_call_id: str | None = None,
-        generation_id: str | None = None,
-        message_id: str | None = None,
-        interrupt_id: str | None = None,
-    ) -> ExecutionContext:
-        """Return the execution context of the ``RunnableConfig`` ``source``."""
+    def extract(self, request: ExtractContextRequest[Mapping[str, Any]]) -> ExecutionContext:
+        """Return the execution context of the ``RunnableConfig`` ``request.source``."""
         return execution_context_from_config(
-            source,
-            node_id=node_id,
-            tool_call_id=tool_call_id,
-            generation_id=generation_id,
-            message_id=message_id,
-            interrupt_id=interrupt_id,
+            request.source,
+            node_id=request.node_id,
+            tool_call_id=request.tool_call_id,
+            generation_id=request.generation_id,
+            message_id=request.message_id,
+            interrupt_id=request.interrupt_id,
         )
 
 

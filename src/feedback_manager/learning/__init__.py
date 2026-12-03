@@ -37,9 +37,11 @@ from feedback_manager.learning.models import (
 from feedback_manager.learning.reassessment import (
     EvidenceFinder,
     ExperienceSource,
+    FindEvidenceRequest,
     FoundEvidence,
     LegacyReassessment,
     LegacyReassessmentReport,
+    LocateExperienceRequest,
     RecordedExperienceSource,
     RetrievalLoomEvidenceFinder,
 )
@@ -81,6 +83,7 @@ __all__ = [
     "EvidenceFinder",
     "ExecutionOutcome",
     "ExperienceSource",
+    "FindEvidenceRequest",
     "FoundEvidence",
     "FunctionScopeResolver",
     "InMemoryLearningJobStore",
@@ -98,6 +101,7 @@ __all__ = [
     "LearningWorkerStats",
     "LegacyReassessment",
     "LegacyReassessmentReport",
+    "LocateExperienceRequest",
     "PurgeExperienceRequest",
     "ReassessLegacyRequest",
     "RecordedExperienceSource",

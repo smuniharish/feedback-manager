@@ -136,11 +136,47 @@ class HumanResponseRequest:
     approved: bool | None = None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExtractContextRequest[Source]:
+    """A framework object for `ExecutionContextExtractor.extract`.
+
+    Attributes:
+        source: The framework's run, config, or state object, if any.
+        node_id: Overrides the workflow node ``source`` names.
+        tool_call_id: Overrides the tool call ``source`` names.
+        generation_id: Overrides the generation ``source`` names.
+        message_id: Overrides the message ``source`` names.
+        interrupt_id: Overrides the interrupt ``source`` names.
+    """
+
+    source: Source | None = None
+    node_id: str | None = None
+    tool_call_id: str | None = None
+    generation_id: str | None = None
+    message_id: str | None = None
+    interrupt_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResumeCommandRequest:
+    """A person's answer for `HumanInTheLoopBridge.resume_command`.
+
+    Attributes:
+        response: The value the paused execution resumes with.
+        interrupt_id: The interrupt being answered, when the framework needs it.
+    """
+
+    response: Any
+    interrupt_id: str | None = None
+
+
 __all__ = [
     "CloseFeedbackRequest",
     "ExpireOverdueRequest",
+    "ExtractContextRequest",
     "FeedbackIdRequest",
     "HumanInputRequest",
     "HumanResponseRequest",
+    "ResumeCommandRequest",
     "SubmitFeedbackRequest",
 ]

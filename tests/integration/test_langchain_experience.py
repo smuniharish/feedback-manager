@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, TypedDict
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
@@ -17,8 +19,11 @@ from langgraph.types import interrupt
 
 from feedback_manager.integrations.frameworks.langchain import ExperienceCallbackHandler
 from feedback_manager.recording import ExperienceRecorder, GetExecutionRequest
-from feedback_manager.storage.experience import InMemoryExperienceRepository
-from feedback_manager.storage.payload import InMemoryPayloadStore, PayloadScope
+from feedback_manager.storage.experience import (
+    ExperienceNotFoundError,
+    InMemoryExperienceRepository,
+)
+from feedback_manager.storage.payload import InMemoryPayloadStore, PayloadRequest, PayloadScope
 
 SCOPE = PayloadScope(tenant_id="tenant", namespace="app", agent_id="agent")
 
@@ -73,7 +78,11 @@ def _handler() -> ExperienceCallbackHandler:
 async def _payload(handler: ExperienceCallbackHandler, reference) -> Any:
     import json
 
-    return json.loads(await handler.recorder.payloads.read(SCOPE, reference.payload_id))
+    return json.loads(
+        await handler.recorder.payloads.read(
+            PayloadRequest(scope=SCOPE, payload_id=reference.payload_id)
+        )
+    )
 
 
 async def test_graph_run_is_recorded_with_tools_nodes_and_outputs() -> None:
@@ -209,17 +218,132 @@ async def test_serializable_fallback_and_execution_bound() -> None:
     assert module._json(broken_value) == {"type": "Broken", "repr": repr(broken_value)}
 
     handler = _handler()
-    module_bound = module._MAX_EXECUTIONS
-    module._MAX_EXECUTIONS = 1
-    try:
-        first, second = uuid4(), uuid4()
-        await handler.on_chain_start({}, {}, run_id=first)
-        await handler.on_chain_start({}, {}, run_id=second)
-        assert list(handler._executions) == [second]
-    finally:
-        module._MAX_EXECUTIONS = module_bound
     with pytest.raises(TypeError):
         ExperienceCallbackHandler(object(), SCOPE)  # type: ignore[arg-type]
+    for bound, error in ((0, ValueError), (True, TypeError), (1.5, TypeError)):
+        with pytest.raises(error):
+            ExperienceCallbackHandler(handler.recorder, SCOPE, max_executions=bound)  # type: ignore[arg-type]
+
+
+async def test_capacity_declines_new_runs_without_evicting_active_ones(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    recorder = ExperienceRecorder(InMemoryExperienceRepository(), InMemoryPayloadStore())
+    handler = ExperienceCallbackHandler(recorder, SCOPE, max_executions=1)
+    active, declined, child, tool_run = uuid4(), uuid4(), uuid4(), uuid4()
+    await handler.on_chain_start({"name": "a"}, {"n": 1}, run_id=active)
+    with caplog.at_level("WARNING"):
+        await handler.on_chain_start({"name": "b"}, {"n": 2}, run_id=declined)
+    assert "experience capture declined" in caplog.text
+    assert "capacity" in caplog.text
+    assert handler.declined_executions == 1
+    assert list(handler._executions) == [active]
+
+    # The declined run's children are ignored, not captured as new top-level runs.
+    await handler.on_chain_start({"name": "n"}, {}, run_id=child, parent_run_id=declined)
+    await handler.on_tool_start({}, "x", run_id=tool_run, parent_run_id=child, name="t")
+    await handler.on_tool_end("y", run_id=tool_run)
+    await handler.on_chain_end({}, run_id=child)
+    await handler.on_chain_end({}, run_id=declined)
+    assert list(handler._executions) == [active]
+    assert handler._declined == set()
+    assert all(run.root == active for run in handler._runs.values())
+    with pytest.raises(ExperienceNotFoundError):
+        await recorder.get(GetExecutionRequest(scope=SCOPE, execution_id=str(declined)))
+
+    # The active run keeps recording every callback and completes normally.
+    call = uuid4()
+    await handler.on_tool_start({}, "q", run_id=call, parent_run_id=active, name="lookup")
+    await handler.on_tool_end({"rows": 1}, run_id=call)
+    await handler.on_chain_end({"done": True}, run_id=active)
+    experience = await recorder.get(GetExecutionRequest(scope=SCOPE, execution_id=str(active)))
+    assert experience.status == "succeeded"
+    assert [tool.status for tool in experience.tool_interactions] == ["succeeded"]
+    assert (handler._executions, handler._runs, handler._seen) == ({}, {}, set())
+
+    # Capacity is free again; a declined run that fails is released too.
+    again, refused = uuid4(), uuid4()
+    await handler.on_chain_start({}, {}, run_id=again)
+    await handler.on_chain_start({}, {}, run_id=refused)
+    await handler.on_chain_error(ValueError("x"), run_id=refused)
+    assert (list(handler._executions), handler._declined) == ([again], set())
+    assert handler.declined_executions == 2
+
+
+async def test_failed_or_cancelled_recording_releases_run_state() -> None:
+    handler = _handler()
+    recorder = handler.recorder
+    started, failed, cancelled = uuid4(), uuid4(), uuid4()
+    with (
+        patch.object(recorder, "start", AsyncMock(side_effect=RuntimeError("down"))),
+        pytest.raises(RuntimeError),
+    ):
+        await handler.on_chain_start({}, {}, run_id=failed)
+    assert (handler._executions, handler._declined) == ({}, {failed})
+    tool_run = uuid4()
+    await handler.on_tool_start({}, "x", run_id=tool_run, parent_run_id=failed, name="t")
+    await handler.on_tool_end("y", run_id=tool_run)
+    await handler.on_chain_end({}, run_id=failed)
+    assert (handler._runs, handler._declined, handler.declined_executions) == ({}, set(), 1)
+
+    with (
+        patch.object(recorder, "start", AsyncMock(side_effect=asyncio.CancelledError)),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await handler.on_chain_start({}, {}, run_id=cancelled)
+    assert handler._declined == {cancelled}
+    await handler.on_chain_error(asyncio.CancelledError(), run_id=cancelled)
+
+    await handler.on_chain_start({}, {}, run_id=started)
+    with (
+        patch.object(recorder, "complete", AsyncMock(side_effect=asyncio.CancelledError)),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await handler.on_chain_end({}, run_id=started)
+    other = uuid4()
+    await handler.on_chain_start({}, {}, run_id=other)
+    with (
+        patch.object(recorder, "fail", AsyncMock(side_effect=RuntimeError("down"))),
+        pytest.raises(RuntimeError),
+    ):
+        await handler.on_chain_error(ValueError("boom"), run_id=other)
+    assert (handler._executions, handler._runs, handler._declined) == ({}, {}, set())
+    running = await recorder.get(GetExecutionRequest(scope=SCOPE, execution_id=str(started)))
+    assert running.status == "running"
+
+
+async def test_concurrent_runs_keep_every_callback() -> None:
+    handler = _handler()
+    handler.max_executions = 4
+    roots = [uuid4() for _ in range(6)]
+
+    async def run(root) -> None:
+        await handler.on_chain_start({"name": "r"}, {}, run_id=root)
+        calls = [uuid4() for _ in range(3)]
+        await asyncio.gather(
+            *(
+                handler.on_tool_start({}, str(n), run_id=call, parent_run_id=root, name="t")
+                for n, call in enumerate(calls)
+            )
+        )
+        await asyncio.gather(*(handler.on_tool_end("ok", run_id=call) for call in calls))
+        await handler.on_chain_end({}, run_id=root)
+
+    await asyncio.gather(*(run(root) for root in roots))
+    assert handler.declined_executions == 2
+    recorded = []
+    for root in roots:
+        try:
+            experience = await handler.recorder.get(
+                GetExecutionRequest(scope=SCOPE, execution_id=str(root))
+            )
+        except ExperienceNotFoundError:
+            continue
+        recorded.append(experience)
+        assert experience.status == "succeeded"
+        assert [tool.status for tool in experience.tool_interactions] == ["succeeded"] * 3
+    assert len(recorded) == 4
+    assert (handler._executions, handler._runs, handler._seen) == ({}, {}, set())
 
 
 async def test_plain_langchain_runnable_is_recorded() -> None:

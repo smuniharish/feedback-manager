@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from feedback_manager.learning.errors import ArtifactNotFoundError
+from feedback_manager.storage.artifacts.base import GetArtifactRequest
 
 if TYPE_CHECKING:
     from feedback_manager.learning.assessment_verification import AssessmentVerifier
@@ -41,7 +42,9 @@ class ArtifactGuard:
         if not await self.assessed(artifact):
             return False
         try:
-            current = await self.repository.get(artifact.scope, artifact.artifact_id)
+            current = await self.repository.get(
+                GetArtifactRequest(scope=artifact.scope, artifact_id=artifact.artifact_id)
+            )
         except ArtifactNotFoundError:
             return False
         return current == artifact

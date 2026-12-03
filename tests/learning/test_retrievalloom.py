@@ -3,7 +3,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from retrievalloom import (
@@ -50,6 +50,11 @@ from feedback_manager.storage.artifacts import (
     InMemoryArtifactRepository,
     ProjectionIntent,
 )
+from feedback_manager.storage.artifacts.base import (
+    AcknowledgeProjectionRequest,
+    GetArtifactRequest,
+    UpdateArtifactRequest,
+)
 
 
 async def active_artifact(
@@ -79,7 +84,9 @@ async def active_artifact(
             "updated_at": candidate.updated_at + timedelta(microseconds=1),
         }
     )
-    review = await repository.update(review, expected_version=candidate.version)
+    review = await repository.update(
+        UpdateArtifactRequest(artifact=review, expected_version=candidate.version)
+    )
     record = ValidationRecord(
         reviewer="reviewer",
         approved=True,
@@ -95,7 +102,9 @@ async def active_artifact(
             "validation_history": (record,),
         }
     )
-    validated = await repository.update(validated, expected_version=review.version)
+    validated = await repository.update(
+        UpdateArtifactRequest(artifact=validated, expected_version=review.version)
+    )
     active = validated.model_copy(
         update={
             "status": ArtifactStatus.ACTIVE,
@@ -103,7 +112,9 @@ async def active_artifact(
             "updated_at": validated.updated_at + timedelta(microseconds=1),
         }
     )
-    return await repository.update(active, expected_version=validated.version)
+    return await repository.update(
+        UpdateArtifactRequest(artifact=active, expected_version=validated.version)
+    )
 
 
 class FakeEvidence:
@@ -246,7 +257,9 @@ async def test_retrievalloom_drain_intents_projects_and_removes_deleted_artifact
             patch.object(repository, "acknowledge_projection", acknowledge),
         ):
             assert await retriever.drain_intents(DrainIntentsRequest(scope=scope)) == 1
-        acknowledge.assert_awaited_once_with(scope, intent.intent_id)
+        acknowledge.assert_awaited_once_with(
+            AcknowledgeProjectionRequest(scope=scope, intent_id=intent.intent_id)
+        )
 
         assert retriever.engine is not None
         delete = AsyncMock()
@@ -465,9 +478,9 @@ async def test_retrievalloom_skips_stale_versions_and_deleted_artifacts() -> Non
     )
     retriever = RetrievalLoomRetriever(repository, engine=engine)
 
-    async def get_live(artifact_scope: ArtifactScope, artifact_id: UUID) -> LearnedArtifact:
-        if artifact_id != artifact.artifact_id:
-            raise ArtifactNotFoundError(str(artifact_id))
+    async def get_live(request: GetArtifactRequest) -> LearnedArtifact:
+        if request.artifact_id != artifact.artifact_id:
+            raise ArtifactNotFoundError(str(request.artifact_id))
         return artifact
 
     await engine.initialize()
@@ -721,7 +734,9 @@ async def test_retrievalloom_rechecks_versions_and_rebuilds_from_the_repository(
             "updated_at": artifact.updated_at + timedelta(microseconds=1),
         }
     )
-    review = await repository.update(review, expected_version=artifact.version)
+    review = await repository.update(
+        UpdateArtifactRequest(artifact=review, expected_version=artifact.version)
+    )
     decision = ValidationRecord(
         reviewer="reviewer",
         approved=True,
@@ -737,7 +752,9 @@ async def test_retrievalloom_rechecks_versions_and_rebuilds_from_the_repository(
             "validation_history": (*review.validation_history, decision),
         }
     )
-    validated = await repository.update(validated, expected_version=review.version)
+    validated = await repository.update(
+        UpdateArtifactRequest(artifact=validated, expected_version=review.version)
+    )
     current = validated.model_copy(
         update={
             "status": ArtifactStatus.ACTIVE,
@@ -745,7 +762,9 @@ async def test_retrievalloom_rechecks_versions_and_rebuilds_from_the_repository(
             "updated_at": validated.updated_at + timedelta(microseconds=1),
         }
     )
-    current = await repository.update(current, expected_version=validated.version)
+    current = await repository.update(
+        UpdateArtifactRequest(artifact=current, expected_version=validated.version)
+    )
 
     assert not (await retriever.retrieve(request)).results
     assert await retriever.reindex(request.scope) == 1

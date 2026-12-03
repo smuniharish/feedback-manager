@@ -30,9 +30,11 @@ from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from feedback_manager.api.requests import (
     CloseFeedbackRequest,
+    ExtractContextRequest,
     FeedbackIdRequest,
     HumanInputRequest,
     HumanResponseRequest,
+    ResumeCommandRequest,
     SubmitFeedbackRequest,
 )
 from feedback_manager.core.categories import FeedbackCategory
@@ -70,17 +72,8 @@ class ExecutionContextExtractor[Source](ABC):
     """Builds an `ExecutionContext` from a framework's run, config, or state object."""
 
     @abstractmethod
-    def extract(
-        self,
-        source: Source | None,
-        *,
-        node_id: str | None = None,
-        tool_call_id: str | None = None,
-        generation_id: str | None = None,
-        message_id: str | None = None,
-        interrupt_id: str | None = None,
-    ) -> ExecutionContext:
-        """Return the execution context of ``source``; explicit IDs override what it carries."""
+    def extract(self, request: ExtractContextRequest[Source]) -> ExecutionContext:
+        """Return the context of ``request.source``; explicit IDs override what it carries."""
 
 
 class FailureClassifier:
@@ -132,8 +125,8 @@ class HumanInTheLoopBridge[Interrupt, Resume](ABC):
         """Return what ``interrupt`` asks the person."""
 
     @abstractmethod
-    def resume_command(self, response: Any, *, interrupt_id: str | None = None) -> Resume:
-        """Build the value that resumes the paused execution with ``response``."""
+    def resume_command(self, request: ResumeCommandRequest) -> Resume:
+        """Build the value that resumes the paused execution with ``request.response``."""
 
     async def request(self, request: HumanInputRequest[Interrupt]) -> FeedbackEvent:
         """Record a pending request for a person's input.

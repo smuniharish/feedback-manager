@@ -69,8 +69,14 @@ Give every agent its own `agent_id` in the execution context, and share one
 feedback correlates:
 
 ```python
-planner = extractor.extract({"run_id": "run-7", "agent_id": "planner", "tenant_id": "acme"})
-executor = extractor.extract({"run_id": "run-7", "agent_id": "executor", "tenant_id": "acme"})
+from feedback_manager import ExtractContextRequest
+
+planner = extractor.extract(
+    ExtractContextRequest(source={"run_id": "run-7", "agent_id": "planner", "tenant_id": "acme"})
+)
+executor = extractor.extract(
+    ExtractContextRequest(source={"run_id": "run-7", "agent_id": "executor", "tenant_id": "acme"})
+)
 ```
 
 Learned artifacts are scoped by tenant and agent, so each agent retrieves only
@@ -92,17 +98,17 @@ from feedback_manager.integrations import (
     HumanInTheLoopBridge,
     TextContextInjector,
 )
-from feedback_manager import ExecutionContext
+from feedback_manager import ExecutionContext, ExtractContextRequest, ResumeCommandRequest
 
 
 class MyContextExtractor(ExecutionContextExtractor[MyRunContext]):
-    def extract(self, source, *, node_id=None, tool_call_id=None,
-                generation_id=None, message_id=None, interrupt_id=None) -> ExecutionContext:
+    def extract(self, request: ExtractContextRequest[MyRunContext]) -> ExecutionContext:
+        source = request.source
         return ExecutionContext(
-            run_id=source.run_id,
-            agent_id=source.agent_name,
-            node_id=node_id,
-            tool_call_id=tool_call_id,
+            run_id=source.run_id if source else None,
+            agent_id=source.agent_name if source else None,
+            node_id=request.node_id,
+            tool_call_id=request.tool_call_id,
         )
 
 
@@ -119,8 +125,8 @@ class MyBridge(HumanInTheLoopBridge[MyPause, MyResume]):
     def interrupt_value(self, interrupt: MyPause) -> Any:
         return interrupt.question
 
-    def resume_command(self, response: Any, *, interrupt_id: str | None = None) -> MyResume:
-        return MyResume(answer=response, pause_id=interrupt_id)
+    def resume_command(self, request: ResumeCommandRequest) -> MyResume:
+        return MyResume(answer=request.response, pause_id=request.interrupt_id)
 
 
 class MyFrameworkAdapter(FrameworkAdapter):

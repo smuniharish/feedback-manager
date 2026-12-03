@@ -149,18 +149,25 @@ class LearningDecision(BaseModel):
         return self
 
 
+class AssessFeedbackRequest(BaseModel):
+    """Feedback, its experience, and candidate evidence for `FeedbackCritic.assess`.
+
+    Evidence labels are hints for the critic, not verified claims.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    feedback: FeedbackEvent
+    experience: ExecutionExperience
+    supporting: tuple[AssessmentEvidence, ...] = ()
+    contradictory: tuple[AssessmentEvidence, ...] = ()
+
+
 class FeedbackCritic(ABC):
     """Application-replaceable critic; hosts authorize all supplied scope."""
 
     @abstractmethod
-    async def assess(
-        self,
-        feedback: FeedbackEvent,
-        experience: ExecutionExperience,
-        *,
-        supporting: Sequence[AssessmentEvidence] = (),
-        contradictory: Sequence[AssessmentEvidence] = (),
-    ) -> FeedbackAssessment:
+    async def assess(self, request: AssessFeedbackRequest) -> FeedbackAssessment:
         """Return a finding without modifying feedback or accepting it for learning."""
 
 
@@ -171,15 +178,14 @@ class ConservativeFeedbackCritic(FeedbackCritic):
     Applications can inject a critic that performs domain-specific assessment.
     """
 
-    async def assess(
-        self,
-        feedback: FeedbackEvent,
-        experience: ExecutionExperience,
-        *,
-        supporting: Sequence[AssessmentEvidence] = (),
-        contradictory: Sequence[AssessmentEvidence] = (),
-    ) -> FeedbackAssessment:
+    async def assess(self, request: AssessFeedbackRequest) -> FeedbackAssessment:
         """Produce a conservative, snapshot-bound finding."""
+        feedback, experience, supporting, contradictory = (
+            request.feedback,
+            request.experience,
+            request.supporting,
+            request.contradictory,
+        )
         return await asyncio.to_thread(
             self._assess, feedback, experience, supporting, contradictory
         )

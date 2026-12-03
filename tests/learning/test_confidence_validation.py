@@ -16,6 +16,7 @@ from feedback_manager.learning import (
 from feedback_manager.learning.confidence import ConfidenceConfig, ConfidenceEngine
 from feedback_manager.learning.validation import (
     DefaultLearningValidationPolicy,
+    EvaluateArtifactRequest,
     LearningValidationConfig,
 )
 
@@ -107,21 +108,21 @@ def test_confidence_supports_configurable_recency_and_reliability() -> None:
 def test_policy_requires_independent_evidence_and_separate_human_review() -> None:
     policy = DefaultLearningValidationPolicy()
     one = artifact(evidence("run-1"))
-    decision = policy.evaluate(one, as_of=NOW)
+    decision = policy.evaluate(EvaluateArtifactRequest(artifact=one, as_of=NOW))
     assert not decision.eligible
     assert "insufficient independent supporting evidence" in decision.reasons
     assert "an approved human review is required" in decision.reasons
     two = artifact(evidence("run-1"), evidence("run-2"))
-    assert not policy.evaluate(two, as_of=NOW).eligible
+    assert not policy.evaluate(EvaluateArtifactRequest(artifact=two, as_of=NOW)).eligible
     reviewed = approve(two)
-    assert policy.evaluate(reviewed, as_of=NOW).eligible
+    assert policy.evaluate(EvaluateArtifactRequest(artifact=reviewed, as_of=NOW)).eligible
     modified = reviewed.model_copy(update={"content": "changed"})
-    assert not policy.evaluate(modified, as_of=NOW).eligible
+    assert not policy.evaluate(EvaluateArtifactRequest(artifact=modified, as_of=NOW)).eligible
 
 
 def test_policy_rejects_insufficient_confidence() -> None:
     decision = DefaultLearningValidationPolicy().evaluate(
-        artifact(evidence("run", quality=0.1)), as_of=NOW
+        EvaluateArtifactRequest(artifact=artifact(evidence("run", quality=0.1)), as_of=NOW)
     )
     assert "confidence is below the configured minimum" in decision.reasons
 
@@ -129,7 +130,7 @@ def test_policy_rejects_insufficient_confidence() -> None:
 def test_review_is_bound_to_the_validation_policy_version() -> None:
     reviewed = approve(artifact(evidence("run-1"), evidence("run-2")))
     policy = DefaultLearningValidationPolicy(LearningValidationConfig(version="new-policy"))
-    decision = policy.evaluate(reviewed, as_of=NOW)
+    decision = policy.evaluate(EvaluateArtifactRequest(artifact=reviewed, as_of=NOW))
     assert not decision.eligible
     assert "an approved human review is required" in decision.reasons
 
@@ -141,7 +142,9 @@ def test_invalidated_evidence_remains_auditable_but_does_not_count() -> None:
     restored = LearnedArtifact.model_validate_json(item.model_dump_json())
     assert restored.evidence_count == 1
     assert set(restored.source_feedback_ids) == {invalid.feedback_id, valid.feedback_id}
-    decision = DefaultLearningValidationPolicy().evaluate(restored, as_of=NOW)
+    decision = DefaultLearningValidationPolicy().evaluate(
+        EvaluateArtifactRequest(artifact=restored, as_of=NOW)
+    )
     assert decision.excluded_evidence_count == 1
     assert decision.confidence.independent_support == 1
     assert not decision.eligible
@@ -164,7 +167,7 @@ def test_policy_configures_thresholds_contradictions_source_quality_and_age() ->
         evidence("contradiction", contradicts=True),
         shared=True,
     )
-    result = policy.evaluate(item, as_of=NOW)
+    result = policy.evaluate(EvaluateArtifactRequest(artifact=item, as_of=NOW))
     assert result.required_independent_evidence == 3
     assert result.excluded_evidence_count == 2
     assert "contradictory evidence exceeds the configured limit" in result.reasons
@@ -179,17 +182,23 @@ def test_single_unreviewed_item_cannot_activate_shared_knowledge() -> None:
         )
     )
     item = artifact(evidence("run"), shared=True)
-    result = policy.evaluate(item, as_of=NOW)
+    result = policy.evaluate(EvaluateArtifactRequest(artifact=item, as_of=NOW))
     assert "one unreviewed item cannot activate tenant-wide knowledge" in result.reasons
-    assert policy.evaluate(approve(item), as_of=NOW).eligible
+    assert policy.evaluate(EvaluateArtifactRequest(artifact=approve(item), as_of=NOW)).eligible
 
 
 def test_policy_rejects_invalid_evaluation_timestamps() -> None:
     policy = DefaultLearningValidationPolicy()
     with pytest.raises(LearningValidationError, match="timezone-aware"):
-        policy.evaluate(artifact(), as_of=NOW.replace(tzinfo=None))
+        policy.evaluate(
+            EvaluateArtifactRequest(artifact=artifact(), as_of=NOW.replace(tzinfo=None))
+        )
     with pytest.raises(LearningValidationError, match="future"):
-        policy.evaluate(artifact(evidence("future", age_days=-1)), as_of=NOW)
+        policy.evaluate(
+            EvaluateArtifactRequest(artifact=artifact(evidence("future", age_days=-1)), as_of=NOW)
+        )
     reviewed = approve(artifact(evidence("run", age_days=1)))
     with pytest.raises(LearningValidationError, match="review cannot occur in the future"):
-        policy.evaluate(reviewed, as_of=NOW - timedelta(seconds=1))
+        policy.evaluate(
+            EvaluateArtifactRequest(artifact=reviewed, as_of=NOW - timedelta(seconds=1))
+        )

@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- Every public operational extension contract now takes one request object.
+  Storage, repository, job store and change-feed ABCs, and their in-memory,
+  SQLite, filesystem and PostgreSQL implementations, use frozen pydantic
+  requests that reject unknown fields. Core and adapter contracts use frozen,
+  keyword-only dataclasses, matching the existing manager requests. The old
+  positional and keyword signatures were removed, with no compatibility
+  wrappers. Migrate as follows:
+
+  | Contract | Before | After |
+  |---|---|---|
+  | `FeedbackStore` | `transition(feedback_id, status, ...)` | `transition(TransitionFeedbackRequest)` |
+  | `FeedbackChangeSource` | `read_changes(after=..., limit=...)` | `read_changes(ReadChangesRequest)` |
+  | `FeedbackLifecyclePolicy` | `authorize_transition(feedback, target)` | `authorize_transition(AuthorizeTransitionRequest)` |
+  | `ArtifactRepository` | `get`, `get_many`, `versions`, `update`, `update_with_projection`, `acknowledge_projection`, `pending_projections` | `GetArtifactRequest`, `GetArtifactsRequest`, `ArtifactVersionsRequest`, `UpdateArtifactRequest`, `AcknowledgeProjectionRequest`, `PendingProjectionsRequest` |
+  | `LearningJobStore` | `claim`, `complete`, `retry`, `dead_letter`, `save_checkpoint`, `list` | `ClaimJobsRequest`, `CompleteJobRequest`, `RetryJobRequest`, `DeadLetterJobRequest`, `SaveCheckpointRequest`, `ListJobsRequest` |
+  | `ExperienceRepositoryABC` | `get(scope, id, version=)`, `versions`, `update`, `query`, `delete(scope, id)` | `GetExperienceRequest`, `ExperienceVersionsRequest`, `UpdateExperienceRequest`, `QueryExperiencesRequest`, `DeleteExperienceRequest` |
+  | `AssessmentRepositoryABC` | `get`, `versions`, `update`, `for_feedback`, `for_experience`, `decision`, `decision_changes`, `delete_for_experience` | `GetAssessmentRequest`, `AssessmentVersionsRequest`, `UpdateAssessmentRequest`, `AssessmentsForFeedbackRequest`, `AssessmentsForExperienceRequest`, `GetDecisionRequest`, `ReadChangesRequest`, `DeleteExperienceAssessmentsRequest` |
+  | `PayloadStoreABC` | `write(scope, data, ...)`, `read(scope, id)`, `metadata(scope, id)`, `delete(scope, id)` | `WritePayloadRequest`, `PayloadRequest` |
+  | `PayloadCodec` | `encode(scope, data)`, `decode(scope, data)` | `PayloadCodecRequest` |
+  | `ExecutionContextExtractor` | `extract(source, *, node_id=, ...)` | `extract(ExtractContextRequest)` |
+  | `HumanInTheLoopBridge` | `resume_command(response, *, interrupt_id=)` | `resume_command(ResumeCommandRequest)` |
+  | `FeedbackCritic` | `assess(feedback, experience, supporting, contradictory)` | `assess(AssessFeedbackRequest)` |
+  | `ExperienceRedactor` | `redact(scope, field, value)` | `redact(RedactValueRequest)` |
+  | `SignalExtractor` | `extract(feedback, *, scope)` | `extract(ExtractSignalRequest)` |
+  | `LearningValidationPolicy` | `evaluate(artifact, *, as_of=)` | `evaluate(EvaluateArtifactRequest)` |
+  | `ExperienceSource` / `EvidenceFinder` | `locate(feedback, scope, execution_id)` / `find(feedback, experience)` | `LocateExperienceRequest` / `FindEvidenceRequest` |
+
+  The contract kits in `feedback_manager.testing` exercise the new signatures.
+- `RetrievalLoomExperienceRetriever` requires a `RetrievalLoomRetriever` and no
+  longer accepts `engine=`. It opens the retriever's engine with
+  `open_engine()`, so learned artifacts and experiences always share one
+  RetrievalLoom engine, in separate collections.
+
+### Fixed
+
+- `AssessmentVerifier` read only payload metadata, so changed payload bytes
+  with unchanged metadata still verified, and evidence with payload references
+  was accepted when no payload store was configured. It now reads each payload,
+  checks its size and SHA-256 digest with the new public `verify_payload`, and
+  fails closed with `..._payload_missing`, `..._payload_corrupted` or
+  `..._payload_unverifiable`.
+- `ExperienceRecorder.record_tool_interaction` derived the interaction ID from
+  the tool name when no `call_id` was given, so repeated calls to one tool
+  overwrote each other. Calls without a `call_id` now get a random ID; calls
+  with the same `call_id` and `attempt` still update one interaction.
+- `ExperienceCallbackHandler` evicted an active run when its capacity was
+  reached, losing that run's later callbacks. Active runs are no longer
+  evicted: a new run at capacity is declined, counted in
+  `declined_executions` and logged, and its callbacks are ignored. The limit is
+  configurable with `max_executions`.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

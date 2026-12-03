@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -36,6 +37,7 @@ from feedback_manager.contracts import (
     FeedbackRedactionPolicy,
     FeedbackRouter,
 )
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 from feedback_manager.errors import (
     FeedbackConfigurationError,
     FeedbackCorrelationError,
@@ -50,6 +52,7 @@ from feedback_manager.storage import InMemoryFeedbackStore
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from feedback_manager.contracts.policy import AuthorizeTransitionRequest
     from feedback_manager.core import JsonObject
     from tests.conftest import RecordingSink
 
@@ -689,7 +692,8 @@ class TestLifecycle:
 
     async def test_lifecycle_policies_authorize_every_move(self, target: FeedbackTarget) -> None:
         class ReviewerOnly(FeedbackLifecyclePolicy):
-            def authorize_transition(self, feedback: FeedbackEvent, target: FeedbackStatus) -> None:
+            def authorize_transition(self, request: AuthorizeTransitionRequest) -> None:
+                feedback, target = request.feedback, request.target
                 if target is FeedbackStatus.RESOLVED and "reviewer" not in feedback.metadata:
                     raise FeedbackLifecycleError("a reviewer must resolve feedback")
                 if target is FeedbackStatus.CANCELLED:
@@ -715,28 +719,20 @@ class TestLifecycle:
         class RacingStore(InMemoryFeedbackStore):
             raced = False
 
-            async def transition(
-                self,
-                feedback_id: UUID,
-                status: FeedbackStatus,
-                *,
-                expected: FeedbackStatus,
-                resolution: JsonObject | None = None,
-            ) -> FeedbackEvent:
+            async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
                 if not self.raced:
                     self.raced = True
                     await super().transition(
-                        feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=expected
+                        replace(request, status=FeedbackStatus.ACKNOWLEDGED, resolution=None)
                     )
-                return await super().transition(
-                    feedback_id, status, expected=expected, resolution=resolution
-                )
+                return await super().transition(request)
 
         class Spy(FeedbackLifecyclePolicy):
             def __init__(self) -> None:
                 self.seen: list[FeedbackStatus] = []
 
-            def authorize_transition(self, feedback: FeedbackEvent, target: FeedbackStatus) -> None:
+            def authorize_transition(self, request: AuthorizeTransitionRequest) -> None:
+                feedback = request.feedback
                 self.seen.append(feedback.status)
 
         policy = Spy()
@@ -755,15 +751,8 @@ class TestLifecycle:
 
     async def test_endless_conflicts_give_up(self, target: FeedbackTarget) -> None:
         class AlwaysConflicting(InMemoryFeedbackStore):
-            async def transition(
-                self,
-                feedback_id: UUID,
-                status: FeedbackStatus,
-                *,
-                expected: FeedbackStatus,
-                resolution: JsonObject | None = None,
-            ) -> FeedbackEvent:
-                raise FeedbackConflictError("changed", feedback_id=feedback_id)
+            async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
+                raise FeedbackConflictError("changed", feedback_id=request.feedback_id)
 
         manager = FeedbackManager(store=AlwaysConflicting())
         event = await _submit(manager, target)
@@ -777,7 +766,8 @@ class TestRetention:
         self, target: FeedbackTarget
     ) -> None:
         class KeepFlagged(FeedbackLifecyclePolicy):
-            def authorize_transition(self, feedback: FeedbackEvent, target: FeedbackStatus) -> None:
+            def authorize_transition(self, request: AuthorizeTransitionRequest) -> None:
+                feedback = request.feedback
                 if feedback.metadata.get("keep"):
                     raise FeedbackLifecycleError("kept by policy")
 
@@ -841,7 +831,11 @@ class TestRetention:
                 snapshot = list(await super().query(query))
                 for event in snapshot:
                     await self.transition(
-                        event.feedback_id, FeedbackStatus.EXPIRED, expected=event.status
+                        TransitionFeedbackRequest(
+                            feedback_id=event.feedback_id,
+                            status=FeedbackStatus.EXPIRED,
+                            expected=event.status,
+                        )
                     )
                 if query.status is FeedbackStatus.RECEIVED:
                     snapshot.append(self.deleted)

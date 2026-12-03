@@ -18,10 +18,26 @@ from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTargetType
 from feedback_manager.learning.errors import LearningScopeError, LearningValidationError
 from feedback_manager.learning.requests import VerifyAssessmentRequest
-from feedback_manager.learning.signals import ExtractionDisposition, LearningSignalExtractor
-from feedback_manager.storage.assessment import AssessmentNotFoundError, _validate_decision
-from feedback_manager.storage.experience import ExperienceNotFoundError
-from feedback_manager.storage.payload import PayloadNotFoundError, PayloadScope, PayloadStoreABC
+from feedback_manager.learning.signals import (
+    ExtractionDisposition,
+    ExtractSignalRequest,
+    LearningSignalExtractor,
+)
+from feedback_manager.storage.assessment import (
+    AssessmentNotFoundError,
+    GetAssessmentRequest,
+    GetDecisionRequest,
+    _validate_decision,
+)
+from feedback_manager.storage.experience import ExperienceNotFoundError, GetExperienceRequest
+from feedback_manager.storage.payload import (
+    PayloadIntegrityError,
+    PayloadNotFoundError,
+    PayloadRequest,
+    PayloadScope,
+    PayloadStoreABC,
+    verify_payload,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -52,9 +68,12 @@ class AssessmentVerifier:
 
     Supporting and contradictory evidence receive the same checks: the cited
     experience exists in the authenticated scope, at the exact version and
-    content digest, its feedback link holds, and with ``payloads`` every
-    referenced payload still exists unchanged. Purged or revised evidence makes
-    the assessment ineligible until it is reassessed and decided again.
+    content digest, and its feedback link holds. Every referenced payload is
+    read and its bytes checked against the reference's size and digest; when
+    payloads are referenced but no ``payloads`` store is configured, the
+    evidence cannot be verified and is ineligible. Purged, corrupted or revised
+    evidence makes the assessment ineligible until it is reassessed and decided
+    again.
 
     The host authenticates the scope and owns all stores. Reads across stores
     are not one transaction: the assessment and cited versions are re-read last
@@ -86,7 +105,9 @@ class AssessmentVerifier:
         feedback_id = request.feedback_id
         assessment_version = request.assessment_version
         try:
-            assessment = await self.assessments.get(scope, assessment_id)
+            assessment = await self.assessments.get(
+                GetAssessmentRequest(scope=scope, assessment_id=assessment_id)
+            )
         except AssessmentNotFoundError:
             return _denied("assessment_not_found")
         if assessment.scope != scope or assessment.assessment_id != assessment_id:
@@ -100,7 +121,9 @@ class AssessmentVerifier:
         if assessment.assessed_at > datetime.now(UTC):
             return _denied("assessment_in_future")
         decision = await self.assessments.decision(
-            scope, assessment_id, assessment_version=assessment.version
+            GetDecisionRequest(
+                scope=scope, assessment_id=assessment_id, assessment_version=assessment.version
+            )
         )
         if decision is None:
             return _denied("decision_missing")
@@ -117,7 +140,9 @@ class AssessmentVerifier:
         if feedback.feedback_id != feedback_id:
             raise LearningValidationError("feedback store returned an unexpected feedback ID")
         try:
-            experience = await self.experiences.get(scope, assessment.experience_id)
+            experience = await self.experiences.get(
+                GetExperienceRequest(scope=scope, experience_id=assessment.experience_id)
+            )
         except ExperienceNotFoundError:
             return _denied("experience_not_found")
         if experience.scope != scope or experience.experience_id != assessment.experience_id:
@@ -163,12 +188,16 @@ class AssessmentVerifier:
         )
         if reason is not None:
             return _denied(reason)
-        current = await self.assessments.get(scope, assessment_id)
+        current = await self.assessments.get(
+            GetAssessmentRequest(scope=scope, assessment_id=assessment_id)
+        )
         if current != assessment:
             return _denied("assessment_changed")
         for experience_id, version in cited.items():
             try:
-                latest = await self.experiences.get(scope, experience_id)
+                latest = await self.experiences.get(
+                    GetExperienceRequest(scope=scope, experience_id=experience_id)
+                )
             except ExperienceNotFoundError:
                 return _denied("evidence_changed")
             if latest.version != version:
@@ -179,7 +208,9 @@ class AssessmentVerifier:
         self, scope: PayloadScope, item: AssessmentEvidence, kind: str
     ) -> ExecutionExperience | str:
         try:
-            cited = await self.experiences.get(scope, item.experience_id)
+            cited = await self.experiences.get(
+                GetExperienceRequest(scope=scope, experience_id=item.experience_id)
+            )
         except ExperienceNotFoundError:
             return f"{kind}_experience_not_found"
         if cited.scope != scope or cited.experience_id != item.experience_id:
@@ -193,34 +224,53 @@ class AssessmentVerifier:
         if item.feedback_id is not None and item.feedback_id not in cited.feedback_ids:
             return f"{kind}_evidence_relationship_invalid"
         references = (*cited.payload_references(), item.provenance)
-        if await self._missing_payload(references):
-            return f"{kind}_payload_missing"
+        problem = await self._payload_problem(references)
+        if problem is not None:
+            return f"{kind}_payload_{problem}"
         return cited
 
     async def _check_payloads(
         self, assessment: FeedbackAssessment, experience: ExecutionExperience
     ) -> str | None:
-        if await self._missing_payload(experience.payload_references()):
-            return "experience_payload_missing"
-        own = (assessment.critique, assessment.provenance)
-        if await self._missing_payload(own):
-            return "assessment_payload_missing"
+        problem = await self._payload_problem(experience.payload_references())
+        if problem is not None:
+            return f"experience_payload_{problem}"
+        problem = await self._payload_problem((assessment.critique, assessment.provenance))
+        if problem is not None:
+            return f"assessment_payload_{problem}"
         return None
 
-    async def _missing_payload(self, references: Iterable[PayloadMetadata | None]) -> bool:
+    async def _payload_problem(self, references: Iterable[PayloadMetadata | None]) -> str | None:
+        """Read every referenced payload and check its bytes against the reference.
+
+        Returns ``None`` when there is nothing to verify or every payload
+        verifies. Without a payload store, references cannot be verified, so
+        the evidence is ineligible. Errors other than a missing or corrupted
+        payload propagate: the evidence is neither verified nor permanently
+        rejected, and the caller may retry.
+        """
+        present = [reference for reference in references if reference is not None]
+        if not present:
+            return None
         store = self.payloads
         if store is None:
-            return False
-        for reference in references:
-            if reference is None:
-                continue
+            return "unverifiable"
+        for reference in present:
             try:
-                stored = await store.metadata(reference.scope, reference.payload_id)
+                data = await store.read(
+                    PayloadRequest(scope=reference.scope, payload_id=reference.payload_id)
+                )
+                stored = await store.metadata(
+                    PayloadRequest(scope=reference.scope, payload_id=reference.payload_id)
+                )
+                await verify_payload(reference, data)
             except PayloadNotFoundError:
-                return True
+                return "missing"
+            except PayloadIntegrityError:
+                return "corrupted"
             if stored != reference:
-                return True
-        return False
+                return "corrupted"
+        return None
 
     async def verify_signal(self, signal: LearningSignal) -> AssessmentVerification:
         """Verify an accepted assessment and the exact signal extracted from its feedback."""
@@ -244,7 +294,9 @@ class AssessmentVerifier:
         feedback = await self.feedback.get(evidence.feedback_id)
         if feedback is None:
             return _denied("feedback_not_found")
-        extraction = self.extractor.extract(feedback, scope=signal.scope)
+        extraction = self.extractor.extract(
+            ExtractSignalRequest(feedback=feedback, scope=signal.scope)
+        )
         if (
             extraction.disposition is not ExtractionDisposition.EXTRACTED
             or extraction.signal is None
@@ -281,7 +333,9 @@ class AssessmentVerifier:
             feedback = await self.feedback.get(evidence.feedback_id)
             if feedback is None:
                 return _denied("feedback_not_found")
-            extraction = self.extractor.extract(feedback, scope=artifact.scope)
+            extraction = self.extractor.extract(
+                ExtractSignalRequest(feedback=feedback, scope=artifact.scope)
+            )
             if (
                 extraction.disposition is not ExtractionDisposition.EXTRACTED
                 or extraction.signal is None

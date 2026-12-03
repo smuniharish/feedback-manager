@@ -18,6 +18,7 @@ from feedback_manager.learning import (
 )
 from feedback_manager.learning.signals import (
     ExtractionDisposition,
+    ExtractSignalRequest,
     LearningSignalExtractor,
     SignalExtraction,
 )
@@ -63,14 +64,14 @@ def test_extract_supported_feedback(
 ) -> None:
     event = feedback(category, payload)
     extractor = LearningSignalExtractor()
-    result = extractor.extract(event, scope=SCOPE)
+    result = extractor.extract(ExtractSignalRequest(feedback=event, scope=SCOPE))
     assert result.disposition is ExtractionDisposition.EXTRACTED
     assert result.signal is not None
     assert result.signal.kind is expected
     assert result.signal.evidence.feedback_id == event.feedback_id
     assert result.signal.evidence.execution_id == "run-1"
     assert result.signal.evidence.independence_key == "execution:run-1"
-    assert extractor.extract(event, scope=SCOPE) == result
+    assert extractor.extract(ExtractSignalRequest(feedback=event, scope=SCOPE)) == result
 
 
 def test_unsupported_invalid_and_rejected_feedback_have_explicit_reasons() -> None:
@@ -93,7 +94,7 @@ def test_unsupported_invalid_and_rejected_feedback_have_explicit_reasons() -> No
         feedback(FeedbackCategory.COMMENT, {"improvement": "x"}, source=FeedbackSource.AGENT),
         feedback(FeedbackCategory.COMMENT, {"improvement": "x", "constraint": "y"}),
     ):
-        result = extractor.extract(event, scope=SCOPE)
+        result = extractor.extract(ExtractSignalRequest(feedback=event, scope=SCOPE))
         assert result.disposition is ExtractionDisposition.IGNORED
         assert result.signal is None
         assert result.reason
@@ -103,11 +104,18 @@ def test_scope_mismatch_is_rejected_and_unverified_sources_do_not_gain_independe
     extractor = LearningSignalExtractor()
     with pytest.raises(LearningScopeError):
         extractor.extract(
-            feedback(FeedbackCategory.CORRECTION, {"correction": "x"}, tenant="other"), scope=SCOPE
+            ExtractSignalRequest(
+                feedback=feedback(FeedbackCategory.CORRECTION, {"correction": "x"}, tenant="other"),
+                scope=SCOPE,
+            )
         )
     result = extractor.extract(
-        feedback(FeedbackCategory.CORRECTION, {"correction": "x"}, tenant=None, run=None),
-        scope=SCOPE,
+        ExtractSignalRequest(
+            feedback=feedback(
+                FeedbackCategory.CORRECTION, {"correction": "x"}, tenant=None, run=None
+            ),
+            scope=SCOPE,
+        )
     )
     assert result.signal is not None
     assert result.signal.evidence.independence_key == "unverified"
@@ -126,7 +134,7 @@ def test_hitl_resolutions_produce_human_decision_signals(
     event = feedback(
         FeedbackCategory.REQUEST_FOR_HUMAN, {}, source=FeedbackSource.SYSTEM, status=status
     ).model_copy(update={"resolution": {"response": {"decision": approved}, "approved": approved}})
-    result = LearningSignalExtractor().extract(event, scope=SCOPE)
+    result = LearningSignalExtractor().extract(ExtractSignalRequest(feedback=event, scope=SCOPE))
     assert result.signal is not None
     assert result.signal.kind is expected
     assert result.signal.evidence.source == FeedbackSource.HUMAN
@@ -140,7 +148,7 @@ def test_hitl_text_response_is_used_for_the_decision() -> None:
         source=FeedbackSource.SYSTEM,
         status=FeedbackStatus.RESOLVED,
     ).model_copy(update={"resolution": {"response": "Looks good", "approved": True}})
-    result = LearningSignalExtractor().extract(event, scope=SCOPE)
+    result = LearningSignalExtractor().extract(ExtractSignalRequest(feedback=event, scope=SCOPE))
     assert result.signal is not None
     assert result.signal.content == "Looks good"
 

@@ -19,6 +19,7 @@ from feedback_manager import (
     FeedbackTarget,
     FeedbackValidationError,
 )
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 from feedback_manager.storage import InMemoryFeedbackStore
 from tests.strategies import NAIVE
 
@@ -124,14 +125,22 @@ class TestInMemoryStore:
         event = await store.create(_event())
 
         acknowledged = await store.transition(
-            event.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+            TransitionFeedbackRequest(
+                feedback_id=event.feedback_id,
+                status=FeedbackStatus.ACKNOWLEDGED,
+                expected=FeedbackStatus.RECEIVED,
+            )
         )
         assert acknowledged.status is FeedbackStatus.ACKNOWLEDGED
         assert await store.get(event.feedback_id) is acknowledged
 
         with pytest.raises(FeedbackConflictError) as raised:
             await store.transition(
-                event.feedback_id, FeedbackStatus.CANCELLED, expected=FeedbackStatus.RECEIVED
+                TransitionFeedbackRequest(
+                    feedback_id=event.feedback_id,
+                    status=FeedbackStatus.CANCELLED,
+                    expected=FeedbackStatus.RECEIVED,
+                )
             )
         assert raised.value.current_status == "acknowledged"
 
@@ -140,16 +149,20 @@ class TestInMemoryStore:
         event = await store.create(_event())
 
         rejected = await store.transition(
-            event.feedback_id,
-            FeedbackStatus.REJECTED,
-            expected=FeedbackStatus.RECEIVED,
-            resolution={"reason": "duplicate"},
+            TransitionFeedbackRequest(
+                feedback_id=event.feedback_id,
+                status=FeedbackStatus.REJECTED,
+                expected=FeedbackStatus.RECEIVED,
+                resolution={"reason": "duplicate"},
+            )
         )
         repeated = await store.transition(
-            event.feedback_id,
-            FeedbackStatus.REJECTED,
-            expected=FeedbackStatus.REJECTED,
-            resolution={"reason": "other"},
+            TransitionFeedbackRequest(
+                feedback_id=event.feedback_id,
+                status=FeedbackStatus.REJECTED,
+                expected=FeedbackStatus.REJECTED,
+                resolution={"reason": "other"},
+            )
         )
 
         assert repeated is rejected
@@ -161,11 +174,34 @@ class TestInMemoryStore:
 
         with pytest.raises(FeedbackLifecycleError):
             await store.transition(
-                event.feedback_id, FeedbackStatus.RESOLVED, expected=FeedbackStatus.RECEIVED
+                TransitionFeedbackRequest(
+                    feedback_id=event.feedback_id,
+                    status=FeedbackStatus.RESOLVED,
+                    expected=FeedbackStatus.RECEIVED,
+                )
             )
         with pytest.raises(FeedbackNotFoundError):
             await store.transition(
-                uuid4(), FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+                TransitionFeedbackRequest(
+                    feedback_id=uuid4(),
+                    status=FeedbackStatus.ACKNOWLEDGED,
+                    expected=FeedbackStatus.RECEIVED,
+                )
+            )
+
+    def test_transition_request_coerces_and_rejects_statuses(self) -> None:
+        request = TransitionFeedbackRequest(
+            feedback_id=uuid4(),
+            status="acknowledged",  # pyrefly: ignore[bad-argument-type]
+            expected="received",  # pyrefly: ignore[bad-argument-type]
+        )
+        assert request.status is FeedbackStatus.ACKNOWLEDGED
+        assert request.expected is FeedbackStatus.RECEIVED
+        with pytest.raises(FeedbackValidationError, match="unknown feedback status 'done'"):
+            TransitionFeedbackRequest(
+                feedback_id=uuid4(),
+                status=FeedbackStatus.RESOLVED,
+                expected="done",  # pyrefly: ignore[bad-argument-type]
             )
 
     async def test_query_order_and_limit(self) -> None:
@@ -191,7 +227,11 @@ class TestInMemoryStore:
         first = await store.create(_event())
         second = await store.create(_event())
         await store.transition(
-            first.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+            TransitionFeedbackRequest(
+                feedback_id=first.feedback_id,
+                status=FeedbackStatus.ACKNOWLEDGED,
+                expected=FeedbackStatus.RECEIVED,
+            )
         )
 
         listed = await store.query(FeedbackQuery())

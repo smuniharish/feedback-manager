@@ -60,7 +60,7 @@ await recorder.complete(
 | Request | Records |
 |---|---|
 | `StartExecutionRequest` | A new run, or returns the existing one when the same execution ID is started again. |
-| `RecordToolInteractionRequest` | A tool call, its arguments, result or failure. Repeated calls with the same call ID and attempt are ignored. |
+| `RecordToolInteractionRequest` | A tool call, its arguments, result or failure. See [Tool interaction IDs](#tool-interaction-ids). |
 | `RecordDecisionRequest` | An observable decision, its alternatives and explanation. |
 | `RecordStateTransitionRequest` | A workflow step, such as a graph node change. |
 | `RecordCorrectionRequest` | A correction applied during or after the run. |
@@ -74,6 +74,21 @@ continues the same record instead of creating a duplicate. To remove sensitive
 fields before they are stored, pass an `ExperienceRedactor` subclass as
 `redactor=`. Use durable repositories (`SQLiteExperienceRepository`,
 `PostgresExperienceRepository`) in production.
+
+### Tool interaction IDs
+
+Each tool interaction gets an ID that decides whether a later call adds a new
+interaction or updates an existing one:
+
+| `call_id` | Interaction ID | Effect of recording again |
+|---|---|---|
+| Omitted | A random UUID per call | Always a new interaction. Repeated calls to the same tool never overwrite each other, even with the same `attempt`. |
+| Set | Derived from the experience, `call_id` and `attempt` | The same `call_id` and `attempt` update that interaction (idempotent, for example a `running` call that later `succeeded`). A different `attempt` is a separate retry; a different `call_id` is a separate call. |
+
+Pass a stable `call_id`, such as the framework's tool call ID, whenever a call
+may be recorded more than once; without one, retries of the same report are
+stored as separate interactions. `LinkExecutionRecordsRequest.tool_call_ids`
+links every recorded attempt of a `call_id`.
 
 ## Capture LangChain and LangGraph runs
 
@@ -98,6 +113,20 @@ The execution ID is the `agxai` run ID when the graph is instrumented with
 `agxai`, and otherwise the top-level LangChain run ID, so feedback and
 provenance about the same run correlate. LangGraph interrupts leave the run
 `running` rather than failing it.
+
+One handler tracks at most `max_executions` concurrent top-level runs (default
+10,000). Active runs are never evicted. When the limit is reached, a new
+top-level run is declined: it is not recorded, `declined_executions` is
+incremented, and an `experience capture declined` warning is logged with the
+limit. Runs already being captured keep receiving their callbacks, and a run's
+slot is released only when it ends, fails or is interrupted.
+
+```python
+handler = ExperienceCallbackHandler(recorder, scope=scope, max_executions=500)
+await graph.ainvoke(inputs, {"callbacks": [handler]})
+if handler.declined_executions:
+    print(f"{handler.declined_executions} runs were not captured")
+```
 
 ## Find similar past runs
 

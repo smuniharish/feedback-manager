@@ -47,12 +47,12 @@ from feedback_manager import (
     validate_transition,
 )
 from feedback_manager.contracts import FeedbackStore
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Sequence
     from uuid import UUID
 
-    from feedback_manager.core import JsonObject
 
 DSN_VARIABLE = "FEEDBACK_MANAGER_POSTGRES_DSN"
 """The environment variable the examples read the PostgreSQL connection string from."""
@@ -199,15 +199,14 @@ class PostgresFeedbackStore(FeedbackStore):
         )
         return FeedbackEvent.model_validate(rows[0][0]) if rows else None
 
-    async def transition(
-        self,
-        feedback_id: UUID,
-        status: FeedbackStatus,
-        *,
-        expected: FeedbackStatus,
-        resolution: JsonObject | None = None,
-    ) -> FeedbackEvent:
+    async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
         """Move an event from ``expected`` to ``status`` with a compare-and-set ``UPDATE``."""
+        feedback_id, status, expected, resolution = (
+            request.feedback_id,
+            request.status,
+            request.expected,
+            request.resolution,
+        )
         current = await self._require(feedback_id, expected)
         if validate_transition(feedback_id, expected, status).idempotent:
             return current

@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from feedback_manager.assessment import AssessmentStatus, FeedbackAssessment, LearningDecision
 from feedback_manager.learning.errors import LearningError, LearningValidationError
@@ -19,6 +19,8 @@ from feedback_manager.storage.payload import PayloadScope, _check_scope
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
+
+    from feedback_manager.contracts.changes import ReadChangesRequest
 
 
 class AssessmentStoreError(LearningError):
@@ -71,11 +73,73 @@ class AssessmentDeletion(BaseModel):
     decisions: tuple[LearningDecision, ...] = ()
 
 
+class _Request(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class UpdateAssessmentRequest(_Request):
+    """Append ``assessment`` if the current version is ``expected_version``."""
+
+    assessment: FeedbackAssessment
+    expected_version: int = Field(strict=True)
+
+
+class GetAssessmentRequest(_Request):
+    """Read one scoped assessment version, the current one when ``version`` is ``None``."""
+
+    scope: PayloadScope
+    assessment_id: UUID
+    version: int | None = Field(default=None, strict=True)
+
+
+class AssessmentVersionsRequest(_Request):
+    """Read up to ``limit`` versions of one assessment after ``after_version``."""
+
+    scope: PayloadScope
+    assessment_id: UUID
+    after_version: int = Field(default=0, strict=True)
+    limit: int = Field(default=50, strict=True)
+
+
+class AssessmentsForFeedbackRequest(_Request):
+    """Page current assessments of one feedback record, after ``cursor``."""
+
+    scope: PayloadScope
+    feedback_id: UUID
+    limit: int = Field(default=50, strict=True)
+    cursor: UUID | None = None
+
+
+class AssessmentsForExperienceRequest(_Request):
+    """Page current assessments of one experience, after ``cursor``."""
+
+    scope: PayloadScope
+    experience_id: UUID
+    limit: int = Field(default=50, strict=True)
+    cursor: UUID | None = None
+
+
+class GetDecisionRequest(_Request):
+    """Read the decision recorded for one assessment version."""
+
+    scope: PayloadScope
+    assessment_id: UUID
+    assessment_version: int = Field(strict=True)
+
+
+class DeleteExperienceAssessmentsRequest(_Request):
+    """Delete every assessment version and decision of one scoped experience."""
+
+    scope: PayloadScope
+    experience_id: UUID
+
+
 class AssessmentRepositoryABC(ABC):
     """Persist independent assessments; the host authorizes the exact scope.
 
     References are not checked against feedback, experience or payload stores.
     Use `ExperiencePurger` for coordinated deletion of an experience's records.
+    Implementations validate versions, limits and cursors in each request.
     """
 
     durable: bool = False
@@ -85,43 +149,23 @@ class AssessmentRepositoryABC(ABC):
         """Create version one, or return the current version for an identical retry."""
 
     @abstractmethod
-    async def update(
-        self, assessment: FeedbackAssessment, *, expected_version: int
-    ) -> FeedbackAssessment:
+    async def update(self, request: UpdateAssessmentRequest) -> FeedbackAssessment:
         """Append a version using optimistic concurrency control."""
 
     @abstractmethod
-    async def get(
-        self, scope: PayloadScope, assessment_id: UUID, *, version: int | None = None
-    ) -> FeedbackAssessment:
+    async def get(self, request: GetAssessmentRequest) -> FeedbackAssessment:
         """Return a version or raise `AssessmentNotFoundError`."""
 
     @abstractmethod
-    async def versions(
-        self,
-        scope: PayloadScope,
-        assessment_id: UUID,
-        *,
-        after_version: int = 0,
-        limit: int = 50,
-    ) -> Sequence[FeedbackAssessment]:
+    async def versions(self, request: AssessmentVersionsRequest) -> Sequence[FeedbackAssessment]:
         """Return up to `limit` versions in ascending order after the given version."""
 
     @abstractmethod
-    async def for_feedback(
-        self, scope: PayloadScope, feedback_id: UUID, *, limit: int = 50, cursor: UUID | None = None
-    ) -> AssessmentPage:
+    async def for_feedback(self, request: AssessmentsForFeedbackRequest) -> AssessmentPage:
         """Page current assessments of the feedback, without snapshot isolation."""
 
     @abstractmethod
-    async def for_experience(
-        self,
-        scope: PayloadScope,
-        experience_id: UUID,
-        *,
-        limit: int = 50,
-        cursor: UUID | None = None,
-    ) -> AssessmentPage:
+    async def for_experience(self, request: AssessmentsForExperienceRequest) -> AssessmentPage:
         """Page current assessments of the experience, without snapshot isolation."""
 
     @abstractmethod
@@ -129,16 +173,12 @@ class AssessmentRepositoryABC(ABC):
         """Record one decision for the current assessment version, idempotently."""
 
     @abstractmethod
-    async def decision(
-        self, scope: PayloadScope, assessment_id: UUID, *, assessment_version: int
-    ) -> LearningDecision | None:
+    async def decision(self, request: GetDecisionRequest) -> LearningDecision | None:
         """Return a version's decision; callers must separately check the current version."""
 
     @abstractmethod
-    async def decision_changes(
-        self, *, after: str | None = None, limit: int = 100
-    ) -> DecisionChangePage:
-        """Return decisions recorded after ``after`` in commit order, across all scopes.
+    async def decision_changes(self, request: ReadChangesRequest) -> DecisionChangePage:
+        """Return decisions recorded after ``request.after`` in commit order, across all scopes.
 
         This is a host-level recovery feed. Consumers must re-resolve and verify
         scope for every entry; a decision deleted by a purge is no longer listed.
@@ -146,7 +186,7 @@ class AssessmentRepositoryABC(ABC):
 
     @abstractmethod
     async def delete_for_experience(
-        self, scope: PayloadScope, experience_id: UUID
+        self, request: DeleteExperienceAssessmentsRequest
     ) -> AssessmentDeletion:
         """Delete every assessment version and decision for one scoped experience."""
 
@@ -188,10 +228,9 @@ class InMemoryAssessmentRepository(AssessmentRepositoryABC):
             records[snapshot.assessment_id] = [snapshot]
             return _copy(snapshot)
 
-    async def update(
-        self, assessment: FeedbackAssessment, *, expected_version: int
-    ) -> FeedbackAssessment:
+    async def update(self, request: UpdateAssessmentRequest) -> FeedbackAssessment:
         """Append one version if the expected version is current."""
+        assessment, expected_version = request.assessment, request.expected_version
         return await asyncio.to_thread(self._update, assessment, expected_version)
 
     def _update(self, assessment: FeedbackAssessment, expected_version: int) -> FeedbackAssessment:
@@ -205,16 +244,15 @@ class InMemoryAssessmentRepository(AssessmentRepositoryABC):
             history.append(snapshot)
             return _copy(snapshot)
 
-    async def get(
-        self, scope: PayloadScope, assessment_id: UUID, *, version: int | None = None
-    ) -> FeedbackAssessment:
+    async def get(self, request: GetAssessmentRequest) -> FeedbackAssessment:
         """Return a scoped assessment version."""
+        scope, assessment_id, version = request.scope, request.assessment_id, request.version
         return await asyncio.to_thread(self._get, scope, assessment_id, version)
 
     def _get(
         self, scope: PayloadScope, assessment_id: UUID, version: int | None
     ) -> FeedbackAssessment:
-        scope = _key(scope, assessment_id)
+        scope = _check_scope(scope)
         if version is not None:
             _positive_integer(version, "version")
         with self._lock:
@@ -223,21 +261,20 @@ class InMemoryAssessmentRepository(AssessmentRepositoryABC):
                 raise _not_found()
             return _copy(history[-1] if version is None else history[version - 1])
 
-    async def versions(
-        self,
-        scope: PayloadScope,
-        assessment_id: UUID,
-        *,
-        after_version: int = 0,
-        limit: int = 50,
-    ) -> Sequence[FeedbackAssessment]:
+    async def versions(self, request: AssessmentVersionsRequest) -> Sequence[FeedbackAssessment]:
         """Return a bounded page of scoped history."""
+        scope, assessment_id, after_version, limit = (
+            request.scope,
+            request.assessment_id,
+            request.after_version,
+            request.limit,
+        )
         return await asyncio.to_thread(self._versions, scope, assessment_id, after_version, limit)
 
     def _versions(
         self, scope: PayloadScope, assessment_id: UUID, after_version: int, limit: int
     ) -> Sequence[FeedbackAssessment]:
-        scope = _key(scope, assessment_id)
+        scope = _check_scope(scope)
         _check_after_version(after_version)
         _page_limit(limit)
         with self._lock:
@@ -246,21 +283,24 @@ class InMemoryAssessmentRepository(AssessmentRepositoryABC):
                 raise _not_found()
             return tuple(_copy(item) for item in history[after_version : after_version + limit])
 
-    async def for_feedback(
-        self, scope: PayloadScope, feedback_id: UUID, *, limit: int = 50, cursor: UUID | None = None
-    ) -> AssessmentPage:
+    async def for_feedback(self, request: AssessmentsForFeedbackRequest) -> AssessmentPage:
         """Return a page of current assessments for one scoped feedback."""
+        scope, feedback_id, limit, cursor = (
+            request.scope,
+            request.feedback_id,
+            request.limit,
+            request.cursor,
+        )
         return await asyncio.to_thread(self._page, scope, "feedback_id", feedback_id, limit, cursor)
 
-    async def for_experience(
-        self,
-        scope: PayloadScope,
-        experience_id: UUID,
-        *,
-        limit: int = 50,
-        cursor: UUID | None = None,
-    ) -> AssessmentPage:
+    async def for_experience(self, request: AssessmentsForExperienceRequest) -> AssessmentPage:
         """Return a page of current assessments for one scoped experience."""
+        scope, experience_id, limit, cursor = (
+            request.scope,
+            request.experience_id,
+            request.limit,
+            request.cursor,
+        )
         return await asyncio.to_thread(
             self._page, scope, "experience_id", experience_id, limit, cursor
         )
@@ -268,10 +308,8 @@ class InMemoryAssessmentRepository(AssessmentRepositoryABC):
     def _page(
         self, scope: PayloadScope, field: str, value: UUID, limit: int, cursor: UUID | None
     ) -> AssessmentPage:
-        scope = _key(scope, value)
+        scope = _check_scope(scope)
         _page_limit(limit)
-        if cursor is not None and not isinstance(cursor, UUID):
-            raise LearningValidationError("assessment cursor must be a UUID")
         target = field.removesuffix("_id")
         with self._lock:
             records = self._records.get(scope, {})
@@ -327,10 +365,9 @@ class InMemoryAssessmentRepository(AssessmentRepositoryABC):
             )
             return _copy_decision(snapshot)
 
-    async def decision_changes(
-        self, *, after: str | None = None, limit: int = 100
-    ) -> DecisionChangePage:
+    async def decision_changes(self, request: ReadChangesRequest) -> DecisionChangePage:
         """Return a bounded page of the process-local decision feed."""
+        after, limit = request.after, request.limit
         return await asyncio.to_thread(self._decision_changes, after, limit)
 
     def _decision_changes(self, after: str | None, limit: int) -> DecisionChangePage:
@@ -345,15 +382,16 @@ class InMemoryAssessmentRepository(AssessmentRepositoryABC):
         return _feed_page(after, changes, limit)
 
     async def delete_for_experience(
-        self, scope: PayloadScope, experience_id: UUID
+        self, request: DeleteExperienceAssessmentsRequest
     ) -> AssessmentDeletion:
         """Delete every scoped assessment of the experience and its decisions."""
+        scope, experience_id = request.scope, request.experience_id
         return await asyncio.to_thread(self._delete_for_experience, scope, experience_id)
 
     def _delete_for_experience(
         self, scope: PayloadScope, experience_id: UUID
     ) -> AssessmentDeletion:
-        scope = _key(scope, experience_id)
+        scope = _check_scope(scope)
         with self._lock:
             records = self._records.get(scope, {})
             removed = [
@@ -377,16 +415,19 @@ class InMemoryAssessmentRepository(AssessmentRepositoryABC):
                     del self._decision_log[sequence]
         return AssessmentDeletion(assessments=tuple(assessments), decisions=tuple(decisions))
 
-    async def decision(
-        self, scope: PayloadScope, assessment_id: UUID, *, assessment_version: int
-    ) -> LearningDecision | None:
+    async def decision(self, request: GetDecisionRequest) -> LearningDecision | None:
         """Read a decision for a scoped assessment version."""
+        scope, assessment_id, assessment_version = (
+            request.scope,
+            request.assessment_id,
+            request.assessment_version,
+        )
         return await asyncio.to_thread(self._decision, scope, assessment_id, assessment_version)
 
     def _decision(
         self, scope: PayloadScope, assessment_id: UUID, assessment_version: int
     ) -> LearningDecision | None:
-        scope = _key(scope, assessment_id)
+        scope = _check_scope(scope)
         _positive_integer(assessment_version, "assessment_version")
         with self._lock:
             history = self._records.get(scope, {}).get(assessment_id)
@@ -495,10 +536,9 @@ class SQLiteAssessmentRepository(AssessmentRepositoryABC):
 
         return await self._run(create)
 
-    async def update(
-        self, assessment: FeedbackAssessment, *, expected_version: int
-    ) -> FeedbackAssessment:
+    async def update(self, request: UpdateAssessmentRequest) -> FeedbackAssessment:
         """Atomically append the next version if the expected version is current."""
+        assessment, expected_version = request.assessment, request.expected_version
 
         def update() -> FeedbackAssessment:
             _positive_integer(expected_version, "expected_version")
@@ -545,10 +585,9 @@ class SQLiteAssessmentRepository(AssessmentRepositoryABC):
             raise _not_found()
         return _sqlite_document(scope, identifier, *row)
 
-    async def get(
-        self, scope: PayloadScope, assessment_id: UUID, *, version: int | None = None
-    ) -> FeedbackAssessment:
+    async def get(self, request: GetAssessmentRequest) -> FeedbackAssessment:
         """Read a scoped assessment version."""
+        scope, assessment_id, version = request.scope, request.assessment_id, request.version
 
         def get() -> FeedbackAssessment:
             key = _sqlite_key(scope, assessment_id)
@@ -558,15 +597,14 @@ class SQLiteAssessmentRepository(AssessmentRepositoryABC):
 
         return await self._run(get)
 
-    async def versions(
-        self,
-        scope: PayloadScope,
-        assessment_id: UUID,
-        *,
-        after_version: int = 0,
-        limit: int = 50,
-    ) -> Sequence[FeedbackAssessment]:
+    async def versions(self, request: AssessmentVersionsRequest) -> Sequence[FeedbackAssessment]:
         """Read a bounded page of the scoped version history."""
+        scope, assessment_id, after_version, limit = (
+            request.scope,
+            request.assessment_id,
+            request.after_version,
+            request.limit,
+        )
 
         def versions() -> tuple[FeedbackAssessment, ...]:
             key = _sqlite_key(scope, assessment_id)
@@ -584,21 +622,24 @@ class SQLiteAssessmentRepository(AssessmentRepositoryABC):
 
         return await self._run(versions)
 
-    async def for_feedback(
-        self, scope: PayloadScope, feedback_id: UUID, *, limit: int = 50, cursor: UUID | None = None
-    ) -> AssessmentPage:
+    async def for_feedback(self, request: AssessmentsForFeedbackRequest) -> AssessmentPage:
         """Read a scoped insertion-order page for one feedback."""
+        scope, feedback_id, limit, cursor = (
+            request.scope,
+            request.feedback_id,
+            request.limit,
+            request.cursor,
+        )
         return await self._page(scope, "feedback_id", feedback_id, limit, cursor)
 
-    async def for_experience(
-        self,
-        scope: PayloadScope,
-        experience_id: UUID,
-        *,
-        limit: int = 50,
-        cursor: UUID | None = None,
-    ) -> AssessmentPage:
+    async def for_experience(self, request: AssessmentsForExperienceRequest) -> AssessmentPage:
         """Read a scoped insertion-order page for one experience."""
+        scope, experience_id, limit, cursor = (
+            request.scope,
+            request.experience_id,
+            request.limit,
+            request.cursor,
+        )
         return await self._page(scope, "experience_id", experience_id, limit, cursor)
 
     async def _page(
@@ -606,12 +647,10 @@ class SQLiteAssessmentRepository(AssessmentRepositoryABC):
     ) -> AssessmentPage:
         # ``column`` is one of two fixed identifiers chosen by this class.
         def query() -> AssessmentPage:
-            scope_key = _key(scope, value).model_dump_json()
+            scope_key = _check_scope(scope).model_dump_json()
             _page_limit(limit)
             sequence = 0
             if cursor is not None:
-                if not isinstance(cursor, UUID):
-                    raise LearningValidationError("assessment cursor must be a UUID")
                 row = self._connection.execute(
                     f"SELECT seq FROM assessment_records "  # noqa: S608
                     f"WHERE scope=? AND {column}=? AND assessment_id=?",
@@ -682,10 +721,9 @@ class SQLiteAssessmentRepository(AssessmentRepositoryABC):
 
         return await self._run(decide)
 
-    async def decision_changes(
-        self, *, after: str | None = None, limit: int = 100
-    ) -> DecisionChangePage:
+    async def decision_changes(self, request: ReadChangesRequest) -> DecisionChangePage:
         """Read decisions in commit order; SQLite serializes writers."""
+        after, limit = request.after, request.limit
 
         def changes() -> DecisionChangePage:
             position = _feed_position(after)
@@ -711,12 +749,13 @@ class SQLiteAssessmentRepository(AssessmentRepositoryABC):
         return await self._run(changes)
 
     async def delete_for_experience(
-        self, scope: PayloadScope, experience_id: UUID
+        self, request: DeleteExperienceAssessmentsRequest
     ) -> AssessmentDeletion:
         """Atomically delete the experience's scoped assessments and decisions."""
+        scope, experience_id = request.scope, request.experience_id
 
         def delete() -> AssessmentDeletion:
-            scope_key = _key(scope, experience_id).model_dump_json()
+            scope_key = _check_scope(scope).model_dump_json()
             self._connection.execute("BEGIN IMMEDIATE")
             identifiers = [
                 row[0]
@@ -750,10 +789,13 @@ class SQLiteAssessmentRepository(AssessmentRepositoryABC):
 
         return await self._run(delete)
 
-    async def decision(
-        self, scope: PayloadScope, assessment_id: UUID, *, assessment_version: int
-    ) -> LearningDecision | None:
+    async def decision(self, request: GetDecisionRequest) -> LearningDecision | None:
         """Read a decision for a scoped assessment version."""
+        scope, assessment_id, assessment_version = (
+            request.scope,
+            request.assessment_id,
+            request.assessment_version,
+        )
 
         def decision() -> LearningDecision | None:
             key = _sqlite_key(scope, assessment_id)
@@ -783,13 +825,6 @@ def _copy_decision(decision: LearningDecision) -> LearningDecision:
     if not isinstance(decision, LearningDecision):
         raise TypeError("decision must be a LearningDecision")
     return LearningDecision.model_validate(decision.model_dump())
-
-
-def _key(scope: PayloadScope, identifier: UUID) -> PayloadScope:
-    scope = _check_scope(scope)
-    if not isinstance(identifier, UUID):
-        raise TypeError("assessment identifier must be a UUID")
-    return scope
 
 
 def _validate_update(
@@ -824,7 +859,7 @@ def _validate_decision(assessment: FeedbackAssessment, decision: LearningDecisio
 
 
 def _sqlite_key(scope: PayloadScope, identifier: UUID) -> tuple[str, str]:
-    return _key(scope, identifier).model_dump_json(), str(identifier)
+    return _check_scope(scope).model_dump_json(), str(identifier)
 
 
 def _sqlite_document(
@@ -886,8 +921,15 @@ __all__ = [
     "AssessmentPage",
     "AssessmentRepositoryABC",
     "AssessmentStoreError",
+    "AssessmentVersionsRequest",
+    "AssessmentsForExperienceRequest",
+    "AssessmentsForFeedbackRequest",
     "DecisionChange",
     "DecisionChangePage",
+    "DeleteExperienceAssessmentsRequest",
+    "GetAssessmentRequest",
+    "GetDecisionRequest",
     "InMemoryAssessmentRepository",
     "SQLiteAssessmentRepository",
+    "UpdateAssessmentRequest",
 ]

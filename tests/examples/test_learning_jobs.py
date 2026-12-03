@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 
 from feedback_manager.learning import ArtifactScope
-from feedback_manager.learning.jobs import LearningJob
+from feedback_manager.learning.jobs import ClaimJobsRequest, LearningJob
 from feedback_manager.testing import LearningJobStoreContract
 
 DSN = os.environ.get("FEEDBACK_MANAGER_TEST_POSTGRES_DSN", "")
@@ -67,8 +67,8 @@ def test_concurrent_claims_across_instances_never_lease_a_job_twice() -> None:
             claimed: list[LearningJob] = []
             while True:
                 batch = await asyncio.gather(
-                    first.claim(limit=3, lease=timedelta(minutes=5), now=now),
-                    second.claim(limit=3, lease=timedelta(minutes=5), now=now),
+                    first.claim(ClaimJobsRequest(limit=3, lease=timedelta(minutes=5), now=now)),
+                    second.claim(ClaimJobsRequest(limit=3, lease=timedelta(minutes=5), now=now)),
                 )
                 if not any(batch):
                     break

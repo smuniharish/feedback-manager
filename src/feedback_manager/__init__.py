@@ -31,9 +31,11 @@ from feedback_manager.api.manager import FeedbackManager
 from feedback_manager.api.requests import (
     CloseFeedbackRequest,
     ExpireOverdueRequest,
+    ExtractContextRequest,
     FeedbackIdRequest,
     HumanInputRequest,
     HumanResponseRequest,
+    ResumeCommandRequest,
     SubmitFeedbackRequest,
 )
 from feedback_manager.api.stream import FeedbackStream
@@ -71,6 +73,7 @@ __all__ = [
     "CloseFeedbackRequest",
     "ExecutionContext",
     "ExpireOverdueRequest",
+    "ExtractContextRequest",
     "FeedbackCategory",
     "FeedbackConfigurationError",
     "FeedbackConflictError",
@@ -96,6 +99,7 @@ __all__ = [
     "HumanInputRequest",
     "HumanResponseRequest",
     "ProvenanceProvider",
+    "ResumeCommandRequest",
     "SubmitFeedbackRequest",
     "Subscription",
     "__version__",

@@ -22,7 +22,10 @@ from feedback_manager.learning.models import (
     TenantScope,
 )
 from feedback_manager.learning.scope import is_applicable
-from feedback_manager.learning.validation import DefaultLearningValidationPolicy
+from feedback_manager.learning.validation import (
+    DefaultLearningValidationPolicy,
+    EvaluateArtifactRequest,
+)
 from feedback_manager.observability.operations import operation
 from feedback_manager.retrieval._guard import ArtifactGuard
 from feedback_manager.retrieval.base import LearnedArtifactRetriever
@@ -32,7 +35,13 @@ from feedback_manager.retrieval.models import (
     RetrievalResult,
     RetrievedArtifact,
 )
-from feedback_manager.storage.artifacts.base import ArtifactQuery, ArtifactRepository
+from feedback_manager.storage.artifacts.base import (
+    AcknowledgeProjectionRequest,
+    ArtifactQuery,
+    ArtifactRepository,
+    GetArtifactRequest,
+    PendingProjectionsRequest,
+)
 
 if TYPE_CHECKING:
     from retrievalloom import (
@@ -245,7 +254,9 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         limit: int,
     ) -> int:
         async with self._projection_lock:
-            intents = await self.repository.pending_projections(scope, limit=limit)
+            intents = await self.repository.pending_projections(
+                PendingProjectionsRequest(scope=scope, limit=limit)
+            )
             if len(intents) > limit:
                 raise LearningScopeError("projection outbox exceeded the requested page size")
             for intent in intents:
@@ -255,7 +266,9 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
                 ):
                     raise LearningScopeError("projection outbox returned an out-of-scope intent")
                 try:
-                    artifact = await self.repository.get(scope, intent.artifact_id)
+                    artifact = await self.repository.get(
+                        GetArtifactRequest(scope=scope, artifact_id=intent.artifact_id)
+                    )
                 except ArtifactNotFoundError:
                     await _delete_versions(
                         engine,
@@ -272,7 +285,9 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
                             "artifact repository returned an out-of-scope result"
                         )
                     await self._index(artifact)
-                await self.repository.acknowledge_projection(scope, intent.intent_id)
+                await self.repository.acknowledge_projection(
+                    AcknowledgeProjectionRequest(scope=scope, intent_id=intent.intent_id)
+                )
             return len(intents)
 
     async def reindex(self, scope: TenantScope) -> int:
@@ -500,7 +515,9 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
         self, request: RetrievalRequest, artifact_id: UUID, version: int
     ) -> tuple[LearnedArtifact, float] | None:
         try:
-            artifact = await self.repository.get(request.scope, artifact_id)
+            artifact = await self.repository.get(
+                GetArtifactRequest(scope=request.scope, artifact_id=artifact_id)
+            )
         except ArtifactNotFoundError:
             return None
         if (
@@ -522,7 +539,7 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
             return None
         if request.artifact_types and artifact.artifact_type not in request.artifact_types:
             return None
-        decision = self.validation_policy.evaluate(artifact)
+        decision = self.validation_policy.evaluate(EvaluateArtifactRequest(artifact=artifact))
         if not decision.eligible or decision.confidence.confidence < request.min_confidence:
             return None
         # ``artifact`` is the authoritative snapshot just read, so only assessments need a recheck.

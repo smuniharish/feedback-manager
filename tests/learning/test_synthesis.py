@@ -33,7 +33,7 @@ from feedback_manager.learning.synthesis import (
     validate_draft,
 )
 from feedback_manager.storage.artifacts import InMemoryArtifactRepository
-from feedback_manager.storage.artifacts.base import ArtifactQuery
+from feedback_manager.storage.artifacts.base import ArtifactQuery, GetArtifactRequest
 
 SCOPE = ArtifactScope(tenant_id="tenant", agent_id="agent")
 
@@ -109,7 +109,10 @@ async def test_engine_synthesizes_a_grounded_candidate_without_widening_scope() 
     assert isinstance(contradicting, list)
     assert len(contradicting) == 1
     assert artifact.contradictory_evidence_count == 1
-    assert await repository.get(SCOPE, artifact.artifact_id) is not None
+    assert (
+        await repository.get(GetArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
+        is not None
+    )
 
     again = await learning.synthesize(
         SynthesisRequest(signals=(*RELATED, unrelated), threshold=0.7)

@@ -18,12 +18,13 @@ from feedback_manager import (
     HumanResponseRequest,
     SubmitFeedbackRequest,
 )
+from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
 from feedback_manager.integrations import FrameworkAdapter, capture_tool_feedback
 from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter, PendingInterrupt
 from feedback_manager.learning import ArtifactRequest, ArtifactScope, ReviewRequest
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.learning.signals import LearningSignalExtractor
+from feedback_manager.learning.signals import ExtractSignalRequest, LearningSignalExtractor
 from feedback_manager.retrieval import RetrievalRequest
 from feedback_manager.storage import InMemoryFeedbackStore
 from feedback_manager.storage.artifacts import InMemoryArtifactRepository
@@ -43,7 +44,9 @@ async def main() -> None:
 
     # 1. Your agent passes plain dictionaries around; the extractor reads them.
     state = {"tenant_id": "acme", "agent_id": "refund-agent", "run_id": "run-7"}
-    context = adapter.context_extractor().extract(state, node_id="lookup")
+    context = adapter.context_extractor().extract(
+        ExtractContextRequest(source=state, node_id="lookup")
+    )
 
     # 2. Record a failing tool call without changing the agent's error handling.
     try:
@@ -68,7 +71,7 @@ async def main() -> None:
             execution_context=context,
         )
     )
-    resume = bridge.resume_command("approved", interrupt_id=pause.id)
+    resume = bridge.resume_command(ResumeCommandRequest(response="approved", interrupt_id=pause.id))
     decision = await bridge.resolve(
         HumanResponseRequest(
             feedback_id=request.feedback_id, response=resume.response, approved=True
@@ -96,14 +99,14 @@ async def main() -> None:
                 target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=run),
                 payload={"improvement": "Retry search once before asking a person."},
                 execution_context=adapter.context_extractor().extract(
-                    {"tenant_id": "acme", "run_id": run}
+                    ExtractContextRequest(source={"tenant_id": "acme", "run_id": run})
                 ),
             )
         )
         events.append(event)
     assessments = await assess_demo_feedback(events, scope, verifier)
     for event, assessment in zip(events, assessments, strict=True):
-        extracted = extractor.extract(event, scope=scope)
+        extracted = extractor.extract(ExtractSignalRequest(feedback=event, scope=scope))
         if extracted.signal is None:
             raise RuntimeError(f"Feedback could not be learned: {extracted.reason}")
         evidence = extracted.signal.evidence.model_copy(

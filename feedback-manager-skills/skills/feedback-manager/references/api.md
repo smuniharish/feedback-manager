@@ -272,8 +272,8 @@ class FeedbackHandler(ABC):
 FeedbackHandlerResult(handled: bool, detail: str | None = None)
 
 class FeedbackLifecyclePolicy(ABC):
-    def authorize_transition(self, feedback: FeedbackEvent, target: FeedbackStatus) -> None: ...
-        # raise FeedbackLifecycleError to deny
+    def authorize_transition(self, request: AuthorizeTransitionRequest) -> None: ...
+        # request.feedback, request.target; raise FeedbackLifecycleError to deny
 
 class FeedbackRedactionPolicy(ABC):
     def redact(self, feedback: FeedbackEvent) -> FeedbackEvent: ...
@@ -285,7 +285,8 @@ class FeedbackSubscriber(ABC):
     async def __call__(self, feedback: FeedbackEvent) -> None: ...
 
 class FeedbackChangeSource(ABC):  # optional: an ordered change feed for learning
-    async def read_changes(self, *, after: str | None, limit: int) -> FeedbackChangePage: ...
+    async def read_changes(self, request: ReadChangesRequest) -> FeedbackChangePage: ...
+        # ReadChangesRequest(after: str | None = None, limit: int = 100)
 
 class ProvenanceProvider(ABC):
     async def resolve(self, feedback: FeedbackEvent) -> FeedbackProvenanceReference | None: ...
@@ -346,9 +347,9 @@ works with any framework:
 - `FrameworkAdapter`: `name`; `context_extractor()`;
   `human_in_the_loop(manager)`; `context_injector(retriever)`;
   `failure_classifier()`.
-- `ExecutionContextExtractor[Source]`: `extract(source, *, node_id=None,
-  tool_call_id=None, generation_id=None, message_id=None, interrupt_id=None)
-  -> ExecutionContext`.
+- `ExecutionContextExtractor[Source]`: `extract(ExtractContextRequest[Source](source=None,
+  node_id=None, tool_call_id=None, generation_id=None, message_id=None,
+  interrupt_id=None)) -> ExecutionContext`.
 - `HumanInTheLoopBridge[Interrupt, Resume]`: `request`, `resolve`, and
   `resume_command` as below; subclasses implement `interrupt_id`,
   `interrupt_value`, and `resume_command`.
@@ -390,8 +391,8 @@ LangChain and LangGraph:
   interrupt=None, prompt=None, execution_context=None,
   category=REQUEST_FOR_HUMAN, metadata=None, idempotency_key=None))`; `await
   resolve(HumanResponseRequest(feedback_id, response, approved=None))` (rejects
-  when `approved is False`, resolves otherwise); `resume_command(response, *,
-  interrupt_id=None) -> Command`.
+  when `approved is False`, resolves otherwise); `resume_command(ResumeCommandRequest(response,
+  interrupt_id=None)) -> Command`.
 - `extract_interrupts(chunk) -> tuple[Interrupt, ...]` and `INTERRUPT_KEY`.
 - `AgxaiProvenanceProvider(runtime=None, *, store=None)`: `await
   resolve(feedback)` returns a `FeedbackProvenanceReference` or `None`. Pass

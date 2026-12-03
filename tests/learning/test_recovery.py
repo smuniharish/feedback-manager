@@ -15,6 +15,7 @@ from feedback_manager import (
     SubmitFeedbackRequest,
 )
 from feedback_manager.assessment import (
+    AssessFeedbackRequest,
     AssessmentEvidence,
     AssessmentStatus,
     ConservativeFeedbackCritic,
@@ -34,6 +35,12 @@ from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.jobs import SQLiteLearningJobStore
 from feedback_manager.storage.artifacts import ArtifactQuery
+from feedback_manager.storage.artifacts.base import (
+    ArtifactVersionsRequest,
+    GetArtifactRequest,
+    GetArtifactsRequest,
+    UpdateArtifactRequest,
+)
 from feedback_manager.storage.assessment import SQLiteAssessmentRepository
 from feedback_manager.storage.experience import SQLiteExperienceRepository
 from feedback_manager.storage.payload import PayloadScope
@@ -56,7 +63,9 @@ async def accepted_assessment(event, experiences, assessments):
         experience_version=supporting.version,
     )
     assessment = (
-        await ConservativeFeedbackCritic().assess(event, experience, supporting=(evidence,))
+        await ConservativeFeedbackCritic().assess(
+            AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
+        )
     ).model_copy(update={"status": AssessmentStatus.SUPPORTED})
     await assessments.create(assessment)
     await assessments.decide(
@@ -172,12 +181,27 @@ async def test_crash_between_feedback_commit_and_notification_recovers(tmp_path)
     try:
         assert await again.background_learner.recover() == 1
         assert await again.background_learner.drain() == 1
-        current = await artifacts.get(SCOPE, learned.artifact_id)
+        current = await artifacts.get(
+            GetArtifactRequest(scope=SCOPE, artifact_id=learned.artifact_id)
+        )
         assert current.evidence_count == 0
-        assert len(await artifacts.versions(SCOPE, learned.artifact_id)) == 2
-        assert (await artifacts.get(SCOPE, learned.artifact_id, version=1)).evidence_count == 1
+        assert (
+            len(
+                await artifacts.versions(
+                    ArtifactVersionsRequest(scope=SCOPE, artifact_id=learned.artifact_id)
+                )
+            )
+            == 2
+        )
+        assert (
+            await artifacts.get(
+                GetArtifactRequest(scope=SCOPE, artifact_id=learned.artifact_id, version=1)
+            )
+        ).evidence_count == 1
         await artifacts.health()
-        assert await artifacts.get_many(SCOPE, [learned.artifact_id]) == (current,)
+        assert await artifacts.get_many(
+            GetArtifactsRequest(scope=SCOPE, artifact_ids=[learned.artifact_id])
+        ) == (current,)
     finally:
         await again.aclose()
         await jobs.close()
@@ -332,8 +356,10 @@ async def test_durable_artifact_reviews_pagination_and_concurrency(tmp_path):
         updates = await asyncio.gather(
             *(
                 repository.update(
-                    next_version(first, status=ArtifactStatus.DEPRECATED),
-                    expected_version=first.version,
+                    UpdateArtifactRequest(
+                        artifact=next_version(first, status=ArtifactStatus.DEPRECATED),
+                        expected_version=first.version,
+                    )
                 )
                 for _ in range(2)
             ),

@@ -112,7 +112,7 @@ LangChain and LangGraph) and `custom` (plain Python, no extra dependency).
   alter inputs, outputs, state, or control flow.
 - **Use LangGraph for pauses.** Pause with LangGraph's `interrupt()`, record
   the request with `LangGraphHumanInTheLoopBridge.request` after the graph
-  paused, and resume with `bridge.resume_command(response)`. Never call `request` inside
+  paused, and resume with `bridge.resume_command(ResumeCommandRequest(response=...))`. Never call `request` inside
   the node: the node re-runs on resume and records the request twice.
 - **Submit each piece of feedback once.** Pass an `idempotency_key` derived
   from what makes the feedback unique whenever a submission can be retried.

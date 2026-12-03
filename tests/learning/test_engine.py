@@ -25,12 +25,14 @@ from feedback_manager.learning.assessment_verification import (
     AssessmentVerifier,
 )
 from feedback_manager.learning.engine import LearningEngine as BaseLearningEngine
+from feedback_manager.learning.models import LearnedArtifact
 from feedback_manager.learning.validation import (
     DefaultLearningValidationPolicy,
     LearningValidationConfig,
 )
 from feedback_manager.retrieval import RetrievalRequest
 from feedback_manager.storage.artifacts import ArtifactPage, InMemoryArtifactRepository
+from feedback_manager.storage.artifacts.base import GetArtifactRequest, UpdateArtifactRequest
 
 
 class LearningEngine(BaseLearningEngine):
@@ -115,7 +117,9 @@ async def test_manual_review_and_activation_enforce_policy_and_scope() -> None:
                 approved=True,
             )
         )
-    assert (await repository.get(review.scope, review.artifact_id)).version == review.version
+    assert (
+        await repository.get(GetArtifactRequest(scope=review.scope, artifact_id=review.artifact_id))
+    ).version == review.version
     ready = (await engine.process([second])).artifacts[0]
     validated = await engine.review(
         ReviewRequest(
@@ -218,7 +222,9 @@ async def test_new_evidence_returns_active_artifact_to_review() -> None:
         )
 
     review = await repository.update(
-        evolve(candidate, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        UpdateArtifactRequest(
+            artifact=evolve(candidate, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        )
     )
     decision = ValidationRecord(
         reviewer="reviewer",
@@ -228,11 +234,17 @@ async def test_new_evidence_returns_active_artifact_to_review() -> None:
         artifact_digest=review.review_digest(),
     )
     validated = await repository.update(
-        evolve(review, status=ArtifactStatus.VALIDATED, validation_history=(decision,)),
-        expected_version=2,
+        UpdateArtifactRequest(
+            artifact=evolve(
+                review, status=ArtifactStatus.VALIDATED, validation_history=(decision,)
+            ),
+            expected_version=2,
+        )
     )
     active = await repository.update(
-        evolve(validated, status=ArtifactStatus.ACTIVE), expected_version=3
+        UpdateArtifactRequest(
+            artifact=evolve(validated, status=ArtifactStatus.ACTIVE), expected_version=3
+        )
     )
     request = RetrievalRequest(scope=active.scope, agent_id="agent", task="search validate execute")
     assert (await engine.retrieve(request)).artifacts
@@ -305,8 +317,8 @@ async def test_lifecycle_rejects_mis_scoped_repository_get() -> None:
     item = (await engine.process([signal()])).artifacts[0]
     original_get = repository.get
 
-    async def wrong_get(scope, artifact_id, *, version=None):
-        result = await original_get(item.scope, artifact_id, version=version)
+    async def wrong_get(request: GetArtifactRequest) -> LearnedArtifact:
+        result = await original_get(request.model_copy(update={"scope": item.scope}))
         return result.model_copy(
             update={"scope": ArtifactScope(tenant_id="other", agent_id="agent")}
         )

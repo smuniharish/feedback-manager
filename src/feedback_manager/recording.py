@@ -20,7 +20,7 @@ from abc import ABC, abstractmethod
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Final
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import (
     AwareDatetime,
@@ -49,11 +49,14 @@ from feedback_manager.storage.experience import (
     ExperienceConflictError,
     ExperienceNotFoundError,
     ExperienceRepositoryABC,
+    GetExperienceRequest,
+    UpdateExperienceRequest,
 )
 from feedback_manager.storage.payload import (
     PayloadMetadata,
     PayloadScope,
     PayloadStoreABC,
+    WritePayloadRequest,
     _check_scope,
 )
 
@@ -100,8 +103,18 @@ class ExperienceRedactor(ABC):
     """
 
     @abstractmethod
-    async def redact(self, scope: PayloadScope, field: str, value: JsonValue) -> JsonValue | None:
+    async def redact(self, request: RedactValueRequest) -> JsonValue | None:
         """Return the value to store, or ``None`` to omit it."""
+
+
+class RedactValueRequest(BaseModel):
+    """One value for `ExperienceRedactor.redact`, and where it would be stored."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: PayloadScope
+    field: str
+    value: JsonValue
 
 
 class _ExecutionRequest(BaseModel):
@@ -134,8 +147,12 @@ class RecordToolInteractionRequest(_ExecutionRequest):
 
     ``call_id`` is a stable correlation ID, such as a framework run ID; with
     the same ``call_id`` and ``attempt`` a later call updates the same
-    interaction, so a start and its completion can be recorded separately.
-    Fields left as ``None`` keep their recorded values.
+    interaction, so a start and its completion can be recorded separately,
+    while each ``attempt`` of a call is its own interaction. Without a
+    ``call_id`` every call records a new interaction with a random ID, so
+    repeated calls of one tool never overwrite each other; such calls cannot
+    be updated later or referenced from a decision. Fields left as ``None``
+    keep their recorded values.
     """
 
     tool_name: Identifier
@@ -329,21 +346,27 @@ class ExperienceRecorder:
                 updated_at=now,
             )
             try:
-                existing = await self.experiences.get(scope, experience_id, version=1)
+                existing = await self.experiences.get(
+                    GetExperienceRequest(scope=scope, experience_id=experience_id, version=1)
+                )
             except ExperienceNotFoundError:
                 existing = None
             if existing is None:
                 try:
                     stored = await self.experiences.create(experience)
                 except ExperienceConflictError:
-                    existing = await self.experiences.get(scope, experience_id, version=1)
+                    existing = await self.experiences.get(
+                        GetExperienceRequest(scope=scope, experience_id=experience_id, version=1)
+                    )
                 else:
                     await self._project(stored)
                     _logger.info("experience recorded", operation="start", version=1)
                     return stored
             if _start_fields(existing) != _start_fields(experience):
                 raise ExperienceConflictError("execution was already started with different data")
-            return await self.experiences.get(scope, experience_id)
+            return await self.experiences.get(
+                GetExperienceRequest(scope=scope, experience_id=experience_id)
+            )
 
     async def record_tool_interaction(
         self, request: RecordToolInteractionRequest
@@ -351,8 +374,10 @@ class ExperienceRecorder:
         """Add a tool call, or update the one with the same ``call_id`` and attempt."""
         scope = _check_scope(request.scope)
         experience_id = experience_id_for(scope, request.execution_id)
-        interaction_id = _tool_id(
-            experience_id, request.call_id or request.tool_name, request.attempt
+        interaction_id = (
+            uuid4()
+            if request.call_id is None
+            else _tool_id(experience_id, request.call_id, request.attempt)
         )
         values = {
             name: await self._payload(scope, experience_id, f"tool.{name}", getattr(request, name))
@@ -555,7 +580,11 @@ class ExperienceRecorder:
     async def get(self, request: GetExecutionRequest) -> ExecutionExperience:
         """Return the current version, or raise `ExperienceNotFoundError`."""
         scope = _check_scope(request.scope)
-        return await self.experiences.get(scope, experience_id_for(scope, request.execution_id))
+        return await self.experiences.get(
+            GetExperienceRequest(
+                scope=scope, experience_id=experience_id_for(scope, request.execution_id)
+            )
+        )
 
     async def _decision(
         self,
@@ -589,7 +618,9 @@ class ExperienceRecorder:
     ) -> ExecutionExperience:
         with operation(self.observer, "experience.recording"):
             for attempt in range(1, self.max_attempts + 1):
-                current = await self.experiences.get(scope, experience_id)
+                current = await self.experiences.get(
+                    GetExperienceRequest(scope=scope, experience_id=experience_id)
+                )
                 updates = change(current)
                 if all(getattr(current, key) == value for key, value in updates.items()):
                     return current
@@ -604,7 +635,9 @@ class ExperienceRecorder:
                 )
                 try:
                     stored = await self.experiences.update(
-                        revised, expected_version=current.version
+                        UpdateExperienceRequest(
+                            experience=revised, expected_version=current.version
+                        )
                     )
                 except ExperienceConflictError:
                     if attempt == self.max_attempts:
@@ -625,7 +658,9 @@ class ExperienceRecorder:
         if value is None:
             return None
         if self.redactor is not None:
-            value = await self.redactor.redact(scope, field, value)
+            value = await self.redactor.redact(
+                RedactValueRequest(scope=scope, field=field, value=value)
+            )
             if value is None:
                 return None
         data = json.dumps(
@@ -635,11 +670,13 @@ class ExperienceRecorder:
             raise LearningValidationError(f"{field} exceeds the recorder payload limit")
         payload_id = uuid5(experience_id, f"{field}:{sha256(data).hexdigest()}")
         return await self.payloads.write(
-            scope,
-            data,
-            content_type=_CONTENT_TYPE,
-            serialization_version=_SERIALIZATION,
-            payload_id=payload_id,
+            WritePayloadRequest(
+                scope=scope,
+                data=data,
+                content_type=_CONTENT_TYPE,
+                serialization_version=_SERIALIZATION,
+                payload_id=payload_id,
+            )
         )
 
     async def _project(self, experience: ExecutionExperience) -> None:

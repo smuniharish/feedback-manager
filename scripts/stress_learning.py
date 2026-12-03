@@ -43,7 +43,9 @@ from pathlib import Path
 from typing import Any
 
 from feedback_manager import SubmitFeedbackRequest
+from feedback_manager.assessment import AssessFeedbackRequest
 from feedback_manager.learning import AssessmentJobRequest
+from feedback_manager.learning.jobs import CompleteJobRequest, ListJobsRequest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -92,7 +94,7 @@ _RETRY = RetryPolicy(
 class _CrashingJobStore(SQLiteLearningJobStore):
     """Hard-exit where a worker would record a learned job as complete."""
 
-    async def complete(self, job_id: Any, *, attempt: int) -> LearningJob:
+    async def complete(self, request: CompleteJobRequest) -> LearningJob:
         os._exit(CRASH_EXIT)
 
 
@@ -160,7 +162,9 @@ async def _seed_one(stores: _Stores, index: int, topic: str) -> None:
         experience_version=supporting.version,
     )
     assessment = (
-        await ConservativeFeedbackCritic().assess(event, experience, supporting=(evidence,))
+        await ConservativeFeedbackCritic().assess(
+            AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
+        )
     ).model_copy(update={"status": AssessmentStatus.SUPPORTED})
     await stores.assessments.create(assessment)
     await stores.assessments.decide(
@@ -232,7 +236,9 @@ async def _verify(stores: _Stores, events: int, topics: int, crash: bool) -> dic
     counts = await stores.jobs.counts()
     if counts.get(LearningJobStatus.SUCCEEDED, 0) != events or sum(counts.values()) != events:
         failures.append(f"job counts {dict(counts)} != {events} succeeded")
-    jobs = await stores.jobs.list(status=LearningJobStatus.SUCCEEDED, limit=events + 1)
+    jobs = await stores.jobs.list(
+        ListJobsRequest(status=LearningJobStatus.SUCCEEDED, limit=events + 1)
+    )
     reclaimed = sum(job.attempts > 1 for job in jobs)
     if crash and reclaimed < 1:
         failures.append("the crashed job was not reclaimed")

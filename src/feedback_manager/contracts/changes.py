@@ -2,9 +2,18 @@
 
 from abc import ABC, abstractmethod
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from feedback_manager.core.events import FeedbackEvent
+
+
+class ReadChangesRequest(BaseModel):
+    """Read at most ``limit`` changes strictly after the opaque ``after`` position."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    after: str | None = None
+    limit: int = Field(default=100, strict=True)
 
 
 class FeedbackChangePage(BaseModel):
@@ -26,5 +35,5 @@ class FeedbackChangeSource(ABC):
     """
 
     @abstractmethod
-    async def read_changes(self, *, after: str | None, limit: int) -> FeedbackChangePage:
-        """Return at most ``limit`` changes strictly after ``after``."""
+    async def read_changes(self, request: ReadChangesRequest) -> FeedbackChangePage:
+        """Return at most ``request.limit`` changes strictly after ``request.after``."""

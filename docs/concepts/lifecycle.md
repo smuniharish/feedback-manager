@@ -84,13 +84,16 @@ The state machine decides which moves are structurally legal. A
 assigned reviewer may resolve feedback":
 
 ```python
-from feedback_manager import FeedbackEvent, FeedbackLifecycleError, FeedbackStatus
-from feedback_manager.contracts import FeedbackLifecyclePolicy
+from feedback_manager import FeedbackLifecycleError, FeedbackStatus
+from feedback_manager.contracts import AuthorizeTransitionRequest, FeedbackLifecyclePolicy
 
 
 class ReviewerResolves(FeedbackLifecyclePolicy):
-    def authorize_transition(self, feedback: FeedbackEvent, target: FeedbackStatus) -> None:
-        if target is FeedbackStatus.RESOLVED and "reviewer" not in feedback.metadata:
+    def authorize_transition(self, request: AuthorizeTransitionRequest) -> None:
+        if (
+            request.target is FeedbackStatus.RESOLVED
+            and "reviewer" not in request.feedback.metadata
+        ):
             raise FeedbackLifecycleError("assign a reviewer before resolving")
 
 

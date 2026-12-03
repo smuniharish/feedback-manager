@@ -17,13 +17,13 @@ Pass each to `FeedbackManager(...)` under the argument shown.
 | `router` | `contracts.FeedbackRouter` | `async route(feedback) -> Sequence[FeedbackHandler]`; or use `routing.DefaultFeedbackRouter([RoutingRule(...)])` |
 | (in a router) | `contracts.FeedbackHandler` | `async handle(feedback) -> FeedbackHandlerResult` |
 | `correlator` | `contracts.FeedbackCorrelator` | `async correlate(feedback) -> str` |
-| `lifecycle_policy` | `contracts.FeedbackLifecyclePolicy` | `authorize_transition(feedback, target)`; raise to refuse |
+| `lifecycle_policy` | `contracts.FeedbackLifecyclePolicy` | `authorize_transition(AuthorizeTransitionRequest)`; raise to refuse |
 | `redaction_policy` | `contracts.FeedbackRedactionPolicy` | `redact(feedback) -> FeedbackEvent` |
 | `provenance_provider` | `contracts.ProvenanceProvider` | `async resolve(feedback) -> FeedbackProvenanceReference \| None` |
 | `observability_sink` | `observability.ObservabilitySink` | `emit(event)`; runs inline, so hand network calls to a worker |
 | `manager.subscribe(...)` | `contracts.FeedbackSubscriber` | `async __call__(feedback)`; a plain async function also works, wrapped in `FunctionSubscriber` |
 | `learning_scope_resolver` | `learning.ScopeResolver` | `__call__(feedback) -> ArtifactScope \| None`; a plain function also works |
-| `learning_change_source` | `contracts.changes.FeedbackChangeSource` | `async read_changes(*, after, limit) -> FeedbackChangePage` |
+| `learning_change_source` | `contracts.changes.FeedbackChangeSource` | `async read_changes(ReadChangesRequest) -> FeedbackChangePage` |
 | `learning_job_store` | `learning.LearningJobStore` | the job queue; see below |
 
 ## Learning and retrieval storage

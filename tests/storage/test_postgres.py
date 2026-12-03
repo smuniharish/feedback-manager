@@ -13,10 +13,29 @@ from uuid import uuid4
 import pytest
 
 from feedback_manager.assessment import LearningDecision
+from feedback_manager.contracts.changes import ReadChangesRequest
 from feedback_manager.experience import ExecutionExperience
-from feedback_manager.storage.assessment import AssessmentConflictError, AssessmentStoreError
-from feedback_manager.storage.experience import ExperienceConflictError, ExperienceStoreError
-from feedback_manager.storage.payload import PayloadCodec, PayloadScope, PayloadStoreError
+from feedback_manager.storage.assessment import (
+    AssessmentConflictError,
+    AssessmentStoreError,
+    GetAssessmentRequest,
+)
+from feedback_manager.storage.experience import (
+    DeleteExperienceRequest,
+    ExperienceConflictError,
+    ExperienceStoreError,
+    ExperienceVersionsRequest,
+    GetExperienceRequest,
+    UpdateExperienceRequest,
+)
+from feedback_manager.storage.payload import (
+    PayloadCodec,
+    PayloadCodecRequest,
+    PayloadRequest,
+    PayloadScope,
+    PayloadStoreError,
+    WritePayloadRequest,
+)
 from feedback_manager.testing import (
     AssessmentRepositoryContract,
     ExperienceRepositoryContract,
@@ -82,10 +101,12 @@ async def shared_pool():
 
 
 class Reversing(PayloadCodec):
-    async def encode(self, scope, data):
+    async def encode(self, request: PayloadCodecRequest):
+        data = request.data
         return data[::-1]
 
-    async def decode(self, scope, data):
+    async def decode(self, request: PayloadCodecRequest):
+        data = request.data
         return data[::-1]
 
 
@@ -99,11 +120,19 @@ def test_injected_pool_is_shared_and_left_open():
             ) as store:
                 await store.health()
                 written = await store.write(
-                    SCOPE, b"data", content_type="text/plain", serialization_version="1"
+                    WritePayloadRequest(
+                        scope=SCOPE,
+                        data=b"data",
+                        content_type="text/plain",
+                        serialization_version="1",
+                    )
                 )
                 # A second store on the same tables and pool sees the write.
                 other = postgres.PostgresPayloadStore(pool, table_prefix=table, codec=Reversing())
-                assert await other.read(SCOPE, written.payload_id) == b"data"
+                assert (
+                    await other.read(PayloadRequest(scope=SCOPE, payload_id=written.payload_id))
+                    == b"data"
+                )
                 await store.drop_schema()
             assert not pool.closed
         finally:
@@ -138,7 +167,7 @@ def test_database_errors_become_store_errors_without_details():
         store = await postgres.PostgresPayloadStore.open(DSN, table_prefix=prefix())
         await store.drop_schema()
         with pytest.raises(PayloadStoreError, match=r"^PostgreSQL operation failed \(") as error:
-            await store.metadata(SCOPE, uuid4())
+            await store.metadata(PayloadRequest(scope=SCOPE, payload_id=uuid4()))
         assert "fm_t" not in str(error.value)
         await store.close()
 
@@ -155,13 +184,15 @@ def test_compare_and_set_holds_across_independent_pools():
             racing = await asyncio.gather(
                 *(
                     store.update(
-                        created.model_copy(
-                            update={
-                                "version": 2,
-                                "updated_at": created.updated_at.replace(year=2100),
-                            }
-                        ),
-                        expected_version=1,
+                        UpdateExperienceRequest(
+                            experience=created.model_copy(
+                                update={
+                                    "version": 2,
+                                    "updated_at": created.updated_at.replace(year=2100),
+                                }
+                            ),
+                            expected_version=1,
+                        )
                     )
                     for store in (first, second, first, second)
                 ),
@@ -174,9 +205,13 @@ def test_compare_and_set_holds_across_independent_pools():
                 for result in racing
                 if result is not winners[0]
             )
-            history = await second.versions(SCOPE, created.experience_id)
+            history = await second.versions(
+                ExperienceVersionsRequest(scope=SCOPE, experience_id=created.experience_id)
+            )
             assert [item.version for item in history] == [1, 2]
-            assert await second.delete(SCOPE, created.experience_id)
+            assert await second.delete(
+                DeleteExperienceRequest(scope=SCOPE, experience_id=created.experience_id)
+            )
         finally:
             await first.drop_schema()
             await first.close()
@@ -217,7 +252,7 @@ def test_concurrent_decisions_appear_once_in_commit_order():
             await asyncio.gather(
                 *(stores[index % 2].decide(decision) for index, decision in enumerate(decisions))
             )
-            page = await stores[1].decision_changes(limit=1000)
+            page = await stores[1].decision_changes(ReadChangesRequest(limit=1000))
             positions = [int(change.cursor) for change in page.changes]
             assert positions == sorted(positions)
             assert len(page.changes) == len(accepted) + len(decisions)
@@ -243,7 +278,7 @@ def test_assessment_store_errors_are_translated():
         store = await postgres.PostgresAssessmentRepository.open(DSN, table_prefix=prefix())
         await store.drop_schema()
         with pytest.raises(AssessmentStoreError, match="PostgreSQL operation failed"):
-            await store.decision_changes()
+            await store.decision_changes(ReadChangesRequest())
         await store.close()
 
     run(scenario())
@@ -258,8 +293,6 @@ def test_rows_that_do_not_match_their_keys_are_rejected():
             manager, _, _ = worker()
             accepted = await accepted_assessment(await submit(manager), experiences, assessments)
             experience_id = accepted.experience_id
-            with pytest.raises(TypeError, match="UUID"):
-                await experiences.get(SCOPE, str(experience_id))
             async with experiences._pool.connection() as connection:
                 for name, statement in (
                     ("experiences", "UPDATE {} SET version=9"),
@@ -270,11 +303,15 @@ def test_rows_that_do_not_match_their_keys_are_rejected():
                         sql.SQL(statement).format(sql.Identifier(table + name))
                     )
             with pytest.raises(ExperienceStoreError, match="inconsistent"):
-                await experiences.get(SCOPE, experience_id)
+                await experiences.get(
+                    GetExperienceRequest(scope=SCOPE, experience_id=experience_id)
+                )
             with pytest.raises(AssessmentStoreError, match="inconsistent"):
-                await assessments.get(SCOPE, accepted.assessment_id)
+                await assessments.get(
+                    GetAssessmentRequest(scope=SCOPE, assessment_id=accepted.assessment_id)
+                )
             with pytest.raises(AssessmentStoreError, match="inconsistent"):
-                await assessments.decision_changes()
+                await assessments.decision_changes(ReadChangesRequest())
         finally:
             await experiences.drop_schema()
             await assessments.drop_schema()
