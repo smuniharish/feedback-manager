@@ -38,7 +38,11 @@ class AssessmentStatus(StrEnum):
 
 
 class AssessmentEvidence(BaseModel):
-    """An attributed experience reference; its asserted relation is not proof."""
+    """An attributed experience reference; its asserted relation is not proof.
+
+    ``experience_digest`` binds the reference to the exact content of the cited
+    version. Verification checks supporting and contradictory evidence alike.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid", revalidate_instances="always")
 
@@ -46,6 +50,7 @@ class AssessmentEvidence(BaseModel):
     scope: PayloadScope
     experience_id: UUID
     experience_version: int = Field(ge=1, strict=True)
+    experience_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     feedback_id: UUID | None = None
     provenance: PayloadMetadata | None = None
 
@@ -54,6 +59,17 @@ class AssessmentEvidence(BaseModel):
         if self.provenance is not None and self.provenance.scope != self.scope:
             raise ValueError("evidence provenance scope must match")
         return self
+
+    @classmethod
+    def from_experience(cls, experience: ExecutionExperience) -> AssessmentEvidence:
+        """Cite the exact version and content digest of one stored experience."""
+        return cls(
+            evidence_id=f"{experience.experience_id}:v{experience.version}",
+            scope=experience.scope,
+            experience_id=experience.experience_id,
+            experience_version=experience.version,
+            experience_digest=_digest(experience),
+        )
 
 
 class FeedbackAssessment(BaseModel):

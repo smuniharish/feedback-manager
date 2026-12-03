@@ -10,6 +10,15 @@
 ::: feedback_manager.learning.confidence
 ::: feedback_manager.learning.validation
 
+## Experiences and independent assessment
+
+::: feedback_manager.experience
+::: feedback_manager.recording
+::: feedback_manager.assessment
+::: feedback_manager.learning.assessment_verification
+::: feedback_manager.learning.reassessment
+::: feedback_manager.learning.requests
+
 ## Background processing and durable changes
 
 ::: feedback_manager.learning.jobs
@@ -21,6 +30,7 @@
 ::: feedback_manager.retrieval.models
 ::: feedback_manager.retrieval.base
 ::: feedback_manager.retrieval.retrievalloom
+::: feedback_manager.retrieval.experiences
 
 ## Embeddings
 

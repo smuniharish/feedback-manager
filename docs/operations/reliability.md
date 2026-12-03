@@ -21,6 +21,17 @@ These properties are covered by the test suite, including property-based tests
 of the lifecycle state machine and stress tests with many threads and event
 loops.
 
+### Execution experiences and their projection
+
+| Property | Guarantee |
+|---|---|
+| **Versioned records** | `ExperienceRecorder` writes each change as a new experience version with compare-and-set; concurrent writers re-read and retry. |
+| **Idempotent recording** | The experience ID is derived from the scope and execution ID; repeated starts, tool calls with the same call ID and attempt, and unchanged updates write nothing new. |
+| **Payloads first** | Payloads are written before the experience that references them, so an interrupted write can leave an unreferenced payload but never a reference to a missing one. |
+| **Rebuildable projection** | RetrievalLoom documents are a projection of the experience repository. The write and the projection are not one transaction; a failed projection raises `ExperienceProjectionError` after the record is saved and is repaired with `reindex`. |
+| **No stale evidence** | Every retrieved experience is re-read from the repository; deleted, superseded or out-of-scope hits are dropped and counted as `stale_hits`. |
+| **Retryable purge** | `ExperiencePurger` removes projections, then the record, payloads and assessments. Each step can be repeated, so an interrupted purge is finished by running it again. |
+
 ## Concurrency
 
 - A `FeedbackManager` can be shared by many tasks, threads, and event loops.

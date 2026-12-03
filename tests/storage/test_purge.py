@@ -7,9 +7,25 @@ import pytest
 from feedback_manager.assessment import AssessmentStatus, LearningDecision
 from feedback_manager.experience import ExecutionExperience
 from feedback_manager.learning import AssessmentJobRequest, PurgeExperienceRequest
-from feedback_manager.storage.artifacts import ArtifactQuery
+from feedback_manager.learning.models import TenantScope
+from feedback_manager.recording import (
+    CompleteExecutionRequest,
+    ExperienceRecorder,
+    StartExecutionRequest,
+    experience_id_for,
+)
+from feedback_manager.retrieval import (
+    ExperienceProjectionHealthRequest,
+    ExperienceRetrievalRequest,
+    RetrievalLoomExperienceRetriever,
+    RetrievalLoomRetriever,
+)
+from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
 from feedback_manager.storage.assessment import AssessmentNotFoundError
-from feedback_manager.storage.experience import ExperienceNotFoundError
+from feedback_manager.storage.experience import (
+    ExperienceNotFoundError,
+    InMemoryExperienceRepository,
+)
 from feedback_manager.storage.payload import (
     InMemoryPayloadStore,
     PayloadNotFoundError,
@@ -187,3 +203,50 @@ async def test_purge_without_optional_components_and_input_validation():
             ExperiencePurger(*arguments)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="assessments"):
         ExperiencePurger(purger.experiences, purger.payloads, assessments="x")  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="projections"):
+        ExperiencePurger(purger.experiences, purger.payloads, projections="x")  # type: ignore[arg-type]
+
+
+async def test_purge_removes_experience_projections_before_the_record():
+    experiences = InMemoryExperienceRepository()
+    payloads = InMemoryPayloadStore()
+    loom = RetrievalLoomRetriever(InMemoryArtifactRepository())
+    projections = RetrievalLoomExperienceRetriever(experiences, retriever=loom)
+    recorder = ExperienceRecorder(experiences, payloads, projector=projections)
+    try:
+        for execution_id in ("purged", "kept"):
+            await recorder.start(
+                StartExecutionRequest(
+                    scope=PAYLOAD_SCOPE, execution_id=execution_id, task_type="report"
+                )
+            )
+            await recorder.complete(
+                CompleteExecutionRequest(scope=PAYLOAD_SCOPE, execution_id=execution_id)
+            )
+        purged = experience_id_for(PAYLOAD_SCOPE, "purged")
+        request = PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=purged)
+        purger = ExperiencePurger(experiences, payloads, projections=projections)
+        tenant = TenantScope(tenant_id=PAYLOAD_SCOPE.tenant_id, namespace=PAYLOAD_SCOPE.namespace)
+        health = ExperienceProjectionHealthRequest(scope=tenant, archive_scopes=(PAYLOAD_SCOPE,))
+        assert (await projections.health(health)).projected == 2
+
+        with (
+            patch.object(experiences, "delete", side_effect=RuntimeError("interrupted")),
+            pytest.raises(RuntimeError),
+        ):
+            await purger.purge(request)
+        assert (await projections.health(health)).missing == 1
+        report = await purger.purge(request)
+        assert (report.experience_deleted, report.projections_removed) == (True, 2)
+        assert (await projections.health(health)).healthy
+        found = await projections.retrieve(
+            ExperienceRetrievalRequest(
+                scope=tenant, query="execution report", agent_id=PAYLOAD_SCOPE.agent_id
+            )
+        )
+        assert [item.experience.execution_id for item in found.results] == ["kept"]
+        again = await purger.purge(request)
+        assert (again.experience_deleted, again.projections_removed) == (False, 0)
+    finally:
+        await loom.aclose()

@@ -31,6 +31,7 @@ from feedback_manager.learning.models import (
     ValidationRecord,
 )
 from feedback_manager.learning.patterns import PatternMiner
+from feedback_manager.learning.requests import ArtifactRequest
 from feedback_manager.learning.scope import is_applicable
 from feedback_manager.learning.synthesis import (
     DeterministicSynthesizer,
@@ -55,8 +56,8 @@ if TYPE_CHECKING:
     from feedback_manager.learning.learners import ArtifactLearner
     from feedback_manager.learning.models import LearningSignal
     from feedback_manager.learning.requests import (
-        ArtifactRequest,
         InvalidateFeedbackRequest,
+        RevalidateArtifactsRequest,
         ReviewRequest,
         SynthesisRequest,
     )
@@ -82,6 +83,18 @@ class LearningBatchResult(BaseModel):
 
     artifacts: tuple[LearnedArtifact, ...]
     unsupported_signal_ids: tuple[UUID, ...] = ()
+
+
+class ArtifactRevalidationReport(BaseModel):
+    """Artifacts `LearningEngine.revalidate_artifacts` checked and returned to review."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    checked: int = 0
+    valid: int = 0
+    returned_to_review: tuple[UUID, ...] = ()
+    conflicts: int = 0
+    next_cursor: str | None = None
 
 
 class LearningEngine(LearnedArtifactRetriever):
@@ -426,6 +439,59 @@ class LearningEngine(LearnedArtifactRetriever):
             self._transition(current, ArtifactStatus.ACTIVE), expected_version=current.version
         )
 
+    async def revalidate_artifacts(
+        self, request: RevalidateArtifactsRequest
+    ) -> ArtifactRevalidationReport:
+        """Return validated and active artifacts that no longer pass current checks to review.
+
+        Each artifact is rechecked against the current validation policy and
+        every feedback assessment it relies on, including artifacts learned
+        before assessments were required. Retrieval already skips such
+        artifacts; this makes the exclusion explicit and durable until a human
+        reviews and validates them again. Version history and review decisions
+        are kept. An artifact that changes concurrently is counted as a
+        conflict and can be rechecked on a later call.
+        """
+        if not 1 <= request.limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        page = await self.repository.query(
+            ArtifactQuery(
+                scope=request.scope,
+                statuses=(ArtifactStatus.VALIDATED, ArtifactStatus.ACTIVE),
+                limit=request.limit,
+                cursor=request.cursor,
+            )
+        )
+        if len(page.artifacts) > request.limit:
+            raise LearningScopeError("artifact repository exceeded the requested page size")
+        valid, conflicts, returned = 0, 0, []
+        for artifact in page.artifacts:
+            if (
+                artifact.scope.tenant_id != request.scope.tenant_id
+                or artifact.scope.namespace != request.scope.namespace
+            ):
+                raise LearningScopeError("artifact repository returned an unrequested result")
+            if self.validation_policy.evaluate(
+                artifact
+            ).eligible and await self._retrieval_guard.current_and_assessed(artifact):
+                valid += 1
+                continue
+            try:
+                await self.request_review(
+                    ArtifactRequest(scope=request.scope, artifact_id=artifact.artifact_id)
+                )
+            except (ArtifactConflictError, ArtifactNotFoundError):
+                conflicts += 1
+            else:
+                returned.append(artifact.artifact_id)
+        return ArtifactRevalidationReport(
+            checked=len(page.artifacts),
+            valid=valid,
+            returned_to_review=tuple(returned),
+            conflicts=conflicts,
+            next_cursor=page.next_cursor,
+        )
+
     async def invalidate_feedback(
         self, request: InvalidateFeedbackRequest
     ) -> tuple[LearnedArtifact, ...]:
@@ -537,4 +603,4 @@ class LearningEngine(LearnedArtifactRetriever):
         )
 
 
-__all__ = ["LearningBatchResult", "LearningEngine"]
+__all__ = ["ArtifactRevalidationReport", "LearningBatchResult", "LearningEngine"]

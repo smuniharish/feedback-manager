@@ -36,6 +36,8 @@ SELF_CONTAINED = {
     "14_custom_agent.py": "Retry search once before asking a person.",
     "15_background_learning.py": "evidence: 2; other-agent results: 0",
     "16_custom_components.py": "Certified CountingFeedbackStore: 6 contract tests passed",
+    "18_experience_learning.py": "projections removed=3; projection healthy=True",
+    "19_langgraph_experience_capture.py": "tool revenue_for({'year': 2025}) succeeded",
 }
 
 

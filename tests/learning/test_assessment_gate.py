@@ -11,6 +11,7 @@ from feedback_manager.learning import (
     ArtifactRequest,
     AssessmentJobRequest,
     InvalidateFeedbackRequest,
+    RevalidateArtifactsRequest,
     ReviewRequest,
 )
 from feedback_manager.learning.assessment_verification import (
@@ -19,6 +20,7 @@ from feedback_manager.learning.assessment_verification import (
 )
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.errors import (
+    ArtifactConflictError,
     LearningScopeError,
     LearningValidationError,
     UnsupportedCapabilityError,
@@ -29,7 +31,12 @@ from feedback_manager.learning.jobs import (
     LearningJobStatus,
     LearningLeaseLostError,
 )
-from feedback_manager.learning.models import ArtifactScope, Evidence, ExecutionOutcome
+from feedback_manager.learning.models import (
+    ArtifactScope,
+    ArtifactStatus,
+    Evidence,
+    ExecutionOutcome,
+)
 from feedback_manager.learning.signals import LearningSignalExtractor
 from feedback_manager.learning.worker import BackgroundLearner, ContextScopeResolver
 from feedback_manager.retrieval import RetrievalLoomRetriever, RetrievalRequest
@@ -488,3 +495,79 @@ async def test_engine_guards_supplied_retrievers_and_rechecks_current_snapshot()
         assert not (await engine.retrieve(request)).artifacts
     with patch.object(engine._retrieval_guard, "current_and_assessed", return_value=False):
         assert not (await engine.retrieve(request)).artifacts
+
+
+async def test_revalidation_returns_legacy_artifacts_to_review_and_keeps_history() -> None:
+    verifier, feedback, _, _, assessment, _ = await verified_setup(text_correction=True)
+    scope = ArtifactScope.model_validate(SCOPE.model_dump())
+    signal = LearningSignalExtractor().extract(feedback, scope=scope).signal
+    assert signal is not None
+    assessed = signal.evidence.model_copy(
+        update={"assessment_id": assessment.assessment_id, "assessment_version": assessment.version}
+    )
+    independent = Evidence(execution_id="independent", source="agent", independence_key="other")
+    repository = InMemoryArtifactRepository()
+    current = await active_artifact(repository, scope, evidence=(assessed, independent))
+    legacy = await active_artifact(
+        repository, scope, content="Legacy lesson", evidence=(signal.evidence, independent)
+    )
+    engine = LearningEngine(repository, assessment_verifier=verifier)
+    request = RevalidateArtifactsRequest(scope=scope)
+
+    report = await engine.revalidate_artifacts(request)
+    assert (report.checked, report.valid, report.returned_to_review, report.conflicts) == (
+        2,
+        1,
+        (legacy.artifact_id,),
+        0,
+    )
+    history = await repository.versions(scope, legacy.artifact_id)
+    assert [item.status for item in history][-2:] == [
+        ArtifactStatus.ACTIVE,
+        ArtifactStatus.UNDER_REVIEW,
+    ]
+    assert history[-1].validation_history == legacy.validation_history
+    assert (await repository.get(scope, current.artifact_id)) == current
+    assert (await engine.revalidate_artifacts(request)).checked == 1
+
+    await verifier.feedback.transition(
+        feedback.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+    )
+    with patch.object(engine, "request_review", side_effect=ArtifactConflictError("raced")):
+        raced = await engine.revalidate_artifacts(request)
+    assert (raced.valid, raced.conflicts, raced.returned_to_review) == (0, 1, ())
+
+
+async def test_revalidation_rejects_invalid_limits_and_untrusted_pages() -> None:
+    scope = ArtifactScope.model_validate(SCOPE.model_dump())
+    repository = InMemoryArtifactRepository()
+    first = await active_artifact(repository, scope)
+    await active_artifact(repository, scope, content="Second lesson")
+    engine = LearningEngine(repository)
+    for limit in (0, 1001):
+        with pytest.raises(ValueError, match="limit"):
+            await engine.revalidate_artifacts(RevalidateArtifactsRequest(scope=scope, limit=limit))
+    page = await engine.revalidate_artifacts(RevalidateArtifactsRequest(scope=scope, limit=1))
+    assert (page.checked, page.valid, page.next_cursor) == (1, 1, str(first.artifact_id))
+    query = repository.query
+
+    async def oversized(request):
+        return (await query(request.model_copy(update={"limit": 2}))).model_copy(
+            update={"next_cursor": None}
+        )
+
+    with (
+        patch.object(repository, "query", side_effect=oversized),
+        pytest.raises(LearningScopeError, match="page size"),
+    ):
+        await engine.revalidate_artifacts(RevalidateArtifactsRequest(scope=scope, limit=1))
+    foreign = first.model_copy(update={"scope": scope.model_copy(update={"tenant_id": "other"})})
+
+    async def unscoped(request):
+        return (await query(request)).model_copy(update={"artifacts": (foreign,)})
+
+    with (
+        patch.object(repository, "query", side_effect=unscoped),
+        pytest.raises(LearningScopeError, match="unrequested"),
+    ):
+        await engine.revalidate_artifacts(RevalidateArtifactsRequest(scope=scope))

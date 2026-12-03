@@ -49,6 +49,9 @@ if TYPE_CHECKING:
     from feedback_manager.learning.assessment_verification import AssessmentVerifier
     from feedback_manager.learning.validation import LearningValidationPolicy
     from feedback_manager.observability.operations import OperationObserver
+    from feedback_manager.retrieval.experiences import ExperienceRetrievalRequest
+
+type _ApplicabilityRequest = RetrievalRequest | ExperienceRetrievalRequest
 
 _COLLECTION = "learned-artifacts"
 _DOCUMENT_PREFIX = "feedback-manager:artifact:"
@@ -196,6 +199,15 @@ class RetrievalLoomRetriever(LearnedArtifactRetriever):
                 await self.engine.close()
             self._indexed_scopes.clear()
             self._indexed_artifacts.clear()
+
+    async def open_engine(self) -> RetrievalEngine:
+        """Return the opened RetrievalLoom engine, creating an owned one if needed.
+
+        `RetrievalLoomExperienceRetriever` uses this to keep historical
+        experiences in the same engine, in a separate collection.
+        """
+        await self._ensure_open()
+        return self._require_engine()
 
     async def index(self, artifact: LearnedArtifact) -> None:
         """Refresh one artifact's current searchable projection."""
@@ -634,7 +646,25 @@ def _graph_representation(artifact: LearnedArtifact) -> GraphRepresentation:
 
 
 def _filters(request: RetrievalRequest) -> FilterExpression:
-    from retrievalloom import And, Eq, In, Or
+    from retrievalloom import And, Eq, In
+
+    clauses: list[FilterExpression] = [
+        Eq(field="artifact_status", value=ArtifactStatus.ACTIVE.value),
+        *_scope_clauses(request),
+    ]
+    if request.artifact_types:
+        clauses.append(
+            In(
+                field="artifact_type",
+                values=tuple(item.value for item in request.artifact_types),
+            )
+        )
+    return And(clauses=tuple(clauses))
+
+
+def _scope_clauses(request: _ApplicabilityRequest) -> list[FilterExpression]:
+    """Pre-filter by visibility and applicability; hits are still revalidated."""
+    from retrievalloom import And, Eq, Or
 
     visibility: list[FilterExpression] = [Eq(field="visibility", value="tenant")]
     if request.agent_id is not None:
@@ -655,17 +685,7 @@ def _filters(request: RetrievalRequest) -> FilterExpression:
                 )
             )
         )
-    clauses: list[FilterExpression] = [
-        Eq(field="artifact_status", value=ArtifactStatus.ACTIVE.value),
-        Or(clauses=tuple(visibility)),
-    ]
-    if request.artifact_types:
-        clauses.append(
-            In(
-                field="artifact_type",
-                values=tuple(item.value for item in request.artifact_types),
-            )
-        )
+    clauses: list[FilterExpression] = [Or(clauses=tuple(visibility))]
     for key in ("task_type", "tool", "workflow"):
         expected = getattr(request, key)
         clauses.append(
@@ -678,7 +698,7 @@ def _filters(request: RetrievalRequest) -> FilterExpression:
                 )
             )
         )
-    return And(clauses=tuple(clauses))
+    return clauses
 
 
 async def _delete_versions(

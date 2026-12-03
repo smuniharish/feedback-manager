@@ -48,12 +48,7 @@ async def assess_demo_feedback(
         try:
             assessment = await verifier.assessments.get(payload_scope, identifier)
         except AssessmentNotFoundError:
-            evidence = AssessmentEvidence(
-                evidence_id=str(supporting.experience_id),
-                scope=payload_scope,
-                experience_id=supporting.experience_id,
-                experience_version=supporting.version,
-            )
+            evidence = AssessmentEvidence.from_experience(supporting)
             finding = await ConservativeFeedbackCritic().assess(
                 event, experience, supporting=(evidence,)
             )

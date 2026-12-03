@@ -30,9 +30,12 @@ it hands over to the [feedback-manager-extend skill](feedback-manager-extend.md)
        control.
     2. Submit feedback with a tenant and an agent, through `for_tenant` and
        the execution context.
-    3. Independently assess the feedback, record a separate acceptance decision,
-       and enqueue that assessment version. A feedback change feed does not
-       recover missed assessment enqueues.
+    3. Record the run with `ExperienceRecorder` or `ExperienceCallbackHandler`,
+       independently assess the feedback against it and similar runs found
+       through RetrievalLoom, record a separate acceptance decision, and
+       enqueue that assessment version. A feedback change feed does not
+       recover missed assessment enqueues; legacy feedback goes through
+       `LegacyReassessment`.
     4. Review: artifacts start as `CANDIDATE`; a person requests review,
        approves, and activates them.
     5. Retrieve and inject before the agent runs, with the framework

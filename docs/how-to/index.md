@@ -10,6 +10,8 @@ Each guide is self-contained and links to the concepts behind it.
 | [Integrate a custom agent framework](custom-agents.md) | Use the dependency-free adapter for your own agent loop or multi-agent system, or write an adapter for Agno, CrewAI, or another framework. |
 | [Learn from scoped feedback](basic-learning.md) | Turn validated feedback into reviewed strategies scoped to one agent. |
 | [Automatic learning and recovery](background-learning.md) | Learn in the background from durable jobs that survive restarts. |
+| [Record and retrieve experiences](experiences.md) | Record agent runs, capture LangChain and LangGraph runs, find similar past runs through RetrievalLoom, and purge them. |
+| [Reassess legacy feedback](legacy-reassessment.md) | Assess feedback recorded before assessments existed, and recheck existing artifacts, without accepting anything automatically. |
 | [Retrieval with RetrievalLoom](hybrid-retrieval.md) | Use the default offline search engine or inject native RetrievalLoom components for learned-artifact discovery. |
 | [Link feedback to provenance](xai-provenance.md) | Connect feedback to the `agxai` run, decision, and evidence it is about. |
 | [Store feedback in your database](custom-store.md) | Implement the four-method store contract with database guarantees. |

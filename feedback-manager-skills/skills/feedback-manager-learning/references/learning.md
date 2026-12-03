@@ -2,6 +2,7 @@
 
 ## Contents
 
+- [Experiences and assessment](#experiences-and-assessment)
 - [Signals](#signals)
 - [Artifacts](#artifacts)
 - [Validation policy](#validation-policy)
@@ -9,6 +10,41 @@
 - [Scopes](#scopes)
 - [Correcting feedback](#correcting-feedback)
 - [Manual learning without the background worker](#manual-learning-without-the-background-worker)
+
+## Experiences and assessment
+
+Feedback produces learning evidence only through an accepted assessment of the
+run it is about.
+
+1. Record the run. `ExperienceRecorder(experiences, payloads, projector=...)`
+   takes one request per operation: `StartExecutionRequest`,
+   `RecordToolInteractionRequest`, `RecordDecisionRequest`,
+   `RecordStateTransitionRequest`, `RecordCorrectionRequest`,
+   `CompleteExecutionRequest`, `FailExecutionRequest`. Values stay structured.
+   Record observable data only, never hidden model reasoning. For LangChain or
+   LangGraph, add `ExperienceCallbackHandler(recorder, scope)` to the run's
+   callbacks.
+2. Find similar runs. `RetrievalLoomExperienceRetriever(experiences,
+   retriever=loom)` shares the artifact retriever's RetrievalLoom engine.
+   `retrieve(ExperienceRetrievalRequest(scope=..., query=..., agent_id=...))`
+   returns current experiences with `AssessmentEvidence` pinned to their version
+   and digest. Similarity is not correctness.
+3. Assess. A `FeedbackCritic` subclass weighs supporting and contradictory
+   evidence; `ConservativeFeedbackCritic` never reports `supported`. Cite
+   evidence with `AssessmentEvidence.from_experience(experience)`.
+4. Decide. Store a `LearningDecision` for the exact assessment version. Only
+   then enqueue `AssessmentJobRequest`.
+5. Verify. `AssessmentVerifier(..., payloads=payloads)` checks both evidence
+   lists for scope, version, digest, feedback link and payloads. Any change
+   makes the assessment ineligible until it is reassessed and decided again.
+
+For feedback recorded before assessments existed, run
+`LegacyReassessment(...).run(ReassessLegacyRequest())` until `finished`, decide
+the resulting assessments, run it again with `restart=True` to enqueue accepted
+versions, and page through `engine.revalidate_artifacts(
+RevalidateArtifactsRequest(scope=...))` to return old artifacts to review.
+Purge a run with `ExperiencePurger(..., projections=retriever)`; check the
+projection with `health` and repair it with `reindex`.
 
 ## Signals
 
