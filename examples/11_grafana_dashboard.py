@@ -28,11 +28,13 @@ import httpx
 from postgres_feedback_store import DSN_VARIABLE, PostgresFeedbackStore, run
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     FeedbackCategory,
     FeedbackManager,
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.observability import FEEDBACK_RECEIVED, ObservabilityEvent, ObservabilitySink
 
@@ -195,12 +197,14 @@ def grafana(method: str, path: str, **kwargs: Any) -> httpx.Response:
 
 
 def provision_datasource() -> str:
-    """Create the PostgreSQL data source unless it exists, and return its UID."""
+    """Create or update the PostgreSQL data source, and return its UID."""
     existing = httpx.get(
         f"{GRAFANA_URL}/api/datasources/name/{DATASOURCE['name']}", auth=GRAFANA_AUTH, timeout=15
     )
     if existing.status_code == httpx.codes.OK:
-        return str(existing.json()["uid"])
+        uid = str(existing.json()["uid"])
+        grafana("PUT", f"/api/datasources/uid/{uid}", json=DATASOURCE)
+        return uid
     return str(grafana("POST", "/api/datasources", json=DATASOURCE).json()["datasource"]["uid"])
 
 
@@ -258,14 +262,20 @@ async def record_lifecycle(dsn: str, sink: GrafanaAnnotationSink) -> None:
     async with await PostgresFeedbackStore.open(dsn) as store:
         manager = FeedbackManager(store=store, observability_sink=sink)
         feedback = await manager.submit(
-            source=FeedbackSource.EVALUATOR,
-            category=FeedbackCategory.QUALITY,
-            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="dashboard-demo"),
-            payload={"score": 0.4, "critique": "Misses the refund deadline."},
+            SubmitFeedbackRequest(
+                source=FeedbackSource.EVALUATOR,
+                category=FeedbackCategory.QUALITY,
+                target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="dashboard-demo"),
+                payload={"score": 0.4, "critique": "Misses the refund deadline."},
+            )
         )
         await manager.acknowledge(feedback.feedback_id)
         await manager.mark_handled(feedback.feedback_id)
-        await manager.resolve(feedback.feedback_id, resolution={"fixed_in": "prompt-v12"})
+        await manager.resolve(
+            CloseFeedbackRequest(
+                feedback_id=feedback.feedback_id, resolution={"fixed_in": "prompt-v12"}
+            )
+        )
 
 
 def main() -> None:

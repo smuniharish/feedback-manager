@@ -20,7 +20,7 @@ from feedback_manager.learning.models import (
     TenantScope,
     ValidationRecord,
 )
-from feedback_manager.retrieval import RetrievalLoomRetriever
+from feedback_manager.retrieval import DrainIntentsRequest, RetrievalLoomRetriever
 
 SCOPE = ArtifactScope(tenant_id="tenant", agent_id="agent")
 TENANT = TenantScope(tenant_id="tenant")
@@ -79,7 +79,7 @@ async def _publish(path: Path, contents: list[str]) -> list[str]:
             artifact = await _activate(repository, content)
             published.append(str(artifact.artifact_id))
             # Each process projects into its own engine and acknowledges the shared outbox.
-            await retriever.drain_intents(TENANT)
+            await retriever.drain_intents(DrainIntentsRequest(scope=TENANT))
     finally:
         await retriever.aclose()
         await repository.close()
@@ -99,7 +99,7 @@ async def _deprecate(path: Path, artifact_id: UUID) -> None:
         await repository.update_with_projection(
             _next(current, status=ArtifactStatus.DEPRECATED), expected_version=current.version
         )
-        await retriever.drain_intents(TENANT)
+        await retriever.drain_intents(DrainIntentsRequest(scope=TENANT))
     finally:
         await retriever.aclose()
         await repository.close()

@@ -38,6 +38,7 @@ from feedback_manager import (
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.integrations.frameworks.langchain import FeedbackCallbackHandler
 
@@ -90,10 +91,16 @@ async def main() -> None:
 
     passed = "export" in answer.lower()
     await manager.submit(
-        source=FeedbackSource.EVALUATOR,
-        category=FeedbackCategory.QUALITY,
-        target=FeedbackTarget(type=FeedbackTargetType.THREAD, id="release-notes-qa"),
-        payload={"check": "mentions the /export known issue", "passed": passed, "answer": answer},
+        SubmitFeedbackRequest(
+            source=FeedbackSource.EVALUATOR,
+            category=FeedbackCategory.QUALITY,
+            target=FeedbackTarget(type=FeedbackTargetType.THREAD, id="release-notes-qa"),
+            payload={
+                "check": "mentions the /export known issue",
+                "passed": passed,
+                "answer": answer,
+            },
+        )
     )
     for event in await manager.query():
         print(

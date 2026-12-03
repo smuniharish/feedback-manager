@@ -20,6 +20,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     FeedbackEvent,
     FeedbackHandlerError,
     FeedbackLifecycleError,
@@ -27,6 +28,9 @@ from feedback_manager import (
     FeedbackQuery,
     FeedbackStatus,
     FeedbackTarget,
+    HumanInputRequest,
+    HumanResponseRequest,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
 from feedback_manager.integrations.frameworks.langchain import (
@@ -84,15 +88,19 @@ def correction(**overrides: Any) -> dict[str, Any]:
 async def test_feedback_is_stored_once_and_resolved(
     manager: FeedbackManager, sink: RecordingSink
 ) -> None:
-    feedback = await manager.submit(**correction())
-    retried = await manager.submit(**correction())
+    feedback = await manager.submit(SubmitFeedbackRequest(**correction()))
+    retried = await manager.submit(SubmitFeedbackRequest(**correction()))
     assert retried.feedback_id == feedback.feedback_id
 
     with pytest.raises(FeedbackLifecycleError):
-        await manager.resolve(feedback.feedback_id)  # must be handled first
+        await manager.resolve(
+            CloseFeedbackRequest(feedback_id=feedback.feedback_id)
+        )  # must be handled first
     await manager.acknowledge(feedback.feedback_id)
     await manager.mark_handled(feedback.feedback_id)
-    await manager.resolve(feedback.feedback_id, resolution={"applied_to": "faq"})
+    await manager.resolve(
+        CloseFeedbackRequest(feedback_id=feedback.feedback_id, resolution={"applied_to": "faq"})
+    )
 
     (stored,) = await manager.query(FeedbackQuery(category="correction"))
     assert stored.status is FeedbackStatus.RESOLVED
@@ -171,11 +179,15 @@ async def test_human_decisions_are_recorded(
 
     (pending,) = extract_interrupts(await graph.ainvoke({"action": "refund"}, config))
     request = await bridge.request(
-        target=FeedbackTarget(type="node", id="confirm"),
-        interrupt=pending,
-        execution_context=execution_context_from_snapshot(await graph.aget_state(config)),
+        HumanInputRequest(
+            target=FeedbackTarget(type="node", id="confirm"),
+            interrupt=pending,
+            execution_context=execution_context_from_snapshot(await graph.aget_state(config)),
+        )
     )
-    await bridge.resolve(request.feedback_id, response=response, approved=approved)
+    await bridge.resolve(
+        HumanResponseRequest(feedback_id=request.feedback_id, response=response, approved=approved)
+    )
     result = await graph.ainvoke(bridge.resume_command(response), config)
 
     stored = await manager.get(request.feedback_id)
@@ -201,8 +213,10 @@ async def test_corrections_reach_the_review_queue(sink: RecordingSink) -> None:
     router = DefaultFeedbackRouter([RoutingRule(by_category("correction"), [queue])])
     manager = FeedbackManager(router=router, failure_policy=STRICT, observability_sink=sink)
 
-    feedback = await manager.submit(**correction())
-    await manager.submit(**correction(category="rating", idempotency_key="rating:gen-1"))
+    feedback = await manager.submit(SubmitFeedbackRequest(**correction()))
+    await manager.submit(
+        SubmitFeedbackRequest(**correction(category="rating", idempotency_key="rating:gen-1"))
+    )
 
     assert [event.feedback_id for event in queue.received] == [feedback.feedback_id]
     assert sink.names.count("feedback.routed") == 1
@@ -218,7 +232,7 @@ async def test_handler_failures_surface_in_tests(sink: RecordingSink) -> None:
     manager = FeedbackManager(router=router, failure_policy=STRICT, observability_sink=sink)
 
     with pytest.raises(FeedbackHandlerError) as caught:
-        await manager.submit(**correction())
+        await manager.submit(SubmitFeedbackRequest(**correction()))
 
     assert isinstance(caught.value.__cause__, ConnectionError)
     assert len(await manager.query()) == 1  # stored before the handler ran

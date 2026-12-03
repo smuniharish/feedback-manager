@@ -18,7 +18,14 @@ from typing import Any
 
 from postgres_feedback_store import DSN_VARIABLE, PostgresFeedbackStore, run
 
-from feedback_manager import FeedbackCategory, FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    CloseFeedbackRequest,
+    FeedbackCategory,
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 
 
 @dataclass(frozen=True)
@@ -155,15 +162,21 @@ async def main() -> None:
         manager = FeedbackManager(store=store)
         for scenario in SCENARIOS:
             feedback = await manager.submit(
-                source=scenario.source,
-                category=scenario.category,
-                target=FeedbackTarget(type=scenario.target_type, id=scenario.target_id),
-                payload=scenario.payload,
+                SubmitFeedbackRequest(
+                    source=scenario.source,
+                    category=scenario.category,
+                    target=FeedbackTarget(type=scenario.target_type, id=scenario.target_id),
+                    payload=scenario.payload,
+                )
             )
             for step in scenario.steps:
-                closing = step in {"resolve", "reject", "cancel"}
-                arguments = {"resolution": scenario.resolution} if closing else {}
-                feedback = await getattr(manager, step)(feedback.feedback_id, **arguments)
+                if step in {"resolve", "reject", "cancel"}:
+                    close = CloseFeedbackRequest(
+                        feedback_id=feedback.feedback_id, resolution=scenario.resolution
+                    )
+                    feedback = await getattr(manager, step)(close)
+                else:
+                    feedback = await getattr(manager, step)(feedback.feedback_id)
             print(
                 f"{feedback.source:<11} {feedback.category:<18} "
                 f"{feedback.target.type:<12} -> {feedback.status}"

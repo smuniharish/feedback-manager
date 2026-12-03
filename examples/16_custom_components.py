@@ -2,9 +2,11 @@
 
 Run with feedback-manager[lancedb,ladybugdb]. Every collaborator below is the
 caller's own: a feedback store subclass, a function subscriber, a scope
-resolver function, an agxai provenance store, a LanceDB connection, and a
-LadybugDB database. The feedback store is then certified with the public
-contract kit, exactly as a pytest run would.
+resolver function, an agxai provenance store, and the RetrievalLoom engine
+setup behind learned-artifact retrieval: an embedding model, a LanceDB vector
+store on the caller's connection, and a LadybugDB graph store. The feedback
+store is then certified with the public contract kit, exactly as a pytest run
+would.
 """
 
 from __future__ import annotations
@@ -13,19 +15,32 @@ import asyncio
 import tempfile
 from pathlib import Path
 
-import ladybug
 import lancedb
+from _word_hash_embedding import WordHashEmbedding
 from agxai import InMemoryProvenanceStore
+from retrievalloom import Components, EngineSetup
+from retrievalloom.graph.ladybug_store import LadybugGraphStore
 
-from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackTarget
+from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackTarget, SubmitFeedbackRequest
 from feedback_manager.integrations.provenance import (
     AgxaiProvenanceProvider,
     create_agxai_runtime,
 )
-from feedback_manager.learning import ArtifactScope, TenantScope
+from feedback_manager.learning import (
+    ArtifactRequest,
+    ArtifactScope,
+    ExecutionOutcome,
+    ReviewRequest,
+)
+from feedback_manager.learning.engine import LearningEngine
+from feedback_manager.learning.signals import LearningSignalExtractor
+from feedback_manager.retrieval import (
+    RetrievalLoomRetriever,
+    RetrievalRequest,
+    default_engine_config,
+)
 from feedback_manager.storage import InMemoryFeedbackStore
-from feedback_manager.storage.graph import GraphNode
-from feedback_manager.storage.graph.ladybug import LadybugGraphStore
+from feedback_manager.storage.artifacts import InMemoryArtifactRepository
 from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
 from feedback_manager.testing import FeedbackStoreContract
 
@@ -73,27 +88,65 @@ async def run(directory: Path) -> None:
     manager.subscribe(on_change)
     async with manager:
         feedback = await manager.submit(
-            source="human",
-            category="correction",
-            target=FeedbackTarget(type="generation", id="gen-1"),
-            payload={"corrected_text": "Canberra"},
+            SubmitFeedbackRequest(
+                source="human",
+                category="correction",
+                target=FeedbackTarget(type="generation", id="gen-1"),
+                payload={"corrected_text": "Canberra"},
+            )
         )
         await manager.acknowledge(feedback.feedback_id)
     print(f"Feedback writes: {store.writes}; subscriber saw: {seen}")
 
     connection = await lancedb.connect_async(str(directory / "vectors"))
-    vectors = LanceDBVectorStore(str(directory / "vectors"), connection=connection)
-    await vectors.health()
-    print("LanceDB vector store is healthy on the caller's connection")
-
-    database = ladybug.Database(str(directory / "graph.lbug"))
-    graph = LadybugGraphStore(database=database)
-    await graph.upsert_node(
-        GraphNode(node_id="gen-1", scope=TenantScope(tenant_id="support"), node_type="Run")
+    setup = EngineSetup(
+        config=default_engine_config(dense=True, graph_depth=1),
+        components=Components(
+            embedding=WordHashEmbedding(),
+            vector_store=LanceDBVectorStore(connection=connection),
+            graph_store=LadybugGraphStore(directory / "graph.lbug"),
+        ),
     )
-    graph.close()
-    print(f"Injected LadybugDB database still open after store.close(): {not database.is_closed}")
-    database.close()
+    repository = InMemoryArtifactRepository()
+    retriever = RetrievalLoomRetriever(repository, setup=setup)
+    learner = LearningEngine(repository, retriever=retriever)
+    scope = ArtifactScope(tenant_id="support", agent_id="support-agent")
+    extractor = LearningSignalExtractor()
+    signals = [
+        extractor.extract_outcome(
+            ExecutionOutcome(
+                execution_id=run_id,
+                scope=scope,
+                success=True,
+                description="Verify the refund total before replying.",
+            )
+        )
+        for run_id in ("run-1", "run-2")
+    ]
+    try:
+        candidate = (await learner.process(signals)).artifacts[0]
+        await learner.request_review(
+            ArtifactRequest(scope=scope, artifact_id=candidate.artifact_id)
+        )
+        await learner.review(
+            ReviewRequest(
+                scope=scope, artifact_id=candidate.artifact_id, reviewer="lead", approved=True
+            )
+        )
+        await learner.activate(ArtifactRequest(scope=scope, artifact_id=candidate.artifact_id))
+        result = await learner.retrieve(
+            RetrievalRequest(
+                scope=scope,
+                agent_id=scope.agent_id,
+                task="verify the refund total",
+                graph_depth=1,
+            )
+        )
+        print(f"Retrieved through LanceDB and LadybugDB: {len(result.artifacts)} artifact")
+    finally:
+        await retriever.aclose()
+    print(f"Caller's LanceDB connection still open: {connection.is_open()}")
+    connection.close()
 
 
 def certify() -> int:

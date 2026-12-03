@@ -8,6 +8,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
+from feedback_manager import SubmitFeedbackRequest
+from feedback_manager.learning import ArtifactRequest, ReviewRequest
 from feedback_manager.observability.hooks import ObservabilityEvent
 from feedback_manager.observability.operations import OperationObserver
 from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
@@ -65,14 +67,11 @@ async def test_learning_operation_traces_and_safe_failure_timing():
         FeedbackTarget,
         FeedbackTargetType,
     )
-    from feedback_manager.embeddings import HashingEmbeddingProvider
     from feedback_manager.learning import ArtifactScope, ContextScopeResolver
     from feedback_manager.learning.engine import LearningEngine
-    from feedback_manager.retrieval import ArtifactIndexer, HybridRetriever, RetrievalRequest
+    from feedback_manager.retrieval import RetrievalRequest
     from feedback_manager.storage.artifacts import InMemoryArtifactRepository
-    from feedback_manager.storage.graph import InMemoryGraphStore
-    from feedback_manager.storage.vector import InMemoryVectorStore
-    from tests.learning.test_retrieval import active_artifact
+    from tests.learning._artifacts import active_artifact
 
     exporter = InMemorySpanExporter()
     tracer = TracerProvider()
@@ -81,8 +80,8 @@ async def test_learning_operation_traces_and_safe_failure_timing():
     meter = MeterProvider(metric_readers=[reader])
     sink = OpenTelemetryObservabilitySink(tracer_provider=tracer, meter_provider=meter)
     scope = ArtifactScope(tenant_id="tenant", agent_id="alice")
-    repo, vectors, graph = InMemoryArtifactRepository(), InMemoryVectorStore(), InMemoryGraphStore()
-    engine, provider = LearningEngine(repo, observer=sink), HashingEmbeddingProvider()
+    repo = InMemoryArtifactRepository()
+    engine = LearningEngine(repo, observer=sink)
     try:
         async with FeedbackManager(
             learning_engine=engine,
@@ -90,11 +89,13 @@ async def test_learning_operation_traces_and_safe_failure_timing():
             observability_sink=sink,
         ) as manager:
             await manager.submit(
-                source="human",
-                category="correction",
-                target=FeedbackTarget(type=FeedbackTargetType.RUN, id="run"),
-                execution_context=ExecutionContext(tenant_id="tenant", agent_id="alice"),
-                payload={"correction": "private text"},
+                SubmitFeedbackRequest(
+                    source="human",
+                    category="correction",
+                    target=FeedbackTarget(type=FeedbackTargetType.RUN, id="run"),
+                    execution_context=ExecutionContext(tenant_id="tenant", agent_id="alice"),
+                    payload={"correction": "private text"},
+                )
             )
             assert manager.background_learner is not None
             await manager.background_learner.drain()
@@ -106,15 +107,18 @@ async def test_learning_operation_traces_and_safe_failure_timing():
         )
         await engine.process([LearningSignalExtractor().extract_outcome(outcome)])
         artifact = await active_artifact(repo, scope)
-        await engine.request_review(scope, artifact.artifact_id)
-        await engine.review(scope, artifact.artifact_id, reviewer="reviewer", approved=True)
-        artifact = await engine.activate(scope, artifact.artifact_id)
-        await ArtifactIndexer(repo, vectors, provider, graph=graph, observer=sink).index(
-            scope, artifact.artifact_id
+        await engine.request_review(ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id))
+        await engine.review(
+            ReviewRequest(
+                scope=scope, artifact_id=artifact.artifact_id, reviewer="reviewer", approved=True
+            )
         )
-        result = await HybridRetriever(
-            repo, vectors, provider, graph=graph, observer=sink
-        ).retrieve(RetrievalRequest(scope=scope, agent_id="alice", task="validate", graph_depth=1))
+        artifact = await engine.activate(
+            ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
+        )
+        result = await engine.retrieve(
+            RetrievalRequest(scope=scope, agent_id="alice", task="validate results")
+        )
         assert result.artifacts == (artifact,)
         with (
             pytest.raises(RuntimeError, match="sensitive exception"),
@@ -128,13 +132,6 @@ async def test_learning_operation_traces_and_safe_failure_timing():
             "learning.batch",
             "learning.projection",
             "learning.retrieval",
-            "embedding.documents",
-            "embedding.query",
-            "database.vector.read",
-            "database.vector.write",
-            "database.graph.read",
-            "database.graph.write",
-            "database.artifact.read",
             "database.artifact.write",
         } <= names
         assert spans[-1].name == "operation.other"
@@ -146,5 +143,6 @@ async def test_learning_operation_traces_and_safe_failure_timing():
         assert "feedback_manager.operation.duration" in repr(data)
         assert "unbounded-secret" not in repr(data)
     finally:
+        await engine.aclose()
         tracer.shutdown()
         meter.shutdown()

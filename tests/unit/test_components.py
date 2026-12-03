@@ -172,7 +172,7 @@ class TestLogging:
         assert plain.getMessage() == "event='plain' count=2"
         assert plain.exc_info is None
         assert failed.getMessage() == "event='failed'"
-        assert failed.exc_info is not None
+        assert isinstance(failed.exc_info, tuple)
         assert failed.exc_info[1] is error
 
 

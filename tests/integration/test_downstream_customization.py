@@ -24,15 +24,23 @@ from agxai import (
     XAIPlugin,
     XAIRuntime,
 )
+from retrievalloom import Components, EngineSetup
 
+from examples._word_hash_embedding import WordHashEmbedding
 from feedback_manager import FeedbackConfigurationError
 from feedback_manager.integrations.provenance import (
     AgxaiProvenanceProvider,
     create_agxai_runtime,
 )
-from feedback_manager.learning import TenantScope
-from feedback_manager.storage.graph import GraphNode
+from feedback_manager.learning import ArtifactScope, TenantScope
+from feedback_manager.retrieval import (
+    RetrievalLoomRetriever,
+    RetrievalRequest,
+    default_engine_config,
+)
+from feedback_manager.storage.artifacts import InMemoryArtifactRepository
 from tests.integration.test_xai_custom_store import AuditedStore
+from tests.learning._artifacts import active_artifact
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -42,6 +50,7 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.integration
 
 SCOPE = TenantScope(tenant_id="tenant")
+ARTIFACT_SCOPE = ArtifactScope(tenant_id="tenant", agent_id="alice")
 
 
 class Observability(NoOpObservability):
@@ -157,7 +166,71 @@ class TestCreateAgxaiRuntime:
         assert AgxaiProvenanceProvider(runtime).runtime is runtime
 
 
+async def _retrieve_with(setup: EngineSetup, repository: InMemoryArtifactRepository) -> Any:
+    retriever = RetrievalLoomRetriever(repository, setup=setup)
+    try:
+        return await retriever.retrieve(
+            RetrievalRequest(scope=ARTIFACT_SCOPE, agent_id="alice", task="validate results")
+        )
+    finally:
+        await retriever.aclose()
+
+
+class TestRetrievalLoomCustomization:
+    async def test_a_caller_setup_supplies_components_and_is_owned(self) -> None:
+        repository = InMemoryArtifactRepository()
+        artifact = await active_artifact(repository, ARTIFACT_SCOPE)
+        embedding = WordHashEmbedding()
+        setup = EngineSetup(
+            config=default_engine_config(dense=True),
+            components=Components(embedding=embedding),
+        )
+        retriever = RetrievalLoomRetriever(repository, setup=setup)
+
+        result = await retriever.retrieve(
+            RetrievalRequest(scope=ARTIFACT_SCOPE, agent_id="alice", task="validate results")
+        )
+
+        assert result.artifacts == (artifact,)
+        assert retriever.engine is not None
+        assert retriever.engine.config.retrieval.channels.index.dense.enabled
+        await retriever.aclose()
+        assert retriever.engine.state.value == "closed"
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [{"engine": object(), "setup": object()}, {"setup": object(), "graph_depth": 1}],
+    )
+    def test_conflicting_engine_arguments_are_rejected(self, arguments: dict[str, Any]) -> None:
+        with pytest.raises(ValueError, match="engine"):
+            RetrievalLoomRetriever(InMemoryArtifactRepository(), **arguments)
+
+    def test_default_engine_config_is_validated(self) -> None:
+        assert default_engine_config(graph_depth=2).retrieval.channels.graph.depth == 2
+        with pytest.raises(ValueError, match="graph_depth"):
+            default_engine_config(graph_depth=5)
+
+
 class TestLanceDBCustomization:
+    async def test_lancedb_serves_dense_retrieval_for_learned_artifacts(
+        self, tmp_path: Path
+    ) -> None:
+        pytest.importorskip("lancedb")
+        from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
+
+        repository = InMemoryArtifactRepository()
+        artifact = await active_artifact(repository, ARTIFACT_SCOPE)
+        store = LanceDBVectorStore(str(tmp_path / "vectors"))
+        setup = EngineSetup(
+            config=default_engine_config(dense=True),
+            components=Components(embedding=WordHashEmbedding(), vector_store=store),
+        )
+
+        result = await _retrieve_with(setup, repository)
+
+        assert result.artifacts == (artifact,)
+        assert "dense" in repr(result.results[0].explanation)
+
     async def test_connect_options_are_forwarded_to_lancedb(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -173,95 +246,44 @@ class TestLanceDBCustomization:
 
         monkeypatch.setattr(module.lancedb, "connect_async", recording_connect)
         options = {"read_consistency_interval": timedelta(0)}
-
-        store = await module.LanceDBVectorStore.open(
-            str(tmp_path), connect_options=options, max_search_candidates=7
+        repository = InMemoryArtifactRepository()
+        await active_artifact(repository, ARTIFACT_SCOPE)
+        store = module.LanceDBVectorStore(str(tmp_path), connect_options=options)
+        setup = EngineSetup(
+            config=default_engine_config(dense=True),
+            components=Components(embedding=WordHashEmbedding(), vector_store=store),
         )
 
+        await _retrieve_with(setup, repository)
+
         assert seen == [options]
-        assert store.uri == str(tmp_path)
-
-    async def test_open_uses_an_existing_connection(self, tmp_path: Path) -> None:
-        lancedb = pytest.importorskip("lancedb")
-        from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
-
-        connection = await lancedb.connect_async(str(tmp_path))
-
-        store = await LanceDBVectorStore.open(str(tmp_path), connection=connection)
-
-        assert store._connection is connection
-
-    def test_connect_options_cannot_be_combined_with_a_connection(self, tmp_path: Path) -> None:
-        pytest.importorskip("lancedb")
-        from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
-
-        with pytest.raises(ValueError, match="connect_options"):
-            LanceDBVectorStore(str(tmp_path), connection=object(), connect_options={"api_key": "k"})  # type: ignore[arg-type]
 
 
 class TestLadybugCustomization:
-    async def test_an_application_owned_database_is_used_and_left_open(
+    async def test_retrievalloom_ladybug_graph_store_expands_learned_artifacts(
         self, tmp_path: Path
     ) -> None:
-        ladybug = pytest.importorskip("ladybug")
-        from feedback_manager.storage.graph.ladybug import LadybugGraphStore
+        pytest.importorskip("ladybug")
+        from retrievalloom.graph.ladybug_store import LadybugGraphStore
 
-        database = ladybug.Database(str(tmp_path / "graph.lbug"))
-        node = GraphNode(node_id="one", scope=SCOPE, node_type="Artifact")
-
-        async with LadybugGraphStore(database=database) as store:
-            assert store.database is database
-            assert not store.read_only
-            await store.upsert_nodes([node])
-
-        assert not database.is_closed
-        async with LadybugGraphStore(database=database) as reopened:
-            assert list(await reopened.get_nodes(SCOPE, ["one"])) == [node]
-        database.close()
-
-    async def test_a_read_only_database_makes_the_store_read_only(self, tmp_path: Path) -> None:
-        ladybug = pytest.importorskip("ladybug")
-        from feedback_manager.storage.graph.ladybug import (
-            LadybugGraphStore,
-            ReadOnlyGraphStoreError,
+        repository = InMemoryArtifactRepository()
+        artifact = await active_artifact(repository, ARTIFACT_SCOPE)
+        setup = EngineSetup(
+            config=default_engine_config(graph_depth=1),
+            components=Components(graph_store=LadybugGraphStore(tmp_path / "graph.lbug")),
         )
+        retriever = RetrievalLoomRetriever(repository, setup=setup)
+        try:
+            result = await retriever.retrieve(
+                RetrievalRequest(
+                    scope=ARTIFACT_SCOPE,
+                    agent_id="alice",
+                    task="validate results",
+                    graph_depth=1,
+                )
+            )
+        finally:
+            await retriever.aclose()
 
-        path = str(tmp_path / "graph.lbug")
-        LadybugGraphStore(path).close()
-        database = ladybug.Database(path, read_only=True)
-        store = LadybugGraphStore(database=database)
-
-        with pytest.raises(ReadOnlyGraphStoreError):
-            await store.upsert_nodes([GraphNode(node_id="x", scope=SCOPE, node_type="Artifact")])
-        assert store.read_only
-        await store.aclose()
-        database.close()
-
-    async def test_database_options_configure_the_opened_database(self, tmp_path: Path) -> None:
-        pytest.importorskip("ladybug")
-        from feedback_manager.storage.graph.ladybug import LadybugGraphStore
-
-        size = 64 * 1024 * 1024
-        async with LadybugGraphStore(
-            tmp_path / "graph.lbug", database_options={"buffer_pool_size": size}
-        ) as store:
-            assert store.database.buffer_pool_size == size
-        assert store.database.is_closed
-
-    @pytest.mark.parametrize(
-        ("arguments", "message"),
-        [
-            ({}, "exactly one"),
-            ({"path": "a", "database": object()}, "exactly one"),
-            ({"database": object(), "database_options": {"compression": False}}, "only when"),
-            ({"path": "a", "database_options": {"read_only": True}}, "read_only argument"),
-        ],
-    )
-    def test_invalid_combinations_are_rejected(
-        self, arguments: dict[str, Any], message: str
-    ) -> None:
-        pytest.importorskip("ladybug")
-        from feedback_manager.storage.graph.ladybug import LadybugGraphStore
-
-        with pytest.raises(ValueError, match=message):
-            LadybugGraphStore(**arguments)
+        assert result.artifacts == (artifact,)
+        assert (tmp_path / "graph.lbug").exists()

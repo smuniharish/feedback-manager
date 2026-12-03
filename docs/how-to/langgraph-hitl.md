@@ -41,7 +41,12 @@ When the graph pauses, `ainvoke` returns the pending interrupts under
 checkpoint, node, and interrupt.
 
 ```python
-from feedback_manager import FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    HumanInputRequest,
+)
 from feedback_manager.integrations.frameworks.langchain import (
     LangGraphHumanInTheLoopBridge,
     execution_context_from_snapshot,
@@ -57,9 +62,11 @@ paused = await graph.ainvoke({"action": "send_refund_email"}, config)
 snapshot = await graph.aget_state(config)
 
 request = await bridge.request(
-    target=FeedbackTarget(type=FeedbackTargetType.NODE, id="confirm"),
-    interrupt=pending,
-    execution_context=execution_context_from_snapshot(snapshot),
+    HumanInputRequest(
+        target=FeedbackTarget(type=FeedbackTargetType.NODE, id="confirm"),
+        interrupt=pending,
+        execution_context=execution_context_from_snapshot(snapshot),
+    )
 )
 ```
 
@@ -79,7 +86,13 @@ Show the prompt to a person in your application. When they decide, record the
 answer:
 
 ```python
-decision = await bridge.resolve(request.feedback_id, response="approved", approved=True)
+decision = await bridge.resolve(
+    HumanResponseRequest(
+        feedback_id=request.feedback_id,
+        response="approved",
+        approved=True,
+    )
+)
 decision.status      # resolved
 decision.resolution  # {'response': 'approved', 'approved': True}
 ```

@@ -4,10 +4,11 @@ description: >-
   Use this skill when extending feedback-manager with your own components: a
   FeedbackStore on PostgreSQL, MySQL, MongoDB, DynamoDB, or another database;
   a FrameworkAdapter for Agno, CrewAI, AutoGen, Semantic Kernel, or a custom
-  agent loop; an ArtifactRepository, LearningJobStore, VectorStore, GraphStore,
-  or EmbeddingProvider for the learning engine; a feedback change source; or
-  a custom agxai provenance store passed through to feedback-manager. Also use
-  it to certify such a component with feedback_manager.testing, or to debug a
+  agent loop; an ArtifactRepository or LearningJobStore for the learning
+  engine; a RetrievalLoom vector store, graph store, or embedding model for
+  learned-artifact retrieval; a feedback change source; or a custom agxai
+  provenance store passed through to feedback-manager. Also use it to certify
+  such a component with feedback_manager.testing, or to debug a
   failing contract test or a FeedbackConfigurationError for a component. Do
   not use it to add feedback capture to an application (use feedback-manager)
   or to configure learning and retrieval (use feedback-manager-learning).
@@ -34,9 +35,9 @@ changes. Objects that only look like a component are rejected with
 | A framework integration | `feedback_manager.integrations.base.FrameworkAdapter` | [assets/test_adapter.py](assets/test_adapter.py) |
 | Artifact storage | `feedback_manager.storage.artifacts.ArtifactRepository` | `ArtifactRepositoryContract` |
 | A learning job queue | `feedback_manager.learning.LearningJobStore` | `LearningJobStoreContract` |
-| A vector database | `feedback_manager.storage.vector.VectorStore` | `VectorStoreContract` |
-| A graph database | `feedback_manager.storage.graph.GraphStore` | `GraphStoreContract` |
-| An embedding model | `feedback_manager.embeddings.EmbeddingProvider` | `EmbeddingProviderContract` |
+| A vector database | `retrievalloom.contracts.VectorStoreABC` | `retrievalloom.testing.VectorStoreContract` |
+| A graph database | `retrievalloom.contracts.GraphStoreABC` | `retrievalloom.testing.GraphStoreContract` |
+| An embedding model | `retrievalloom.contracts.models.EmbeddingModelABC` | `retrievalloom.testing.EmbeddingModelContract` |
 | agxai provenance storage | `agxai.ProvenanceStore` | `agxai.testing.ProvenanceStoreContract` |
 
 Handlers, routers, policies, subscribers, sinks, and scope resolvers are
@@ -61,8 +62,11 @@ covered in [references/components.md](references/components.md).
 4. Inject it: `FeedbackManager(store=PostgresFeedbackStore(...))`. For durable
    learning, also implement `FeedbackChangeSource` on the same store.
 
-The same steps work for every row of the table above: the checker finds the
-contract from the component's base class.
+The checker covers the three feedback-manager storage contracts and finds the
+kit from the component's base class. Retrieval components are RetrievalLoom
+components: certify them with the pytest kits in `retrievalloom.testing` and
+inject them through `RetrievalLoomRetriever(repository, setup=EngineSetup(...))`;
+see [references/components.md](references/components.md).
 
 ## Workflow: a framework adapter
 
@@ -96,7 +100,7 @@ contract from the component's base class.
   `FeedbackConflictError`, `FeedbackStoreError`); the manager relies on them.
 - Every kit calls the factory once per test. Return an empty component each
   time.
-- Vector and graph stores declare `capabilities`; claim only what the
+- RetrievalLoom components declare `capabilities`; claim only what the
   backend does. Unsupported requests must raise, not degrade silently.
 - A component built on an injected client must not close that client.
 - psycopg's async mode on Windows needs

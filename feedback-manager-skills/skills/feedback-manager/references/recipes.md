@@ -26,20 +26,28 @@ idempotency key from what makes the feedback unique, so client retries do not
 create duplicates.
 
 ```python
-from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    ExecutionContext,
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 
 manager = FeedbackManager()
 
 
 async def rate_answer(generation_id: str, thread_id: str, user_id: str, score: int) -> str:
     feedback = await manager.submit(
-        source="human",
-        category="rating",
-        target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=generation_id),
-        payload={"score": score},
-        metadata={"user_id": user_id},
-        execution_context=ExecutionContext(thread_id=thread_id),
-        idempotency_key=f"rating:{generation_id}:{user_id}",
+        SubmitFeedbackRequest(
+            source="human",
+            category="rating",
+            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=generation_id),
+            payload={"score": score},
+            metadata={"user_id": user_id},
+            execution_context=ExecutionContext(thread_id=thread_id),
+            idempotency_key=f"rating:{generation_id}:{user_id}",
+        )
     )
     return str(feedback.feedback_id)
 ```
@@ -49,8 +57,10 @@ Then move it through the lifecycle as it is worked on:
 ```python
 await manager.acknowledge(feedback_id)
 await manager.mark_handled(feedback_id)
-await manager.resolve(feedback_id, resolution={"applied_to": "faq"})
-# or: await manager.reject(feedback_id, reason="duplicate")
+await manager.resolve(
+    CloseFeedbackRequest(feedback_id=feedback_id, resolution={"applied_to": "faq"})
+)
+# or: await manager.reject(CloseFeedbackRequest(feedback_id=feedback_id, reason="duplicate"))
 ```
 
 ## Capture agent failures
@@ -103,7 +113,12 @@ and resume.
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import interrupt
 
-from feedback_manager import FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    FeedbackTarget,
+    FeedbackTargetType,
+    HumanInputRequest,
+    HumanResponseRequest,
+)
 from feedback_manager.integrations.frameworks.langchain import (
     LangGraphHumanInTheLoopBridge,
     execution_context_from_snapshot,
@@ -124,13 +139,21 @@ paused = await graph.ainvoke({"action": "send_refund_email"}, config)
 (pending,) = extract_interrupts(paused)
 snapshot = await graph.aget_state(config)
 request = await bridge.request(
-    target=FeedbackTarget(type=FeedbackTargetType.NODE, id="confirm"),
-    interrupt=pending,
-    execution_context=execution_context_from_snapshot(snapshot),
+    HumanInputRequest(
+        target=FeedbackTarget(type=FeedbackTargetType.NODE, id="confirm"),
+        interrupt=pending,
+        execution_context=execution_context_from_snapshot(snapshot),
+    )
 )
 
 # Later, when the reviewer decides:
-await bridge.resolve(request.feedback_id, response="approved", approved=True)
+await bridge.resolve(
+    HumanResponseRequest(
+        feedback_id=request.feedback_id,
+        response="approved",
+        approved=True,
+    )
+)
 result = await graph.ainvoke(bridge.resume_command("approved"), config)
 ```
 
@@ -206,7 +229,12 @@ extra dependency. Pass execution identifiers as a mapping keyed by
 `ExecutionContext` field names, and represent pauses as `PendingInterrupt`:
 
 ```python
-from feedback_manager import FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    FeedbackTarget,
+    FeedbackTargetType,
+    HumanInputRequest,
+    HumanResponseRequest,
+)
 from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter, PendingInterrupt
 
 adapter = CustomAgentAdapter()
@@ -217,11 +245,15 @@ bridge = adapter.human_in_the_loop(manager)
 
 pending = PendingInterrupt(id="approve-1", value={"question": "Send the email?"})
 request = await bridge.request(
-    target=FeedbackTarget(type=FeedbackTargetType.NODE, id="planner"),
-    interrupt=pending,
-    execution_context=context,
+    HumanInputRequest(
+        target=FeedbackTarget(type=FeedbackTargetType.NODE, id="planner"),
+        interrupt=pending,
+        execution_context=context,
+    )
 )
-await bridge.resolve(request.feedback_id, response="yes", approved=True)
+await bridge.resolve(
+    HumanResponseRequest(feedback_id=request.feedback_id, response="yes", approved=True)
+)
 resume = bridge.resume_command("yes", interrupt_id=pending.id)  # ResumeValue for your loop
 ```
 
@@ -336,9 +368,10 @@ The package runs no scheduler; call it from yours:
 from datetime import timedelta
 
 from feedback_manager.policies import RetentionPolicy
+from feedback_manager import ExpireOverdueRequest
 
 RETENTION = RetentionPolicy(max_pending_age=timedelta(days=7))
-expired = await manager.expire_overdue(RETENTION)
+expired = await manager.expire_overdue(ExpireOverdueRequest(policy=RETENTION))
 ```
 
 `HANDLED` feedback does not expire. Pass `now=` in tests.

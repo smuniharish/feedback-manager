@@ -6,13 +6,14 @@ test of it against new components from the factory, and reports one line per
 promise:
 
     python scripts/check_component.py myapp.storage:PostgresFeedbackStore
-    python scripts/check_component.py myapp.storage:make_vector_store --json
+    python scripts/check_component.py myapp.storage:make_job_store --json
 
 The factory is a class or a callable, sync or async, that takes no arguments
 and returns a new, empty component. It is called once per test. Run it from
 the project root, or pass --path. Supported base classes: FeedbackStore,
-ArtifactRepository, LearningJobStore, VectorStore, GraphStore, and
-EmbeddingProvider.
+ArtifactRepository, and LearningJobStore. Vector stores, graph stores, and
+embedding models are RetrievalLoom components; certify them with the pytest
+kits in `retrievalloom.testing`.
 
 Exit codes: 0 every promise holds, 1 a promise is broken, 2 the factory
 cannot be imported or does not build a supported component.
@@ -45,27 +46,18 @@ def load_factory(spec: str) -> Any:
 
 def kits() -> list[tuple[type, type, str]]:
     from feedback_manager.contracts import FeedbackStore
-    from feedback_manager.embeddings import EmbeddingProvider
     from feedback_manager.learning import LearningJobStore
     from feedback_manager.storage.artifacts import ArtifactRepository
-    from feedback_manager.storage.graph import GraphStore
-    from feedback_manager.storage.vector import VectorStore
     from feedback_manager.testing import (
         ArtifactRepositoryContract,
-        EmbeddingProviderContract,
         FeedbackStoreContract,
-        GraphStoreContract,
         LearningJobStoreContract,
-        VectorStoreContract,
     )
 
     return [
         (FeedbackStore, FeedbackStoreContract, "make_store"),
         (ArtifactRepository, ArtifactRepositoryContract, "make_repository"),
         (LearningJobStore, LearningJobStoreContract, "make_job_store"),
-        (VectorStore, VectorStoreContract, "make_vector_store"),
-        (GraphStore, GraphStoreContract, "make_graph_store"),
-        (EmbeddingProvider, EmbeddingProviderContract, "make_provider"),
     ]
 
 

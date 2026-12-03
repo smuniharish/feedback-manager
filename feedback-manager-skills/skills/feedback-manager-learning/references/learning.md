@@ -64,9 +64,13 @@ minimums per artifact type or visibility for stricter publication; never lower
 | `rejected`, `superseded` | none |
 
 ```python
-await engine.request_review(scope, artifact_id)  # -> under_review
-await engine.review(scope, artifact_id, reviewer=user_id, approved=True)  # -> validated
-await engine.activate(scope, artifact_id)  # -> active
+await engine.request_review(
+    ArtifactRequest(scope=scope, artifact_id=artifact_id)
+)  # -> under_review
+await engine.review(
+    ReviewRequest(scope=scope, artifact_id=artifact_id, reviewer=user_id, approved=True)
+)  # -> validated
+await engine.activate(ArtifactRequest(scope=scope, artifact_id=artifact_id))  # -> active
 ```
 
 `review(..., approved=False, reason="...")` rejects. `review` raises
@@ -107,7 +111,7 @@ manager = FeedbackManager(learning_engine=engine, learning_scope_resolver=scope_
 ## Correcting feedback
 
 When feedback turns out to be wrong, call
-`engine.invalidate_feedback(scope, feedback_id)`. It marks that evidence
+`engine.invalidate_feedback(InvalidateFeedbackRequest(scope=scope, feedback_id=feedback_id))`. It marks that evidence
 invalid on every affected artifact, keeps its provenance, and returns the
 changed artifacts; active artifacts that no longer meet the policy return to
 review. Coordinate it with one learning writer per tenant and namespace.

@@ -32,6 +32,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     FeedbackConflictError,
     FeedbackEvent,
     FeedbackManager,
@@ -41,6 +42,7 @@ from feedback_manager import (
     FeedbackStoreError,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
     validate_transition,
 )
 from feedback_manager.contracts import FeedbackStore
@@ -312,20 +314,26 @@ async def main() -> None:
         target = FeedbackTarget(type=FeedbackTargetType.GENERATION, id="postgres-self-check")
 
         feedback = await manager.submit(
-            source="human", category="rating", target=target, payload={"rating": 5}
+            SubmitFeedbackRequest(
+                source="human", category="rating", target=target, payload={"rating": 5}
+            )
         )
         retried = await manager.submit(
-            source="human",
-            category="rating",
-            target=target,
-            payload={"rating": 5},
-            idempotency_key=f"self-check-{feedback.feedback_id}",
+            SubmitFeedbackRequest(
+                source="human",
+                category="rating",
+                target=target,
+                payload={"rating": 5},
+                idempotency_key=f"self-check-{feedback.feedback_id}",
+            )
         )
         again = await manager.submit(
-            source="human",
-            category="rating",
-            target=target,
-            idempotency_key=f"self-check-{feedback.feedback_id}",
+            SubmitFeedbackRequest(
+                source="human",
+                category="rating",
+                target=target,
+                idempotency_key=f"self-check-{feedback.feedback_id}",
+            )
         )
         print(f"Stored {feedback.feedback_id} ({feedback.status})")
         print(
@@ -334,7 +342,9 @@ async def main() -> None:
 
         await manager.acknowledge(feedback.feedback_id)
         await manager.mark_handled(feedback.feedback_id)
-        resolved = await manager.resolve(feedback.feedback_id, resolution={"reviewed": True})
+        resolved = await manager.resolve(
+            CloseFeedbackRequest(feedback_id=feedback.feedback_id, resolution={"reviewed": True})
+        )
         print(f"Resolved: {resolved.status}, resolution={resolved.resolution}")
 
         recent = await manager.query(FeedbackQuery(target_id=target.id, newest_first=True, limit=3))

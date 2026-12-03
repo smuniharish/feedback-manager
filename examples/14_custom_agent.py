@@ -9,10 +9,18 @@ import asyncio
 
 from _assessment_workflow import assess_demo_feedback
 
-from feedback_manager import FeedbackManager, FeedbackQuery, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    FeedbackManager,
+    FeedbackQuery,
+    FeedbackTarget,
+    FeedbackTargetType,
+    HumanInputRequest,
+    HumanResponseRequest,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.integrations import FrameworkAdapter, capture_tool_feedback
 from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter, PendingInterrupt
-from feedback_manager.learning import ArtifactScope
+from feedback_manager.learning import ArtifactRequest, ArtifactScope, ReviewRequest
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.signals import LearningSignalExtractor
@@ -54,12 +62,18 @@ async def main() -> None:
     bridge = adapter.human_in_the_loop(manager)
     pause = PendingInterrupt(id="approve-refund-42", value={"question": "Refund 900 EUR?"})
     request = await bridge.request(
-        target=FeedbackTarget(type=FeedbackTargetType.NODE, id="approve-refund"),
-        interrupt=pause,
-        execution_context=context,
+        HumanInputRequest(
+            target=FeedbackTarget(type=FeedbackTargetType.NODE, id="approve-refund"),
+            interrupt=pause,
+            execution_context=context,
+        )
     )
     resume = bridge.resume_command("approved", interrupt_id=pause.id)
-    decision = await bridge.resolve(request.feedback_id, response=resume.response, approved=True)
+    decision = await bridge.resolve(
+        HumanResponseRequest(
+            feedback_id=request.feedback_id, response=resume.response, approved=True
+        )
+    )
 
     for event in await manager.query(FeedbackQuery(correlation_id="run-7")):
         print(f"{event.source:<6} {event.category:<20} {event.target.id:<18} {event.status}")
@@ -76,13 +90,15 @@ async def main() -> None:
     events = []
     for run in ("run-1", "run-2"):
         event = await manager.submit(
-            source="human",
-            category="comment",
-            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=run),
-            payload={"improvement": "Retry search once before asking a person."},
-            execution_context=adapter.context_extractor().extract(
-                {"tenant_id": "acme", "run_id": run}
-            ),
+            SubmitFeedbackRequest(
+                source="human",
+                category="comment",
+                target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=run),
+                payload={"improvement": "Retry search once before asking a person."},
+                execution_context=adapter.context_extractor().extract(
+                    {"tenant_id": "acme", "run_id": run}
+                ),
+            )
         )
         events.append(event)
     assessments = await assess_demo_feedback(events, scope, verifier)
@@ -98,9 +114,13 @@ async def main() -> None:
         )
         signals.append(extracted.signal.model_copy(update={"evidence": evidence}))
     candidate = (await engine.process(signals)).artifacts[0]
-    await engine.request_review(scope, candidate.artifact_id)
-    await engine.review(scope, candidate.artifact_id, reviewer="lead", approved=True)
-    await engine.activate(scope, candidate.artifact_id)
+    await engine.request_review(ArtifactRequest(scope=scope, artifact_id=candidate.artifact_id))
+    await engine.review(
+        ReviewRequest(
+            scope=scope, artifact_id=candidate.artifact_id, reviewer="lead", approved=True
+        )
+    )
+    await engine.activate(ArtifactRequest(scope=scope, artifact_id=candidate.artifact_id))
 
     learned = await adapter.context_injector(engine).build(
         RetrievalRequest(scope=scope, agent_id="refund-agent", task="search")

@@ -18,9 +18,22 @@ from _assessment_workflow import assess_demo_feedback
 from sqlite_artifact_repository import SQLiteArtifactRepository
 from sqlite_feedback_store import SQLiteFeedbackStore
 
-from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    ExecutionContext,
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter
-from feedback_manager.learning import ArtifactScope, ArtifactStatus, ContextScopeResolver
+from feedback_manager.learning import (
+    ArtifactRequest,
+    ArtifactScope,
+    ArtifactStatus,
+    AssessmentJobRequest,
+    ContextScopeResolver,
+    ReviewRequest,
+)
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.jobs import SQLiteLearningJobStore
@@ -54,12 +67,14 @@ async def run(directory: Path) -> None:
             events = []
             for run_id in ("demo-run-1", "demo-run-2"):
                 event = await manager.for_tenant(scope.tenant_id).submit(
-                    source="human",
-                    category="correction",
-                    target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
-                    payload={"correction": "Validate search results before executing."},
-                    execution_context=ExecutionContext(agent_id="researcher", run_id=run_id),
-                    idempotency_key=run_id,
+                    SubmitFeedbackRequest(
+                        source="human",
+                        category="correction",
+                        target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
+                        payload={"correction": "Validate search results before executing."},
+                        execution_context=ExecutionContext(agent_id="researcher", run_id=run_id),
+                        idempotency_key=run_id,
+                    )
                 )
                 events.append(event)
             learner = manager.background_learner
@@ -68,21 +83,32 @@ async def run(directory: Path) -> None:
                 events, await assess_demo_feedback(events, scope, verifier), strict=True
             ):
                 await learner.enqueue_assessment(
-                    event.feedback_id,
-                    assessment.assessment_id,
-                    assessment_version=assessment.version,
+                    AssessmentJobRequest(
+                        feedback_id=event.feedback_id,
+                        assessment_id=assessment.assessment_id,
+                        assessment_version=assessment.version,
+                    )
                 )
             await learner.recover()
             await learner.drain()
             page = await repository.query(ArtifactQuery(scope=scope))
             (artifact,) = page.artifacts
             if artifact.status is ArtifactStatus.CANDIDATE:
-                await engine.request_review(scope, artifact.artifact_id)
+                await engine.request_review(
+                    ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
+                )
             if artifact.status is not ArtifactStatus.ACTIVE:
                 await engine.review(
-                    scope, artifact.artifact_id, reviewer="synthetic-demo-reviewer", approved=True
+                    ReviewRequest(
+                        scope=scope,
+                        artifact_id=artifact.artifact_id,
+                        reviewer="synthetic-demo-reviewer",
+                        approved=True,
+                    )
                 )
-                artifact = await engine.activate(scope, artifact.artifact_id)
+                artifact = await engine.activate(
+                    ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
+                )
 
             request = RetrievalRequest(
                 scope=scope,

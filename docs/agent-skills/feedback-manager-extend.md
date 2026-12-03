@@ -12,9 +12,9 @@ instance, and certify it with the matching contract kit in
 | A framework integration | `FrameworkAdapter` | the bundled adapter tests |
 | Artifact storage | `ArtifactRepository` | `ArtifactRepositoryContract` |
 | A learning job queue | `LearningJobStore` | `LearningJobStoreContract` |
-| A vector database | `VectorStore` | `VectorStoreContract` |
-| A graph database | `GraphStore` | `GraphStoreContract` |
-| An embedding model | `EmbeddingProvider` | `EmbeddingProviderContract` |
+| A vector database | RetrievalLoom `VectorStoreABC` | `retrievalloom.testing.VectorStoreContract` |
+| A graph database | RetrievalLoom `GraphStoreABC` | `retrievalloom.testing.GraphStoreContract` |
+| An embedding model | RetrievalLoom `EmbeddingModelABC` | `retrievalloom.testing.EmbeddingModelContract` |
 | agxai provenance storage | `agxai.ProvenanceStore` | `agxai.testing.ProvenanceStoreContract` |
 
 [:material-github: View on GitHub](https://github.com/smuniharish/feedback-manager/tree/master/feedback-manager-skills/skills/feedback-manager-extend){ .md-button }
@@ -114,8 +114,8 @@ PASS  test_transitions_are_compare_and_set
 All 6 promises hold.
 ```
 
-It supports `FeedbackStore`, `ArtifactRepository`, `LearningJobStore`,
-`VectorStore`, `GraphStore` and `EmbeddingProvider`.
+It supports `FeedbackStore`, `ArtifactRepository` and `LearningJobStore`.
+Certify RetrievalLoom components with the pytest kits in `retrievalloom.testing`.
 
 | Option | Effect |
 | --- | --- |

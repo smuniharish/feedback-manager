@@ -6,10 +6,12 @@ reports p50/p95/p99 wall time and the peak traced memory:
 - ``submit``: one ``FeedbackManager.submit`` with automatic learning off.
 - ``submit+learning``: the same call when it also enqueues a learning job.
 - ``lifecycle``: ``acknowledge``, ``mark_handled`` and ``resolve`` of one event.
-- ``retrieve:structured``: the learning engine's retrieval over active lessons.
-- ``retrieve:hybrid``: hybrid retrieval over the same lessons, with LanceDB and
-  the offline hashing embedding provider. It needs the ``lancedb`` extra and
-  is skipped without it.
+- ``retrieve:keyword``: the learning engine's default RetrievalLoom retrieval
+  (keyword, fuzzy and sparse channels) over active lessons.
+- ``retrieve:dense``: RetrievalLoom retrieval over the same lessons with the
+  dense channel on, a LanceDB vector store and the offline word-hash embedding
+  model from ``examples/_word_hash_embedding.py``. It needs the ``lancedb``
+  extra and is skipped without it.
 
 Everything runs in process with the in-memory stores and no observability
 export, so no network or disk time is included except LanceDB's local files.
@@ -27,20 +29,39 @@ import asyncio
 import gc
 import importlib.util
 import statistics
+import sys
 import tempfile
 import time
 import tracemalloc
 from dataclasses import dataclass
 from functools import partial
 from itertools import count
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget, FeedbackTargetType
-from feedback_manager.learning import ArtifactScope, ContextScopeResolver, ExecutionOutcome
+from feedback_manager import (
+    CloseFeedbackRequest,
+    ExecutionContext,
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
+from feedback_manager.learning import (
+    ArtifactRequest,
+    ArtifactScope,
+    ContextScopeResolver,
+    ExecutionOutcome,
+    ReviewRequest,
+)
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.signals import LearningSignalExtractor
 from feedback_manager.observability import NoOpObservabilitySink
-from feedback_manager.retrieval import RetrievalRequest
+from feedback_manager.retrieval import (
+    RetrievalLoomRetriever,
+    RetrievalRequest,
+    default_engine_config,
+)
 from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
 
 if TYPE_CHECKING:
@@ -52,6 +73,7 @@ if TYPE_CHECKING:
 TENANT = "bench"
 AGENT = "bench-agent"
 SCOPE = ArtifactScope(tenant_id=TENANT, agent_id=AGENT)
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,12 +124,14 @@ def _manager(*, learning_engine: LearningEngine | None = None) -> FeedbackManage
 
 async def _submit(manager: FeedbackManager, number: int, text: str = "Check the input.") -> UUID:
     feedback = await manager.for_tenant(TENANT).submit(
-        source="human",
-        category="correction",
-        target=FeedbackTarget(type=FeedbackTargetType.RUN, id=f"run-{number}"),
-        payload={"correction": text},
-        execution_context=ExecutionContext(agent_id=AGENT, run_id=f"run-{number}"),
-        idempotency_key=f"correction:{number}",
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=FeedbackTarget(type=FeedbackTargetType.RUN, id=f"run-{number}"),
+            payload={"correction": text},
+            execution_context=ExecutionContext(agent_id=AGENT, run_id=f"run-{number}"),
+            idempotency_key=f"correction:{number}",
+        )
     )
     return feedback.feedback_id
 
@@ -144,7 +168,9 @@ async def lifecycle_overhead(runs: int, warmup: int) -> Result:
             feedback_id = next(pending)
             await manager.acknowledge(feedback_id)
             await manager.mark_handled(feedback_id)
-            await manager.resolve(feedback_id, resolution={"outcome": "fixed"})
+            await manager.resolve(
+                CloseFeedbackRequest(feedback_id=feedback_id, resolution={"outcome": "fixed"})
+            )
 
         return await _traced("lifecycle", resolve, runs, warmup)
     finally:
@@ -171,9 +197,13 @@ async def _learn(lessons: int) -> tuple[InMemoryArtifactRepository, LearningEngi
         await engine.process(signals)
     page = await repository.query(ArtifactQuery(scope=SCOPE, limit=lessons))
     for artifact in page.artifacts:
-        await engine.request_review(SCOPE, artifact.artifact_id)
-        await engine.review(SCOPE, artifact.artifact_id, reviewer="bench", approved=True)
-        await engine.activate(SCOPE, artifact.artifact_id)
+        await engine.request_review(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
+        await engine.review(
+            ReviewRequest(
+                scope=SCOPE, artifact_id=artifact.artifact_id, reviewer="bench", approved=True
+            )
+        )
+        await engine.activate(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
     return repository, engine
 
 
@@ -184,28 +214,40 @@ async def _retrieve(retriever: LearnedArtifactRetriever, request: RetrievalReque
 
 
 async def retrieval_overhead(runs: int, warmup: int, lessons: int) -> list[Result]:
-    """Time structured retrieval and, with LanceDB installed, hybrid retrieval."""
+    """Time default retrieval and, with LanceDB installed, dense retrieval."""
     repository, engine = await _learn(lessons)
     try:
         request = RetrievalRequest(scope=SCOPE, agent_id=AGENT, task="verify field 7")
         results = [
-            await _traced("retrieve:structured", lambda: _retrieve(engine, request), runs, warmup)
+            await _traced("retrieve:keyword", lambda: _retrieve(engine, request), runs, warmup)
         ]
         if importlib.util.find_spec("lancedb") is None:
             return results
 
-        from feedback_manager.embeddings import HashingEmbeddingProvider
-        from feedback_manager.retrieval import ArtifactIndexer, HybridRetriever
+        from retrievalloom import Components, EngineSetup
+
         from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
 
+        sys.path.insert(0, str(EXAMPLES))
+        from _word_hash_embedding import WordHashEmbedding
+
         with tempfile.TemporaryDirectory() as directory:
-            vectors = await LanceDBVectorStore.open(directory)
-            provider = HashingEmbeddingProvider()
-            await ArtifactIndexer(repository, vectors, provider).reindex(SCOPE)
-            hybrid = HybridRetriever(repository, vectors, provider)
-            results.append(
-                await _traced("retrieve:hybrid", lambda: _retrieve(hybrid, request), runs, warmup)
+            dense = RetrievalLoomRetriever(
+                repository,
+                setup=EngineSetup(
+                    config=default_engine_config(dense=True),
+                    components=Components(
+                        embedding=WordHashEmbedding(),
+                        vector_store=LanceDBVectorStore(directory),
+                    ),
+                ),
             )
+            try:
+                results.append(
+                    await _traced("retrieve:dense", lambda: _retrieve(dense, request), runs, warmup)
+                )
+            finally:
+                await dense.aclose()
         return results
     finally:
         await engine.aclose()

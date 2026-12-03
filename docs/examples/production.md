@@ -5,7 +5,7 @@ store, every extension point configured, dashboards, and a review UI.
 
 ## Start PostgreSQL and Grafana
 
-`examples/compose.yaml` runs PostgreSQL 18 and Grafana 13 with local
+`examples/compose.yaml` runs PostgreSQL 19 and Grafana 13 with local
 development credentials:
 
 ```bash

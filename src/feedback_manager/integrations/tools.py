@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from feedback_manager import _logging
+from feedback_manager.api.requests import SubmitFeedbackRequest
 from feedback_manager.core.context import ExecutionContext
 from feedback_manager.core.sources import FeedbackSource
 from feedback_manager.core.targets import FeedbackTarget, FeedbackTargetType
@@ -76,16 +77,18 @@ async def capture_tool_feedback(
         if classifier.is_reportable(error):
             try:
                 await manager.submit(
-                    source=FeedbackSource.TOOL,
-                    category=classifier.category(error),
-                    feedback_type="tool_error",
-                    target=target,
-                    payload={
-                        "error": str(error),
-                        "error_type": type(error).__name__,
-                        "operation": tool_name,
-                    },
-                    execution_context=context,
+                    SubmitFeedbackRequest(
+                        source=FeedbackSource.TOOL,
+                        category=classifier.category(error),
+                        feedback_type="tool_error",
+                        target=target,
+                        payload={
+                            "error": str(error),
+                            "error_type": type(error).__name__,
+                            "operation": tool_name,
+                        },
+                        execution_context=context,
+                    )
                 )
             except Exception as feedback_error:
                 error.add_note(

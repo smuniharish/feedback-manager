@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import asyncio
 
-from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    ExecutionContext,
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 
 manager = FeedbackManager()
 
@@ -18,11 +24,15 @@ def build_prompt(question: str) -> list[dict[str, str]]:
 
 async def record_correction(run_id: str, wrong: str, right: str) -> None:
     await manager.submit(
-        source="human",
-        category="correction",
-        target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
-        payload={"incorrect": wrong, "correction": right},
-        execution_context=ExecutionContext(tenant_id="acme", agent_id="billing-bot", run_id=run_id),
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
+            payload={"incorrect": wrong, "correction": right},
+            execution_context=ExecutionContext(
+                tenant_id="acme", agent_id="billing-bot", run_id=run_id
+            ),
+        )
     )
 
 

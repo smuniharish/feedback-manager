@@ -13,6 +13,7 @@ from feedback_manager.learning import (
     LearningSignal,
     LearningValidationError,
     SignalType,
+    SynthesisRequest,
     TenantScope,
 )
 from feedback_manager.learning.assessment_verification import (
@@ -89,7 +90,9 @@ def request_for(signals: tuple[LearningSignal, ...]) -> SynthesisInput:
 async def test_engine_synthesizes_a_grounded_candidate_without_widening_scope() -> None:
     learning, repository = engine()
     unrelated = signal("rotate credentials quarterly", "e")
-    result = await learning.synthesize((*RELATED, unrelated), threshold=0.7)
+    result = await learning.synthesize(
+        SynthesisRequest(signals=(*RELATED, unrelated), threshold=0.7)
+    )
 
     (artifact,) = result.artifacts
     assert artifact.status is ArtifactStatus.CANDIDATE
@@ -108,14 +111,16 @@ async def test_engine_synthesizes_a_grounded_candidate_without_widening_scope() 
     assert artifact.contradictory_evidence_count == 1
     assert await repository.get(SCOPE, artifact.artifact_id) is not None
 
-    again = await learning.synthesize((*RELATED, unrelated), threshold=0.7)
+    again = await learning.synthesize(
+        SynthesisRequest(signals=(*RELATED, unrelated), threshold=0.7)
+    )
     assert again.artifacts[0].artifact_id == artifact.artifact_id
 
 
 async def test_engine_synthesis_requires_eligible_feedback() -> None:
     learning, _ = engine(eligible=False)
     with pytest.raises(LearningValidationError, match="verification failed"):
-        await learning.synthesize(RELATED, threshold=0.7)
+        await learning.synthesize(SynthesisRequest(signals=RELATED, threshold=0.7))
 
 
 async def test_engine_synthesis_reports_unsupported_kinds_and_uses_given_similarities() -> None:
@@ -128,7 +133,9 @@ async def test_engine_synthesis_reports_unsupported_kinds_and_uses_given_similar
     similarity = PatternSimilarity(
         left_pattern_id=left.pattern_id, right_pattern_id=right.pattern_id, score=0.5
     )
-    result = await learning.synthesize(approvals, similarities=(similarity,))
+    result = await learning.synthesize(
+        SynthesisRequest(signals=approvals, similarities=(similarity,))
+    )
     assert result.artifacts == ()
     assert set(result.unsupported_signal_ids) == {item.signal_id for item in approvals}
 
@@ -223,7 +230,9 @@ async def test_engine_rejects_ungrounded_model_drafts() -> None:
     learning, repository = engine()
     synthesizer = ModelSynthesizer(StubModel(("0" * 64,)), name="stub")
     with pytest.raises(LearningValidationError, match="unknown"):
-        await learning.synthesize(RELATED, synthesizer=synthesizer, threshold=0.7)
+        await learning.synthesize(
+            SynthesisRequest(signals=RELATED, synthesizer=synthesizer, threshold=0.7)
+        )
     assert (await repository.query(_query())).artifacts == ()
 
 

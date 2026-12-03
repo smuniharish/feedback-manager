@@ -59,7 +59,7 @@ copy and adapt them, or write your own with the feedback-manager-extend skill.
   even if no new feedback arrives. Leaving the block, or
   `await manager.aclose()`, stops it and drains due jobs; delayed retries stay
   queued for the next start.
-- `manager.background_learner.start(subscribe=True, reconcile=False)` and
+- `manager.background_learner.start(LearnerStartRequest(subscribe=True, reconcile=False))` and
   `stop(cancel=False)` control it directly. A graceful stop finishes the
   current batch.
 - `run_once()` processes one bounded batch; `drain(max_batches=1000)`
@@ -116,7 +116,7 @@ Job statuses: `pending`, `running`, `succeeded`, `dead_lettered`.
 - There is no distributed transaction across feedback, artifacts, and the
   RetrievalLoom projection. With `atomic_publication=True` and a repository
   that supports projection intents, the artifact change and its projection
-  intent commit together. `RetrievalLoomRetriever.drain_intents(scope)` applies
+  intent commit together. `RetrievalLoomRetriever.drain_intents(DrainIntentsRequest(scope=scope))` applies
   and acknowledges a bounded page; retrieval also drains intents before
   searching. This does not make the retrieval index authoritative or durable.
 - An owned retriever's projection is process-local. Over a durable repository
@@ -127,8 +127,9 @@ Job statuses: `pending`, `running`, `succeeded`, `dead_lettered`.
 - `SQLiteLearningJobStore` is safe across processes on one host only. Workers
   on several hosts need a networked `LearningJobStore` certified with
   `LearningJobStoreContract`.
-- The legacy LanceDB and LadybugDB adapters are compatibility paths, not the
-  default retrieval engine.
+- LanceDB vectors and LadybugDB graphs are optional RetrievalLoom components,
+  passed through `RetrievalLoomRetriever(setup=...)`. An embedded LadybugDB
+  database allows one writer process.
 - Use one learning writer per tenant and namespace for review, activation,
   and `invalidate_feedback`.
 
@@ -138,8 +139,8 @@ Learning operations (`learning.batch`, `learning.job`,
 `learning.projection`, `learning.retrieval`) report to an `OperationObserver`.
 `OpenTelemetryObservabilitySink` is both a sink and an observer: pass it as
 `observability_sink=` to the manager and `observer=` to `LearningEngine` or
-`RetrievalLoomRetriever`; background jobs use the engine's observer. The legacy
-`ArtifactIndexer` and retrievers also accept an observer. Alert on growing
+`RetrievalLoomRetriever`; background jobs use the engine's observer, and a
+`LearningEngine` passes it to the retriever it creates. Alert on growing
 `dead_lettered` counts and on `pending` jobs older than a few lease periods.
 A rising `learner.stats.lease_lost` means jobs outlive their lease and are
 redone; lengthen the lease.

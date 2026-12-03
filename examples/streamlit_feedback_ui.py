@@ -20,6 +20,7 @@ from typing import Any
 import streamlit as st
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     FeedbackCategory,
     FeedbackEvent,
     FeedbackLifecycleError,
@@ -29,6 +30,7 @@ from feedback_manager import (
     FeedbackStatus,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.core import TERMINAL_STATUSES
 
@@ -80,10 +82,12 @@ def submit_form(manager: FeedbackManager) -> None:
         if st.form_submit_button("Submit", type="primary"):
             feedback = run(
                 manager.submit(
-                    source=source,
-                    category=category,
-                    target=FeedbackTarget(type=target_type, id=target_id.strip() or "unknown"),
-                    payload={"rating": rating, "comment": comment},
+                    SubmitFeedbackRequest(
+                        source=source,
+                        category=category,
+                        target=FeedbackTarget(type=target_type, id=target_id.strip() or "unknown"),
+                        payload={"rating": rating, "comment": comment},
+                    )
                 )
             )
             st.success(f"Recorded {feedback.feedback_id} ({feedback.status})")
@@ -120,8 +124,12 @@ def lifecycle_actions(manager: FeedbackManager) -> None:
     actions = {
         "Acknowledge": manager.acknowledge,
         "Mark handled": manager.mark_handled,
-        "Resolve": manager.resolve,
-        "Reject": manager.reject,
+        "Resolve": lambda feedback_id: manager.resolve(
+            CloseFeedbackRequest(feedback_id=feedback_id)
+        ),
+        "Reject": lambda feedback_id: manager.reject(
+            CloseFeedbackRequest(feedback_id=feedback_id, reason="rejected in review")
+        ),
     }
     for column, (label, action) in zip(st.columns(len(actions)), actions.items(), strict=True):
         if not column.button(label):

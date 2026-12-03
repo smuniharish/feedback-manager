@@ -14,6 +14,7 @@ from feedback_manager import (
     FeedbackEvent,
     FeedbackManager,
     FeedbackTarget,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.contracts import FeedbackCorrelator, FeedbackSubscriber, FunctionSubscriber
 from feedback_manager.integrations import LearnedArtifactRetriever
@@ -32,7 +33,9 @@ PACKAGE = Path(feedback_manager.__file__).parent
 
 @pytest.fixture
 async def event(manager: FeedbackManager, target: FeedbackTarget) -> FeedbackEvent:
-    return await manager.submit(source="human", category="rating", target=target, payload={})
+    return await manager.submit(
+        SubmitFeedbackRequest(source="human", category="rating", target=target, payload={})
+    )
 
 
 def _imported_typing_names(tree: ast.Module) -> set[str]:

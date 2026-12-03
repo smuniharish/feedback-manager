@@ -41,6 +41,7 @@ from feedback_manager.errors import (
 )
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.jobs import InMemoryLearningJobStore, LearningJobStore
+from feedback_manager.learning.requests import LearnerStartRequest
 from feedback_manager.learning.worker import (
     BackgroundLearner,
     ContextScopeResolver,
@@ -68,16 +69,15 @@ from feedback_manager.storage.memory import InMemoryFeedbackStore
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
-    from datetime import datetime
     from types import TracebackType
     from uuid import UUID
 
-    from feedback_manager.core.categories import FeedbackCategory
-    from feedback_manager.core.context import ExecutionContext
-    from feedback_manager.core.sources import FeedbackSource
-    from feedback_manager.core.targets import FeedbackTarget
+    from feedback_manager.api.requests import (
+        CloseFeedbackRequest,
+        ExpireOverdueRequest,
+        SubmitFeedbackRequest,
+    )
     from feedback_manager.learning.models import ArtifactScope
-    from feedback_manager.policies.retention import RetentionPolicy
 
 _logger = _logging.get_logger("feedback_manager.manager")
 
@@ -242,37 +242,16 @@ class FeedbackManager:
         """Return an isolated facade for a tenant authenticated by the host."""
         return TenantFeedbackManager(self, tenant_id)
 
-    async def submit(
-        self,
-        *,
-        source: FeedbackSource | str,
-        category: FeedbackCategory | str,
-        target: FeedbackTarget,
-        payload: Mapping[str, Any] | None = None,
-        metadata: Mapping[str, Any] | None = None,
-        execution_context: ExecutionContext | None = None,
-        idempotency_key: str | None = None,
-        feedback_type: str | None = None,
-    ) -> FeedbackEvent:
+    async def submit(self, request: SubmitFeedbackRequest) -> FeedbackEvent:
         """Submit new feedback.
 
         The feedback is redacted, correlated, linked to its provenance when a
         `ProvenanceProvider` is configured, stored as ``RECEIVED``, published to
         subscribers and streams, and routed to handlers. Correlation,
         provenance, routing, handler, and subscriber failures follow the
-        `FailurePolicy`; a store failure always propagates.
-
-        Args:
-            source: Who or what produced the feedback.
-            category: What kind of feedback it is.
-            target: What the feedback is about.
-            payload: The feedback content; JSON-compatible.
-            metadata: Application-defined details; JSON-compatible.
-            execution_context: The execution the target belongs to.
-            idempotency_key: Deduplicates retries: a submission with a key that
-                is already stored returns the stored event, in its current
-                state, without processing it again.
-            feedback_type: An optional, application-defined subtype.
+        `FailurePolicy`; a store failure always propagates. A request whose
+        ``idempotency_key`` is already stored returns the stored event, in its
+        current state, without processing it again.
 
         Returns:
             The stored event.
@@ -283,14 +262,14 @@ class FeedbackManager:
             FeedbackManagerError: The stage's error type if a ``BLOCKING`` stage fails.
         """
         event = _build_event(
-            source=source,
-            category=category,
-            target=target,
-            payload=payload,
-            metadata=metadata,
-            execution_context=execution_context,
-            idempotency_key=idempotency_key,
-            feedback_type=feedback_type,
+            source=request.source,
+            category=request.category,
+            target=request.target,
+            payload=request.payload,
+            metadata=request.metadata,
+            execution_context=request.execution_context,
+            idempotency_key=request.idempotency_key,
+            feedback_type=request.feedback_type,
         )
         tenant = None if event.execution_context is None else event.execution_context.tenant_id
         if event.idempotency_key is not None:
@@ -365,56 +344,33 @@ class FeedbackManager:
         """
         return await self._transition(feedback_id, FeedbackStatus.HANDLED)
 
-    async def resolve(
-        self, feedback_id: UUID, *, resolution: Mapping[str, Any] | None = None
-    ) -> FeedbackEvent:
+    async def resolve(self, request: CloseFeedbackRequest) -> FeedbackEvent:
         """Close ``HANDLED`` feedback as ``RESOLVED``.
 
-        Args:
-            feedback_id: The feedback to close.
-            resolution: How it was resolved; JSON-compatible.
-
         Raises the same errors as `acknowledge`, and `FeedbackValidationError`
-        if ``resolution`` is not JSON-compatible.
+        if the resolution is not JSON-compatible.
         """
-        return await self._transition(
-            feedback_id, FeedbackStatus.RESOLVED, resolution=_resolution(resolution, None)
-        )
+        return await self._close(request, FeedbackStatus.RESOLVED)
 
-    async def reject(
-        self,
-        feedback_id: UUID,
-        *,
-        reason: str | None = None,
-        resolution: Mapping[str, Any] | None = None,
-    ) -> FeedbackEvent:
+    async def reject(self, request: CloseFeedbackRequest) -> FeedbackEvent:
         """Close feedback as ``REJECTED``: declined or not applicable.
-
-        Args:
-            feedback_id: The feedback to close.
-            reason: Shorthand for ``resolution={"reason": reason}``; added to
-                ``resolution`` when both are given.
-            resolution: Why it was rejected; JSON-compatible.
 
         Raises the same errors as `resolve`.
         """
-        return await self._transition(
-            feedback_id, FeedbackStatus.REJECTED, resolution=_resolution(resolution, reason)
-        )
+        return await self._close(request, FeedbackStatus.REJECTED)
 
-    async def cancel(
-        self,
-        feedback_id: UUID,
-        *,
-        reason: str | None = None,
-        resolution: Mapping[str, Any] | None = None,
-    ) -> FeedbackEvent:
+    async def cancel(self, request: CloseFeedbackRequest) -> FeedbackEvent:
         """Close feedback as ``CANCELLED``: withdrawn before completion.
 
-        Takes the same arguments and raises the same errors as `reject`.
+        Raises the same errors as `resolve`.
         """
+        return await self._close(request, FeedbackStatus.CANCELLED)
+
+    async def _close(self, request: CloseFeedbackRequest, status: FeedbackStatus) -> FeedbackEvent:
         return await self._transition(
-            feedback_id, FeedbackStatus.CANCELLED, resolution=_resolution(resolution, reason)
+            request.feedback_id,
+            status,
+            resolution=_resolution(request.resolution, request.reason),
         )
 
     async def expire(self, feedback_id: UUID) -> FeedbackEvent:
@@ -424,19 +380,13 @@ class FeedbackManager:
         """
         return await self._transition(feedback_id, FeedbackStatus.EXPIRED)
 
-    async def expire_overdue(
-        self, policy: RetentionPolicy, *, now: datetime | None = None
-    ) -> list[FeedbackEvent]:
+    async def expire_overdue(self, request: ExpireOverdueRequest) -> list[FeedbackEvent]:
         """Expire every pending event that ``policy`` considers overdue.
 
         Call it periodically, for example from a scheduled job; several workers
         may run it at once. Events that change concurrently, including those
         another worker expires first, that are deleted, or that the lifecycle
         policy refuses to expire, are skipped.
-
-        Args:
-            policy: Decides which events are overdue.
-            now: The current time (timezone-aware); defaults to now.
 
         Returns:
             The events this call expired.
@@ -445,7 +395,7 @@ class FeedbackManager:
             FeedbackValidationError: If ``now`` is naive.
             FeedbackStoreError: If the store fails.
         """
-        cutoff = policy.cutoff(now)
+        cutoff = request.policy.cutoff(request.now)
         expired: list[FeedbackEvent] = []
         for status in _EXPIRABLE:
             for event in await self.query(FeedbackQuery(status=status, created_before=cutoff)):
@@ -547,7 +497,7 @@ class FeedbackManager:
             and self.background_learner.change_source is not None
             and not self.background_learner.running
         ):
-            await self.background_learner.start(subscribe=False)
+            await self.background_learner.start(LearnerStartRequest(subscribe=False))
         return self
 
     async def __aexit__(
@@ -711,7 +661,7 @@ class FeedbackManager:
         assert self.background_learner is not None
         job = await self.background_learner.enqueue(event)
         if job is not None and not self.background_learner.running:
-            await self.background_learner.start(subscribe=False)
+            await self.background_learner.start(LearnerStartRequest(subscribe=False))
 
     @staticmethod
     def _check_submission_tenant(event: FeedbackEvent, tenant: str | None) -> None:

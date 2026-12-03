@@ -83,11 +83,11 @@ feedback about all of it.
   observability sink never loses stored feedback. Choose per stage whether a
   failure is logged or raised.
 - **Extensible through native contracts.** Subclass `FrameworkAdapter` for
-  Agno, CrewAI or your own loop. Configure RetrievalLoom through its native
-  components and resources; agxai provenance components remain injectable.
-  Deprecated legacy vector and graph retrievers remain importable for existing
-  applications, and `feedback_manager.testing` checks supported implementations against
-  their contracts.
+  Agno, CrewAI or your own loop. Replace any RetrievalLoom component
+  (embedding, LanceDB vectors, LadybugDB graph, reranker) through one
+  `EngineSetup`, and any agxai provenance component through
+  `create_agxai_runtime`. `feedback_manager.testing` checks your
+  implementations against their contracts.
 - **Small and typed.** Runtime dependencies include agxai, Pydantic, RetrievalLoom
   and structlog,
   ships type hints, and is tested on Python 3.12 to 3.14 with 100% statement
@@ -105,8 +105,8 @@ Optional extras:
 | Extra | Adds |
 | --- | --- |
 | `langchain` | LangChain and LangGraph capture, human-in-the-loop bridge and learned-context injection |
-| `lancedb` | Legacy `LanceDBVectorStore` compatibility adapter |
-| `ladybugdb` | Legacy `LadybugGraphStore` compatibility adapter |
+| `lancedb` | `LanceDBVectorStore`, a RetrievalLoom vector store backed by LanceDB |
+| `ladybugdb` | RetrievalLoom's `LadybugGraphStore` for graph expansion |
 | `otel` | `OpenTelemetryObservabilitySink` |
 | `postgres` | PostgreSQL experience, assessment and payload stores for multi-process deployments |
 | `all` | Every extra above |
@@ -124,11 +124,13 @@ answer and its conversation, taken through its lifecycle and queried back:
 import asyncio
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
     FeedbackManager,
     FeedbackQuery,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 
 
@@ -137,18 +139,25 @@ async def main() -> None:
 
     # A person corrects a generated answer in conversation "support-7".
     feedback = await manager.submit(
-        source="human",
-        category="correction",
-        target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-42"),
-        payload={"corrected_text": "Canberra is the capital of Australia."},
-        execution_context=ExecutionContext(thread_id="support-7"),
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-42"),
+            payload={"corrected_text": "Canberra is the capital of Australia."},
+            execution_context=ExecutionContext(thread_id="support-7"),
+        )
     )
     print(f"{feedback.status}: correlated by {feedback.correlation_id}")
 
     # Take it through its lifecycle once the correction is applied.
     await manager.acknowledge(feedback.feedback_id)
     await manager.mark_handled(feedback.feedback_id)
-    resolved = await manager.resolve(feedback.feedback_id, resolution={"applied_to": "faq"})
+    resolved = await manager.resolve(
+        CloseFeedbackRequest(
+            feedback_id=feedback.feedback_id,
+            resolution={"applied_to": "faq"},
+        )
+    )
     print(f"{resolved.status}: {resolved.resolution}")
 
     # Query it back, like any other feedback.

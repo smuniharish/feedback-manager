@@ -18,12 +18,11 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from feedback_manager.api.manager import FeedbackManager
+    from feedback_manager.api.requests import CloseFeedbackRequest, SubmitFeedbackRequest
     from feedback_manager.api.stream import FeedbackStream
     from feedback_manager.api.subscription import Subscription
     from feedback_manager.contracts.subscriber import FeedbackSubscriber
-    from feedback_manager.core._types import JsonObject
     from feedback_manager.core.events import FeedbackEvent
-    from feedback_manager.core.targets import FeedbackTarget
 
 
 class TenantFeedbackManager:
@@ -62,19 +61,9 @@ class TenantFeedbackManager:
             raise FeedbackStoreError("feedback store returned a record from another tenant")
         return results
 
-    async def submit(
-        self,
-        *,
-        source: str,
-        category: str,
-        target: FeedbackTarget,
-        payload: JsonObject | None = None,
-        metadata: JsonObject | None = None,
-        execution_context: ExecutionContext | None = None,
-        idempotency_key: str | None = None,
-        feedback_type: str | None = None,
-    ) -> FeedbackEvent:
+    async def submit(self, request: SubmitFeedbackRequest) -> FeedbackEvent:
         """Submit with the authenticated tenant; reject conflicting caller context."""
+        execution_context = request.execution_context
         if execution_context is not None and execution_context.tenant_id not in (
             None,
             self.tenant_id,
@@ -85,16 +74,7 @@ class TenantFeedbackManager:
             if execution_context is None
             else execution_context.model_copy(update={"tenant_id": self.tenant_id})
         )
-        return await self.manager.submit(
-            source=source,
-            category=category,
-            target=target,
-            payload=payload,
-            metadata=metadata,
-            execution_context=context,
-            idempotency_key=idempotency_key,
-            feedback_type=feedback_type,
-        )
+        return await self.manager.submit(replace(request, execution_context=context))
 
     async def acknowledge(self, feedback_id: UUID) -> FeedbackEvent:
         """Acknowledge owned feedback."""
@@ -106,22 +86,20 @@ class TenantFeedbackManager:
         await self._require(feedback_id)
         return await self.manager.mark_handled(feedback_id)
 
-    async def resolve(
-        self, feedback_id: UUID, *, resolution: JsonObject | None = None
-    ) -> FeedbackEvent:
+    async def resolve(self, request: CloseFeedbackRequest) -> FeedbackEvent:
         """Resolve owned feedback."""
-        await self._require(feedback_id)
-        return await self.manager.resolve(feedback_id, resolution=resolution)
+        await self._require(request.feedback_id)
+        return await self.manager.resolve(request)
 
-    async def reject(self, feedback_id: UUID, *, reason: str | None = None) -> FeedbackEvent:
+    async def reject(self, request: CloseFeedbackRequest) -> FeedbackEvent:
         """Reject owned feedback."""
-        await self._require(feedback_id)
-        return await self.manager.reject(feedback_id, reason=reason)
+        await self._require(request.feedback_id)
+        return await self.manager.reject(request)
 
-    async def cancel(self, feedback_id: UUID, *, reason: str | None = None) -> FeedbackEvent:
+    async def cancel(self, request: CloseFeedbackRequest) -> FeedbackEvent:
         """Cancel owned feedback."""
-        await self._require(feedback_id)
-        return await self.manager.cancel(feedback_id, reason=reason)
+        await self._require(request.feedback_id)
+        return await self.manager.cancel(request)
 
     async def expire(self, feedback_id: UUID) -> FeedbackEvent:
         """Expire owned feedback."""

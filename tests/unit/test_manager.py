@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
+    ExpireOverdueRequest,
     FeedbackConflictError,
     FeedbackEvent,
     FeedbackLifecycleError,
@@ -23,6 +25,7 @@ from feedback_manager import (
     FeedbackStoreError,
     FeedbackTarget,
     FeedbackValidationError,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.contracts import (
     FeedbackCorrelator,
@@ -65,10 +68,10 @@ class Exploding(FeedbackHandler):
         raise RuntimeError("handler exploded")
 
 
-async def _submit(
-    manager: FeedbackManager, target: FeedbackTarget, **fields: object
-) -> FeedbackEvent:
-    return await manager.submit(source="human", category="correction", target=target, **fields)  # type: ignore[arg-type]
+async def _submit(manager: FeedbackManager, target: FeedbackTarget, **fields: Any) -> FeedbackEvent:
+    return await manager.submit(
+        SubmitFeedbackRequest(source="human", category="correction", target=target, **fields)
+    )
 
 
 class TestConstruction:
@@ -135,7 +138,7 @@ class TestSubmit:
         arguments.update(fields)
 
         with pytest.raises(FeedbackValidationError, match="invalid feedback") as raised:
-            await manager.submit(**arguments)  # type: ignore[arg-type]
+            await manager.submit(SubmitFeedbackRequest(**arguments))  # type: ignore[arg-type]
 
         assert isinstance(raised.value.__cause__, ValidationError)
         assert await manager.query() == []
@@ -548,7 +551,9 @@ class TestLifecycle:
 
         await manager.acknowledge(event.feedback_id)
         await manager.mark_handled(event.feedback_id)
-        resolved = await manager.resolve(event.feedback_id, resolution={"applied": True})
+        resolved = await manager.resolve(
+            CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"applied": True})
+        )
 
         assert resolved.status is FeedbackStatus.RESOLVED
         assert resolved.resolution == {"applied": True}
@@ -578,7 +583,11 @@ class TestLifecycle:
     ) -> None:
         event = await _submit(manager, target)
 
-        closed = await getattr(manager, close)(event.feedback_id)
+        closed = await (
+            manager.expire(event.feedback_id)
+            if close == "expire"
+            else getattr(manager, close)(CloseFeedbackRequest(feedback_id=event.feedback_id))
+        )
 
         assert closed.status is status
         assert closed.resolution is None
@@ -600,11 +609,19 @@ class TestLifecycle:
         self,
         manager: FeedbackManager,
         target: FeedbackTarget,
-        arguments: dict[str, object],
+        arguments: dict[str, Any],
         expected: JsonObject | None,
     ) -> None:
-        rejected = await manager.reject((await _submit(manager, target)).feedback_id, **arguments)  # type: ignore[arg-type]
-        cancelled = await manager.cancel((await _submit(manager, target)).feedback_id, **arguments)  # type: ignore[arg-type]
+        rejected = await manager.reject(
+            CloseFeedbackRequest(
+                feedback_id=(await _submit(manager, target)).feedback_id, **arguments
+            )
+        )
+        cancelled = await manager.cancel(
+            CloseFeedbackRequest(
+                feedback_id=(await _submit(manager, target)).feedback_id, **arguments
+            )
+        )
 
         assert rejected.resolution == expected == cancelled.resolution
 
@@ -614,7 +631,9 @@ class TestLifecycle:
         event = await _submit(manager, target)
 
         with pytest.raises(FeedbackLifecycleError):
-            await manager.resolve(event.feedback_id, resolution={"applied": True})
+            await manager.resolve(
+                CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"applied": True})
+            )
 
         assert await manager.get(event.feedback_id) == event
         assert sink.names == ["feedback.received"]
@@ -629,9 +648,13 @@ class TestLifecycle:
 
         manager.subscribe(subscriber)
         event = await _submit(manager, target)
-        first = await manager.reject(event.feedback_id, reason="spam")
+        first = await manager.reject(
+            CloseFeedbackRequest(feedback_id=event.feedback_id, reason="spam")
+        )
 
-        again = await manager.reject(event.feedback_id, reason="something else")
+        again = await manager.reject(
+            CloseFeedbackRequest(feedback_id=event.feedback_id, reason="something else")
+        )
 
         assert again == first
         assert again.resolution == {"reason": "spam"}
@@ -642,7 +665,7 @@ class TestLifecycle:
         self, manager: FeedbackManager, target: FeedbackTarget
     ) -> None:
         event = await _submit(manager, target)
-        await manager.cancel(event.feedback_id)
+        await manager.cancel(CloseFeedbackRequest(feedback_id=event.feedback_id))
 
         with pytest.raises(FeedbackLifecycleError, match="terminal"):
             await manager.acknowledge(event.feedback_id)
@@ -657,7 +680,9 @@ class TestLifecycle:
         event = await _submit(manager, target)
 
         with pytest.raises(FeedbackValidationError, match="invalid resolution"):
-            await manager.reject(event.feedback_id, resolution={"at": object()})
+            await manager.reject(
+                CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"at": object()})
+            )
 
     async def test_lifecycle_policies_authorize_every_move(self, target: FeedbackTarget) -> None:
         class ReviewerOnly(FeedbackLifecyclePolicy):
@@ -673,9 +698,9 @@ class TestLifecycle:
         await manager.mark_handled(event.feedback_id)
 
         with pytest.raises(FeedbackLifecycleError, match="reviewer"):
-            await manager.resolve(event.feedback_id)
+            await manager.resolve(CloseFeedbackRequest(feedback_id=event.feedback_id))
         with pytest.raises(FeedbackLifecycleError, match="lifecycle policy failed") as raised:
-            await manager.cancel(event.feedback_id)
+            await manager.cancel(CloseFeedbackRequest(feedback_id=event.feedback_id))
         assert isinstance(raised.value.__cause__, KeyError)
         stored = await manager.get(event.feedback_id)
         assert stored is not None
@@ -717,7 +742,9 @@ class TestLifecycle:
         )
         event = await _submit(manager, target)
 
-        cancelled = await manager.cancel(event.feedback_id, reason="withdrawn")
+        cancelled = await manager.cancel(
+            CloseFeedbackRequest(feedback_id=event.feedback_id, reason="withdrawn")
+        )
 
         assert cancelled.status is FeedbackStatus.CANCELLED
         assert policy.seen == [FeedbackStatus.RECEIVED, FeedbackStatus.ACKNOWLEDGED]
@@ -765,7 +792,9 @@ class TestRetention:
         )
         policy = RetentionPolicy(max_pending_age=timedelta(hours=1))
 
-        expired = await manager.expire_overdue(policy, now=datetime.now(UTC) + timedelta(hours=2))
+        expired = await manager.expire_overdue(
+            ExpireOverdueRequest(policy=policy, now=datetime.now(UTC) + timedelta(hours=2))
+        )
 
         assert {event.feedback_id for event in expired} == {
             created.feedback_id,
@@ -784,7 +813,10 @@ class TestRetention:
         await _submit(manager, target)
 
         assert (
-            await manager.expire_overdue(RetentionPolicy(max_pending_age=timedelta(days=1))) == []
+            await manager.expire_overdue(
+                ExpireOverdueRequest(policy=RetentionPolicy(max_pending_age=timedelta(days=1)))
+            )
+            == []
         )
 
     async def test_feedback_expired_or_deleted_meanwhile_is_skipped(
@@ -816,8 +848,10 @@ class TestRetention:
         raced = await _submit(manager, target)
 
         expired = await manager.expire_overdue(
-            RetentionPolicy(max_pending_age=timedelta(hours=1)),
-            now=datetime.now(UTC) + timedelta(hours=2),
+            ExpireOverdueRequest(
+                policy=RetentionPolicy(max_pending_age=timedelta(hours=1)),
+                now=datetime.now(UTC) + timedelta(hours=2),
+            )
         )
 
         assert expired == []
@@ -831,7 +865,9 @@ class TestRetrieval:
         self, manager: FeedbackManager, target: FeedbackTarget
     ) -> None:
         human = await _submit(manager, target)
-        tool = await manager.submit(source="tool", category="timeout", target=target)
+        tool = await manager.submit(
+            SubmitFeedbackRequest(source="tool", category="timeout", target=target)
+        )
 
         assert [event.feedback_id for event in await manager.query()] == [
             human.feedback_id,
@@ -842,3 +878,39 @@ class TestRetrieval:
 
     def test_every_error_is_a_feedback_manager_error(self) -> None:
         assert issubclass(FeedbackStoreError, FeedbackManagerError)
+
+
+class TestRequests:
+    def test_an_unknown_field_fails_when_the_request_is_built(self, target: FeedbackTarget) -> None:
+        with pytest.raises(TypeError):
+            SubmitFeedbackRequest(source="human", category="rating", target=target, sauce=1)  # type: ignore[call-arg]
+
+    def test_a_request_cannot_change_after_it_is_built(self) -> None:
+        request = CloseFeedbackRequest(feedback_id=uuid4())
+
+        with pytest.raises(AttributeError):
+            request.reason = "changed"  # type: ignore[misc]
+
+    async def test_one_request_submits_the_same_feedback_once(self, target: FeedbackTarget) -> None:
+        manager = FeedbackManager(learning=False)
+        request = SubmitFeedbackRequest(
+            source="human", category="rating", target=target, idempotency_key="same"
+        )
+
+        assert await manager.submit(request) == await manager.submit(request)
+
+    async def test_resolve_records_the_reason_with_the_resolution(
+        self, target: FeedbackTarget
+    ) -> None:
+        manager = FeedbackManager(learning=False)
+        event = await _submit(manager, target)
+        await manager.acknowledge(event.feedback_id)
+        await manager.mark_handled(event.feedback_id)
+
+        resolved = await manager.resolve(
+            CloseFeedbackRequest(
+                feedback_id=event.feedback_id, reason="fixed", resolution={"ticket": "T-1"}
+            )
+        )
+
+        assert resolved.resolution == {"ticket": "T-1", "reason": "fixed"}

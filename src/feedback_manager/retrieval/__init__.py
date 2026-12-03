@@ -1,19 +1,18 @@
-"""Learned-artifact retrieval requests, results and strategies."""
+"""Learned-artifact retrieval requests, results and the RetrievalLoom retriever."""
 
-from feedback_manager.retrieval.hybrid import GraphRetriever, HybridRetriever, VectorRetriever
-from feedback_manager.retrieval.indexing import ArtifactIndexer
-from feedback_manager.retrieval.models import RetrievalRequest, RetrievalResult, RetrievedArtifact
-from feedback_manager.retrieval.retrievalloom import RetrievalLoomRetriever
-from feedback_manager.retrieval.structured import StructuredRetriever
+from feedback_manager.retrieval.models import (
+    DrainIntentsRequest,
+    RetrievalRequest,
+    RetrievalResult,
+    RetrievedArtifact,
+)
+from feedback_manager.retrieval.retrievalloom import RetrievalLoomRetriever, default_engine_config
 
 __all__ = [
-    "ArtifactIndexer",
-    "GraphRetriever",
-    "HybridRetriever",
+    "DrainIntentsRequest",
     "RetrievalLoomRetriever",
     "RetrievalRequest",
     "RetrievalResult",
     "RetrievedArtifact",
-    "StructuredRetriever",
-    "VectorRetriever",
+    "default_engine_config",
 ]

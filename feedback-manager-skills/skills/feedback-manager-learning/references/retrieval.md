@@ -47,29 +47,42 @@ the artifact itself.
 ## Native RetrievalLoom customization
 
 Configure custom indexes, vector or graph components, and embeddings through
-RetrievalLoom's own `Components`, ABCs, and lifecycle APIs. Feedback Manager
-does not wrap an entire downstream API or take ownership of injected
-components:
+RetrievalLoom's own `EngineSetup`, `Components`, and ABCs. Pass the setup and
+the retriever builds, owns, and closes the engine; Feedback Manager never
+wraps a RetrievalLoom component:
 
 ```python
-from retrievalloom import Components, LifecycleConfig, create_retrieval_engine
+from retrievalloom import Components, EngineSetup
+from retrievalloom.graph.ladybug_store import LadybugGraphStore
 
 from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.retrieval import RetrievalLoomRetriever
+from feedback_manager.retrieval import RetrievalLoomRetriever, default_engine_config
+from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
 
-retrieval_engine = create_retrieval_engine(
-    lifecycle=LifecycleConfig(background=False),
-    components=Components(embedding=embedding_model),
+setup = EngineSetup(
+    default_engine_config(dense=True, graph_depth=1),
+    Components(
+        embedding=embedding_model,
+        vector_store=LanceDBVectorStore("data/vectors"),
+        graph_store=LadybugGraphStore("data/graph.lbug"),
+    ),
 )
-retriever = RetrievalLoomRetriever(repository, engine=retrieval_engine)
+retriever = RetrievalLoomRetriever(repository, setup=setup)
 engine = LearningEngine(repository, retriever=retriever)
 ```
+
+`default_engine_config` returns the default retriever's configuration; change
+any field. To share an engine you create and close yourself, pass `engine=`
+instead of `setup=`. A retriever you inject into `LearningEngine` is yours to
+close with `await retriever.aclose()`. `LanceDBVectorStore` takes a URI with
+LanceDB `connect_options`, or a `connection` it never closes; install the
+`lancedb` and `ladybugdb` extras.
 
 `embedding_model` implements RetrievalLoom's `EmbeddingModelABC`. Keep its
 model identity, revision, dimensions, normalization, and instructions stable
 for one embedding space. If the space changes, reindex from the authoritative
-repository before using the new model. Close the injected RetrievalLoom engine
-and its caller-owned components according to their respective lifecycles.
+repository before using the new model. Close a caller-owned RetrievalLoom engine
+and its components according to their lifecycles.
 
 The source checkout includes an optional offline BGE-M3 example. It uses
 `FlagEmbedding` through the native embedding contract and requires both the
@@ -78,19 +91,9 @@ See the
 [RetrievalLoom guide](https://feedback-manager.readthedocs.io/en/latest/how-to/hybrid-retrieval/).
 The weights are not installed or shipped by the package.
 
-## Legacy compatibility paths
-
-`ArtifactIndexer`, `VectorRetriever`, `GraphRetriever`, and `HybridRetriever`
-are deprecated: constructing one emits `DeprecationWarning`. They remain
-importable for existing applications. Their LanceDB and LadybugDB
-adapters require optional extras and are not the default path. Never introduce
-them into a new integration; use `RetrievalLoomRetriever`.
+## Graph expansion depth
 
 `RetrievalRequest.graph_depth` uses RetrievalLoom's graph channel. Set
-`RetrievalLoomRetriever(repository, graph_depth=n)` for the owned engine, or
-configure `GraphChannelConfig` on a caller-owned engine. A nonzero request depth
+`RetrievalLoomRetriever(repository, graph_depth=n)` for the default engine, or
+`default_engine_config(graph_depth=n)` in a `setup=`. A nonzero request depth
 that the engine cannot honor raises `UnsupportedCapabilityError`.
-
-For applications that still use these compatibility APIs, follow the migration
-table in the
-[RetrievalLoom guide](https://feedback-manager.readthedocs.io/en/latest/how-to/hybrid-retrieval/).

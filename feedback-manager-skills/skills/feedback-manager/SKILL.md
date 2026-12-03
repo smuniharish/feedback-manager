@@ -13,7 +13,7 @@ description: >-
   (use feedback-manager-extend), or to build a tracing platform, an evaluation
   framework, or a UI.
 license: Apache-2.0
-compatibility: Python 3.12–3.14. Installs feedback-manager 0.2.x from PyPI, which brings agxai 1.x and RetrievalLoom 0.2.x; the LangChain and LangGraph adapter needs the feedback-manager[langchain] extra. scripts/verify_setup.py runs offline in the project's Python environment.
+compatibility: Python 3.12–3.14. Installs feedback-manager 0.2.x from PyPI, which brings agxai 2.x and RetrievalLoom 1.x; the LangChain and LangGraph adapter needs the feedback-manager[langchain] extra. scripts/verify_setup.py runs offline in the project's Python environment.
 metadata:
   version: "0.2.0"
   documentation: "https://feedback-manager.readthedocs.io"
@@ -75,16 +75,18 @@ LangChain and LangGraph) and `custom` (plain Python, no extra dependency).
 3. Submit feedback where it originates, with the execution it is about:
 
    ```python
-   from feedback_manager import FeedbackTarget, FeedbackTargetType
+   from feedback_manager import FeedbackTarget, FeedbackTargetType, SubmitFeedbackRequest
    from feedback_manager.integrations.frameworks.langchain import execution_context_from_config
 
    feedback = await manager.submit(
-       source="human",
-       category="correction",
-       target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=generation_id),
-       payload={"corrected_text": text},
-       execution_context=execution_context_from_config(config),
-       idempotency_key=f"correction:{generation_id}:{user_id}",
+       SubmitFeedbackRequest(
+           source="human",
+           category="correction",
+           target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=generation_id),
+           payload={"corrected_text": text},
+           execution_context=execution_context_from_config(config),
+           idempotency_key=f"correction:{generation_id}:{user_id}",
+       )
    )
    ```
 

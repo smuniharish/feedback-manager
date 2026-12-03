@@ -17,6 +17,7 @@ from feedback_manager import (
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 
 TOKENS = ["Canberra", " is", " the", " capital", " of", " Australia", "."]
@@ -33,21 +34,25 @@ async def stream_answer(manager: FeedbackManager, generation_id: str) -> str:
             received.append(token)
     except asyncio.CancelledError:
         await manager.submit(
-            source=FeedbackSource.GENERATION,
-            category=FeedbackCategory.INTERRUPTION,
-            feedback_type="generation_interrupted",
-            target=target,
-            payload={"partial_output": "".join(received), "tokens": len(received)},
-            execution_context=context,
+            SubmitFeedbackRequest(
+                source=FeedbackSource.GENERATION,
+                category=FeedbackCategory.INTERRUPTION,
+                feedback_type="generation_interrupted",
+                target=target,
+                payload={"partial_output": "".join(received), "tokens": len(received)},
+                execution_context=context,
+            )
         )
         raise
     await manager.submit(
-        source=FeedbackSource.GENERATION,
-        category=FeedbackCategory.COMPLETION,
-        feedback_type="generation_completed",
-        target=target,
-        payload={"tokens": len(received)},
-        execution_context=context,
+        SubmitFeedbackRequest(
+            source=FeedbackSource.GENERATION,
+            category=FeedbackCategory.COMPLETION,
+            feedback_type="generation_completed",
+            target=target,
+            payload={"tokens": len(received)},
+            execution_context=context,
+        )
     )
     return "".join(received)
 

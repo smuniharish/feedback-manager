@@ -5,11 +5,22 @@ from uuid import uuid4
 
 import pytest
 
-from feedback_manager import ExecutionContext, FeedbackManager
+from feedback_manager import (
+    CloseFeedbackRequest,
+    ExecutionContext,
+    FeedbackManager,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTarget, FeedbackTargetType
-from feedback_manager.learning import ArtifactScope, LearningScopeError
+from feedback_manager.learning import (
+    ArtifactScope,
+    AssessmentJobRequest,
+    LearnerStartRequest,
+    LearningScopeError,
+    RecoverAssessmentsRequest,
+)
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.jobs import (
@@ -45,12 +56,14 @@ def worker(**kwargs):
 
 async def submit(manager, **kwargs):
     return await manager.submit(
-        source="human",
-        category="correction",
-        target=TARGET,
-        payload={"correction": "Validate tool results"},
-        execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent", run_id="run"),
-        **kwargs,
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=TARGET,
+            payload={"correction": "Validate tool results"},
+            execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent", run_id="run"),
+            **kwargs,
+        )
     )
 
 
@@ -59,7 +72,11 @@ async def enqueue_accepted(engine, learner, event):
     assert verifier is not None
     assessment = await accepted_assessment(event, verifier.experiences, verifier.assessments)
     return await learner.enqueue_assessment(
-        event.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+        AssessmentJobRequest(
+            feedback_id=event.feedback_id,
+            assessment_id=assessment.assessment_id,
+            assessment_version=assessment.version,
+        )
     )
 
 
@@ -145,7 +162,9 @@ async def test_reconcile_missed_notification_and_invalidation():
     event = await submit(manager)
     assert await learner.reconcile() == 1
     await learner.drain()
-    rejected = await manager.reject(event.feedback_id, reason="incorrect")
+    rejected = await manager.reject(
+        CloseFeedbackRequest(feedback_id=event.feedback_id, reason="incorrect")
+    )
     await learner.enqueue(rejected)
     with patch.object(
         engine, "invalidate_feedback", wraps=engine.invalidate_feedback
@@ -162,10 +181,12 @@ async def test_skipped_and_ignored():
     assert await learner.enqueue(raw.model_copy(update={"status": FeedbackStatus.RECEIVED})) is None
     assert learner.stats.skipped == 2
     event = await manager.submit(
-        source="human",
-        category="rating",
-        target=TARGET,
-        execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent"),
+        SubmitFeedbackRequest(
+            source="human",
+            category="rating",
+            target=TARGET,
+            execution_context=ExecutionContext(tenant_id="tenant", agent_id="agent"),
+        )
     )
     await learner.enqueue(event)
     await learner.drain()
@@ -219,14 +240,14 @@ async def test_background_subscription_and_shutdown():
             await submit(manager)
             await asyncio.wait_for(done.wait(), 5)
     assert not learner.running
-    await learner.start(subscribe=False, reconcile=True)
+    await learner.start(LearnerStartRequest(subscribe=False, reconcile=True))
     await learner.stop()
 
 
 async def test_worker_survives_queue_outage(caplog):
     _, _, learner = worker(poll_interval=0.005)
     with patch.object(learner, "run_once", side_effect=[OSError("offline"), 0, 0, 0]):
-        await learner.start(subscribe=False)
+        await learner.start(LearnerStartRequest(subscribe=False))
         await asyncio.sleep(0.012)
         await learner.stop()
     assert "learning worker batch failed" in caplog.text
@@ -243,7 +264,7 @@ async def test_interrupted_job_recovers_after_lease():
         await asyncio.Event().wait()
 
     with patch.object(engine, "process", side_effect=blocked):
-        await learner.start(subscribe=False)
+        await learner.start(LearnerStartRequest(subscribe=False))
         await entered.wait()
         await learner.stop(cancel=True)
     running = await learner.store.get(job.job_id)
@@ -339,7 +360,7 @@ async def test_recovery_requires_source_and_bounded_valid_pages():
         return await original(**kwargs)
 
     with patch.object(source, "read_changes", side_effect=observed):
-        await learner.start(subscribe=False)
+        await learner.start(LearnerStartRequest(subscribe=False))
         await asyncio.wait_for(read.wait(), 5)
         await learner.stop()
 
@@ -356,8 +377,12 @@ async def test_assessment_recovery_skips_ineligible_and_replays_safely():
     assert verifier is not None
     assessments = verifier.assessments
     with pytest.raises(ValueError, match="positive"):
-        await learner.recover_assessments(assessments, max_pages=0)
-    assert await learner.recover_assessments(assessments) == 0
+        await learner.recover_assessments(
+            RecoverAssessmentsRequest(assessments=assessments, max_pages=0)
+        )
+    assert (
+        await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments)) == 0
+    )
     event = await submit(manager)
     accepted = await accepted_assessment(event, verifier.experiences, assessments)
     rejected = accepted.model_copy(
@@ -382,17 +407,26 @@ async def test_assessment_recovery_skips_ineligible_and_replays_safely():
         patch.object(learner.store, "save_checkpoint", side_effect=OSError("interrupted")),
         pytest.raises(OSError, match="interrupted"),
     ):
-        await learner.recover_assessments(assessments)
+        await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))
     assert await learner.store.checkpoint(key) is None
-    assert await learner.recover_assessments(assessments) == 0
+    assert (
+        await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments)) == 0
+    )
     assert learner.stats.duplicates == 1
     assert learner.stats.skipped == 1
     assert await learner.store.checkpoint(key) == "3"
     assert await learner.drain() == 1
     assert len((await engine.repository.query(_query())).artifacts) == 1
-    assert await learner.recover_assessments(assessments) == 0
+    assert (
+        await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments)) == 0
+    )
     await learner.store.save_checkpoint(key, "0")
-    assert await learner.recover_assessments(assessments, max_pages=1) == 0
+    assert (
+        await learner.recover_assessments(
+            RecoverAssessmentsRequest(assessments=assessments, max_pages=1)
+        )
+        == 0
+    )
     assert await learner.store.checkpoint(key) == "1"
     feed = AsyncMock()
     for page in (
@@ -401,7 +435,7 @@ async def test_assessment_recovery_skips_ineligible_and_replays_safely():
     ):
         feed.decision_changes.return_value = page
         with pytest.raises(LearningValidationError, match="invalid page"):
-            await learner.recover_assessments(feed)
+            await learner.recover_assessments(RecoverAssessmentsRequest(assessments=feed))
 
 
 def _query():

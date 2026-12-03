@@ -13,6 +13,7 @@ from feedback_manager import (
     FeedbackQuery,
     FeedbackStatus,
     FeedbackTarget,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.errors import FeedbackConfigurationError, FeedbackSubscriberError
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
@@ -23,7 +24,7 @@ async def _submit(
 ) -> FeedbackEvent:
     arguments: dict[str, object] = {"source": "human", "category": "correction", "target": target}
     arguments.update(fields)
-    return await manager.submit(**arguments)  # type: ignore[arg-type]
+    return await manager.submit(SubmitFeedbackRequest(**arguments))  # type: ignore[arg-type]
 
 
 class TestSubscriptions:
@@ -110,7 +111,9 @@ class TestStreams:
         before = await _submit(manager, target)
         stream = manager.stream(FeedbackQuery(category="correction"))
         after = await _submit(manager, target)
-        await manager.submit(source="tool", category="timeout", target=target)
+        await manager.submit(
+            SubmitFeedbackRequest(source="tool", category="timeout", target=target)
+        )
         await manager.acknowledge(after.feedback_id)
         await stream.aclose()
 

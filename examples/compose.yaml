@@ -11,7 +11,7 @@ name: feedback-manager-examples
 
 services:
   postgres:
-    image: docker.io/library/postgres:18-alpine
+    image: docker.io/library/postgres:19-alpine
     environment:
       POSTGRES_USER: feedback
       POSTGRES_PASSWORD: feedback
@@ -25,7 +25,7 @@ services:
       retries: 30
 
   grafana:
-    image: docker.io/grafana/grafana:13.2.3
+    image: docker.io/grafana/grafana:13.3.2
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: feedback

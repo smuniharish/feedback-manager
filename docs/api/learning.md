@@ -21,26 +21,16 @@
 ::: feedback_manager.retrieval.models
 ::: feedback_manager.retrieval.base
 ::: feedback_manager.retrieval.retrievalloom
-::: feedback_manager.retrieval.structured
-::: feedback_manager.retrieval.hybrid
-::: feedback_manager.retrieval.indexing
 
 ## Embeddings
 
 ::: feedback_manager.embeddings.models
-::: feedback_manager.embeddings.base
-::: feedback_manager.embeddings.providers
 
 ## Storage contracts and adapters
 
 ::: feedback_manager.storage.artifacts.base
 ::: feedback_manager.storage.artifacts.memory
-::: feedback_manager.storage.vector.base
-::: feedback_manager.storage.vector.memory
 ::: feedback_manager.storage.vector.lancedb
-::: feedback_manager.storage.graph.base
-::: feedback_manager.storage.graph.memory
-::: feedback_manager.storage.graph.ladybug
 ::: feedback_manager.storage.payload
 ::: feedback_manager.storage.experience
 ::: feedback_manager.storage.assessment

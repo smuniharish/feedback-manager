@@ -10,6 +10,8 @@ from resourcera import ResourceConfig
 from retrievalloom import (
     ChannelsConfig,
     Components,
+    EngineConfig,
+    EngineSetup,
     FuzzyConfig,
     IndexChannelConfig,
     LifecycleConfig,
@@ -21,6 +23,7 @@ from retrievalloom import (
     create_retrieval_engine,
 )
 
+from feedback_manager.learning import ArtifactRequest, ReviewRequest
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.models import ArtifactScope, ExecutionOutcome
 from feedback_manager.learning.signals import LearningSignalExtractor
@@ -34,26 +37,30 @@ async def main() -> None:
     embedding = LocalBgeM3Embedding(MODEL_PATH)
     repository = InMemoryArtifactRepository()
     retrieval_engine = create_retrieval_engine(
-        lifecycle=LifecycleConfig(background=False),
-        retrieval=RetrievalConfig(
-            channels=ChannelsConfig(
-                index=IndexChannelConfig(
-                    keyword=MethodConfig(enabled=False),
-                    fuzzy=FuzzyConfig(enabled=False),
-                    sparse=MethodConfig(enabled=False),
-                    dense=MethodConfig(enabled=True),
-                )
+        EngineSetup(
+            config=EngineConfig(
+                lifecycle=LifecycleConfig(background=False),
+                retrieval=RetrievalConfig(
+                    channels=ChannelsConfig(
+                        index=IndexChannelConfig(
+                            keyword=MethodConfig(enabled=False),
+                            fuzzy=FuzzyConfig(enabled=False),
+                            sparse=MethodConfig(enabled=False),
+                            dense=MethodConfig(enabled=True),
+                        )
+                    ),
+                    reranking=RerankingConfig(enabled=False),
+                    default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000),
+                ),
+                offloader=OffloaderConfig(
+                    resource_config=ResourceConfig(
+                        cpu_budget_fraction=1.0,
+                        managed_state_budget_bytes=256 * 1024 * 1024,
+                    )
+                ),
             ),
-            reranking=RerankingConfig(enabled=False),
-            default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000),
-        ),
-        components=Components(embedding=embedding),
-        offloader=OffloaderConfig(
-            resource_config=ResourceConfig(
-                cpu_budget_fraction=1.0,
-                managed_state_budget_bytes=256 * 1024 * 1024,
-            )
-        ),
+            components=Components(embedding=embedding),
+        )
     )
     retriever = RetrievalLoomRetriever(repository, engine=retrieval_engine)
     learner = LearningEngine(repository, retriever=retriever)
@@ -77,11 +84,18 @@ async def main() -> None:
 
     try:
         candidate = (await learner.process(signals)).artifacts[0]
-        await learner.request_review(scope, candidate.artifact_id)
-        await learner.review(
-            scope, candidate.artifact_id, reviewer="example-reviewer", approved=True
+        await learner.request_review(
+            ArtifactRequest(scope=scope, artifact_id=candidate.artifact_id)
         )
-        await learner.activate(scope, candidate.artifact_id)
+        await learner.review(
+            ReviewRequest(
+                scope=scope,
+                artifact_id=candidate.artifact_id,
+                reviewer="example-reviewer",
+                approved=True,
+            )
+        )
+        await learner.activate(ArtifactRequest(scope=scope, artifact_id=candidate.artifact_id))
         result = await learner.retrieve(
             RetrievalRequest(
                 scope=scope,

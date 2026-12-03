@@ -25,6 +25,7 @@ from feedback_manager import (
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 
 
@@ -41,11 +42,13 @@ async def submit_matrix(manager: FeedbackManager, run_tag: str) -> int:
     async def submit(source: str, category: str, target_type: str) -> None:
         async with limit:
             await manager.submit(
-                source=source,
-                category=category,
-                target=FeedbackTarget(type=target_type, id=f"{run_tag}:{source}:{category}"),
-                payload={"probe": True},
-                feedback_type=run_tag,
+                SubmitFeedbackRequest(
+                    source=source,
+                    category=category,
+                    target=FeedbackTarget(type=target_type, id=f"{run_tag}:{source}:{category}"),
+                    payload={"probe": True},
+                    feedback_type=run_tag,
+                )
             )
 
     await asyncio.gather(*(submit(*combination) for combination in combinations))

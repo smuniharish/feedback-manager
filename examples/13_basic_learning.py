@@ -4,8 +4,14 @@ import asyncio
 
 from _assessment_workflow import assess_demo_feedback
 
-from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget, FeedbackTargetType
-from feedback_manager.learning import ArtifactScope
+from feedback_manager import (
+    ExecutionContext,
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
+from feedback_manager.learning import ArtifactRequest, ArtifactScope, ReviewRequest
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.signals import LearningSignalExtractor
@@ -29,11 +35,13 @@ async def main() -> None:
     events = []
     for run in ("run-1", "run-2"):
         event = await manager.submit(
-            source="human",
-            category="comment",
-            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=run),
-            payload={"improvement": "Search, validate results, then execute."},
-            execution_context=ExecutionContext(tenant_id=scope.tenant_id, run_id=run),
+            SubmitFeedbackRequest(
+                source="human",
+                category="comment",
+                target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=run),
+                payload={"improvement": "Search, validate results, then execute."},
+                execution_context=ExecutionContext(tenant_id=scope.tenant_id, run_id=run),
+            )
         )
         events.append(event)
     assessments = await assess_demo_feedback(events, scope, verifier)
@@ -50,9 +58,16 @@ async def main() -> None:
         signals.append(extracted.signal.model_copy(update={"evidence": evidence}))
     candidate = (await engine.process(signals)).artifacts[0]
     print(f"Candidate: {candidate.status}, evidence={candidate.evidence_count}")
-    await engine.request_review(scope, candidate.artifact_id)
-    await engine.review(scope, candidate.artifact_id, reviewer="example-reviewer", approved=True)
-    await engine.activate(scope, candidate.artifact_id)
+    await engine.request_review(ArtifactRequest(scope=scope, artifact_id=candidate.artifact_id))
+    await engine.review(
+        ReviewRequest(
+            scope=scope,
+            artifact_id=candidate.artifact_id,
+            reviewer="example-reviewer",
+            approved=True,
+        )
+    )
+    await engine.activate(ArtifactRequest(scope=scope, artifact_id=candidate.artifact_id))
     result = await engine.retrieve(
         RetrievalRequest(scope=scope, agent_id="research-agent", task="validate results")
     )

@@ -14,7 +14,7 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from feedback_manager import FeedbackManager
+from feedback_manager import ExpireOverdueRequest, FeedbackManager
 from feedback_manager.policies import RetentionPolicy
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ RETENTION = RetentionPolicy(max_pending_age=timedelta(days=7))
 
 async def expire_stale_feedback(manager: FeedbackManager) -> None:
     while True:
-        expired = await manager.expire_overdue(RETENTION)
+        expired = await manager.expire_overdue(ExpireOverdueRequest(policy=RETENTION))
         if expired:
             logger.info("expired %d stale feedback events", len(expired))
         await asyncio.sleep(3600)
@@ -51,9 +51,12 @@ Pass `now` to see what would expire at a given time, without waiting:
 
 ```python
 from datetime import UTC, datetime, timedelta
+from feedback_manager import ExpireOverdueRequest
 
 eight_days_later = datetime.now(UTC) + timedelta(days=8)
-expired = await manager.expire_overdue(RETENTION, now=eight_days_later)
+expired = await manager.expire_overdue(
+    ExpireOverdueRequest(policy=RETENTION, now=eight_days_later)
+)
 ```
 
 `now` must be timezone-aware. `RETENTION.cutoff(now)` returns the creation time

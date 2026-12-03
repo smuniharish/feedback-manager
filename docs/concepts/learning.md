@@ -36,7 +36,7 @@ The extractor recognizes explicit corrections, improvements, constraints, succes
 and failure outcomes, and human decisions. Approval and rejection signals are not
 turned into new knowledge by the default artifact learners.
 
-`LearningEngine.synthesize(signals)` can combine related signals into one review
+`LearningEngine.synthesize(SynthesisRequest(signals=signals))` can combine related signals into one review
 candidate. Synthesis never widens applicability. Synthesized text is untrusted
 candidate content that needs the same review and activation as any other
 candidate. `ModelSynthesizer` accepts your own `SynthesisModel`; its drafts are
@@ -77,10 +77,10 @@ artifact repository, assessment, review policy, version and authenticated scope
 before an adapter renders it as untrusted context.
 
 Applications that need embeddings, graph traversal or durable RetrievalLoom
-storage configure RetrievalLoom's native components and resources, then inject
-the caller-owned engine. The older `ArtifactIndexer`, `VectorRetriever`,
-`GraphRetriever` and `HybridRetriever` APIs remain compatibility facades; new
-integrations should use `RetrievalLoomRetriever`.
+storage pass RetrievalLoom's native `EngineSetup` (components and resources) to
+`RetrievalLoomRetriever(repository, setup=...)`, or inject an engine they own
+with `engine=`. LanceDB vectors and LadybugDB graphs plug in as RetrievalLoom
+components.
 
 See [background learning](../how-to/background-learning.md),
 [RetrievalLoom retrieval](../how-to/hybrid-retrieval.md) and

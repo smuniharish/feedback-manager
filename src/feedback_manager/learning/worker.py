@@ -29,6 +29,11 @@ from feedback_manager.learning.errors import (
 )
 from feedback_manager.learning.jobs import LearningJob, LearningJobStatus, LearningLeaseLostError
 from feedback_manager.learning.models import ArtifactScope, ScopeVisibility
+from feedback_manager.learning.requests import (
+    AssessmentJobRequest,
+    InvalidateFeedbackRequest,
+    LearnerStartRequest,
+)
 from feedback_manager.learning.signals import ExtractionDisposition, LearningSignalExtractor
 from feedback_manager.observability.operations import operation
 from feedback_manager.storage.payload import PayloadScope
@@ -36,7 +41,6 @@ from feedback_manager.storage.payload import PayloadScope
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import TracebackType
-    from uuid import UUID
 
     from feedback_manager.api.manager import FeedbackManager
     from feedback_manager.api.subscription import Subscription
@@ -45,8 +49,8 @@ if TYPE_CHECKING:
     from feedback_manager.core.events import FeedbackEvent
     from feedback_manager.learning.engine import LearningEngine
     from feedback_manager.learning.jobs import LearningJobStore
+    from feedback_manager.learning.requests import RecoverAssessmentsRequest
     from feedback_manager.learning.signals import SignalExtractor
-    from feedback_manager.storage.assessment import AssessmentRepositoryABC
 
 _logger = get_logger("feedback_manager.learning.worker")
 
@@ -211,9 +215,13 @@ class BackgroundLearner(FeedbackSubscriber):
             scope_resolver=ContextScopeResolver(namespace="my-app"),
         )
         async with learner:  # subscribes to feedback-state changes
-            await manager.submit(...)
+            await manager.submit(SubmitFeedbackRequest(...))
             # After an independent assessment and learning decision:
-            await learner.enqueue_assessment(feedback_id, assessment_id, assessment_version=1)
+            await learner.enqueue_assessment(
+                AssessmentJobRequest(
+                    feedback_id=feedback_id, assessment_id=assessment_id, assessment_version=1
+                )
+            )
         ```
 
     Learned artifacts are still candidates: publication remains an explicit review.
@@ -312,14 +320,14 @@ class BackgroundLearner(FeedbackSubscriber):
             self.stats.duplicates += 1
         return job
 
-    async def enqueue_assessment(
-        self, feedback_id: UUID, assessment_id: UUID, *, assessment_version: int
-    ) -> LearningJob:
+    async def enqueue_assessment(self, request: AssessmentJobRequest) -> LearningJob:
         """Enqueue a separately accepted assessment, idempotently per version.
 
         Decisions and jobs are not transactional; `recover_assessments` replays
         accepted decisions missed by a crash between the two writes.
         """
+        feedback_id, assessment_id = request.feedback_id, request.assessment_id
+        assessment_version = request.assessment_version
         verifier = self.engine.assessment_verifier
         if verifier is None:
             raise UnsupportedCapabilityError("assessment learning requires an assessment verifier")
@@ -402,9 +410,7 @@ class BackgroundLearner(FeedbackSubscriber):
                     break
             return self.stats.enqueued - before
 
-    async def recover_assessments(
-        self, assessments: AssessmentRepositoryABC, *, max_pages: int = 1000
-    ) -> int:
+    async def recover_assessments(self, request: RecoverAssessmentsRequest) -> int:
         """Re-enqueue accepted decisions recorded after the saved feed checkpoint.
 
         This closes the gap after a crash between ``decide`` and
@@ -413,6 +419,7 @@ class BackgroundLearner(FeedbackSubscriber):
         Enqueueing is idempotent, so replay before a checkpoint is safe. Other
         errors propagate without advancing the checkpoint.
         """
+        assessments, max_pages = request.assessments, request.max_pages
         if max_pages < 1:
             raise ValueError("max_pages must be positive")
         key = f"{self.checkpoint_key}:assessment-decisions"
@@ -433,9 +440,11 @@ class BackgroundLearner(FeedbackSubscriber):
                         continue
                     try:
                         await self.enqueue_assessment(
-                            change.feedback_id,
-                            decision.assessment_id,
-                            assessment_version=decision.assessment_version,
+                            AssessmentJobRequest(
+                                feedback_id=change.feedback_id,
+                                assessment_id=decision.assessment_id,
+                                assessment_version=decision.assessment_version,
+                            )
                         )
                     except (LearningScopeError, LearningValidationError) as error:
                         self.stats.skipped += 1
@@ -507,7 +516,9 @@ class BackgroundLearner(FeedbackSubscriber):
         if feedback is None:
             raise LearningValidationError(f"feedback {job.feedback_id} no longer exists")
         if feedback.status in _INVALIDATING:
-            await self.engine.invalidate_feedback(job.scope, feedback.feedback_id)
+            await self.engine.invalidate_feedback(
+                InvalidateFeedbackRequest(scope=job.scope, feedback_id=feedback.feedback_id)
+            )
             self.stats.invalidated += 1
         if job.assessment_id is None or job.assessment_version is None:
             self.stats.ignored += 1
@@ -554,13 +565,14 @@ class BackgroundLearner(FeedbackSubscriber):
             error=name,
         )
 
-    async def start(self, *, subscribe: bool = True, reconcile: bool = False) -> None:
+    async def start(self, request: LearnerStartRequest | None = None) -> None:
         """Start the worker task; optionally subscribe to the manager and reconcile first."""
+        request = request if request is not None else LearnerStartRequest()
         if self.running:
             raise RuntimeError("the background learner is already running")
-        if reconcile:
+        if request.reconcile:
             await self.reconcile()
-        if subscribe and self._subscription is None:
+        if request.subscribe and self._subscription is None:
             self._subscription = self.manager.subscribe(self)
         self._stopping = False
         self._task = asyncio.create_task(self._run(), name="feedback-manager-learning")

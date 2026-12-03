@@ -23,7 +23,13 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from feedback_manager import FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    HumanInputRequest,
+    HumanResponseRequest,
+)
 from feedback_manager.integrations.frameworks.langchain import (
     LangGraphHumanInTheLoopBridge,
     execution_context_from_snapshot,
@@ -83,14 +89,18 @@ async def main() -> None:
     snapshot = await agent.aget_state(config)
 
     request = await bridge.request(
-        target=FeedbackTarget(type=FeedbackTargetType.TOOL_CALL, id="call-refund-1"),
-        interrupt=pending,
-        execution_context=execution_context_from_snapshot(snapshot),
+        HumanInputRequest(
+            target=FeedbackTarget(type=FeedbackTargetType.TOOL_CALL, id="call-refund-1"),
+            interrupt=pending,
+            execution_context=execution_context_from_snapshot(snapshot),
+        )
     )
     print(f"Agent paused; approval request {request.feedback_id} is {request.status}")
 
     # The reviewer approves in your application's UI.
-    decision = await bridge.resolve(request.feedback_id, response="approve", approved=True)
+    decision = await bridge.resolve(
+        HumanResponseRequest(feedback_id=request.feedback_id, response="approve", approved=True)
+    )
     print(f"Decision recorded: {decision.status}, resolution={decision.resolution}")
 
     result = await agent.ainvoke(Command(resume={"decisions": [{"type": "approve"}]}), config)

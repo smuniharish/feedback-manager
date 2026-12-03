@@ -8,6 +8,7 @@ Run with:
 import asyncio
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
     FeedbackCategory,
     FeedbackManager,
@@ -15,6 +16,7 @@ from feedback_manager import (
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 
 
@@ -24,18 +26,24 @@ async def main() -> None:
 
     # A reviewer corrects the answer the model generated in conversation thread support-7.
     correction = await manager.submit(
-        source=FeedbackSource.HUMAN,
-        category=FeedbackCategory.CORRECTION,
-        target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-42"),
-        payload={"original": answer, "corrected": "The capital of Australia is Canberra."},
-        execution_context=ExecutionContext(thread_id="support-7", generation_id="gen-42"),
+        SubmitFeedbackRequest(
+            source=FeedbackSource.HUMAN,
+            category=FeedbackCategory.CORRECTION,
+            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-42"),
+            payload={"original": answer, "corrected": "The capital of Australia is Canberra."},
+            execution_context=ExecutionContext(thread_id="support-7", generation_id="gen-42"),
+        )
     )
     print(f"Recorded correction {correction.feedback_id} ({correction.status})")
 
     # Your application applies the correction, then closes the feedback.
     await manager.acknowledge(correction.feedback_id)
     await manager.mark_handled(correction.feedback_id)
-    resolved = await manager.resolve(correction.feedback_id, resolution={"applied_to": "faq-cache"})
+    resolved = await manager.resolve(
+        CloseFeedbackRequest(
+            feedback_id=correction.feedback_id, resolution={"applied_to": "faq-cache"}
+        )
+    )
     print(f"Resolved: {resolved.status}, resolution={resolved.resolution}")
 
     # Feedback about the same thread shares a correlation ID.

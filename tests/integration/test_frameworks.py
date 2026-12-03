@@ -20,7 +20,10 @@ from feedback_manager import (
     FeedbackTarget,
     FeedbackTargetType,
     FeedbackValidationError,
+    HumanInputRequest,
+    HumanResponseRequest,
     ProvenanceProvider,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.integrations import (
     LEARNED_CONTEXT_HEADER,
@@ -163,8 +166,10 @@ class TestEveryAdapter:
         manager = FeedbackManager()
         bridge = adapter.human_in_the_loop(manager)
 
-        request = await bridge.request(target=TARGET, interrupt=interrupt)
-        resolved = await bridge.resolve(request.feedback_id, response="yes", approved=True)
+        request = await bridge.request(HumanInputRequest(target=TARGET, interrupt=interrupt))
+        resolved = await bridge.resolve(
+            HumanResponseRequest(feedback_id=request.feedback_id, response="yes", approved=True)
+        )
 
         assert request.payload == {"prompt": {"question": "ok?"}}
         assert request.execution_context is not None
@@ -213,23 +218,27 @@ class TestHumanInTheLoopBridge:
         bridge = CustomAgentAdapter().human_in_the_loop(FeedbackManager())
 
         with pytest.raises(FeedbackValidationError, match="interrupt or a prompt"):
-            await bridge.request(target=TARGET)
+            await bridge.request(HumanInputRequest(target=TARGET))
 
     async def test_a_request_rejects_a_context_for_another_interrupt(self) -> None:
         bridge = CustomAgentAdapter().human_in_the_loop(FeedbackManager())
 
         with pytest.raises(FeedbackValidationError, match="does not match"):
             await bridge.request(
-                target=TARGET,
-                interrupt=PendingInterrupt(id="a", value=1),
-                execution_context=ExecutionContext(interrupt_id="b"),
+                HumanInputRequest(
+                    target=TARGET,
+                    interrupt=PendingInterrupt(id="a", value=1),
+                    execution_context=ExecutionContext(interrupt_id="b"),
+                )
             )
 
     async def test_an_explicit_prompt_overrides_the_interrupt_value(self) -> None:
         bridge = CustomAgentAdapter().human_in_the_loop(FeedbackManager())
 
         request = await bridge.request(
-            target=TARGET, interrupt=PendingInterrupt(id="a", value=1), prompt="Approve?"
+            HumanInputRequest(
+                target=TARGET, interrupt=PendingInterrupt(id="a", value=1), prompt="Approve?"
+            )
         )
 
         assert request.payload == {"prompt": "Approve?"}
@@ -242,7 +251,7 @@ class TestHumanInTheLoopBridge:
         bridge = CustomAgentAdapter().human_in_the_loop(manager)
 
         with pytest.raises(FeedbackValidationError, match="JSON-compatible"):
-            await bridge.request(target=TARGET, prompt=prompt)
+            await bridge.request(HumanInputRequest(target=TARGET, prompt=prompt))
 
         assert await manager.query() == []
 
@@ -250,19 +259,27 @@ class TestHumanInTheLoopBridge:
     async def test_a_non_json_response_does_not_change_feedback(self, response: object) -> None:
         manager = FeedbackManager(learning=False)
         bridge = CustomAgentAdapter().human_in_the_loop(manager)
-        request = await bridge.request(target=TARGET, prompt={"question": "Proceed?"})
+        request = await bridge.request(
+            HumanInputRequest(target=TARGET, prompt={"question": "Proceed?"})
+        )
 
         with pytest.raises(FeedbackValidationError, match="JSON-compatible"):
-            await bridge.resolve(request.feedback_id, response=response, approved=True)
+            await bridge.resolve(
+                HumanResponseRequest(
+                    feedback_id=request.feedback_id, response=response, approved=True
+                )
+            )
 
         assert await manager.get(request.feedback_id) == request
 
     async def test_a_refusal_rejects_the_request(self) -> None:
         manager = FeedbackManager()
         bridge = CustomAgentAdapter().human_in_the_loop(manager)
-        request = await bridge.request(target=TARGET, prompt="Send?")
+        request = await bridge.request(HumanInputRequest(target=TARGET, prompt="Send?"))
 
-        rejected = await bridge.resolve(request.feedback_id, response="no", approved=False)
+        rejected = await bridge.resolve(
+            HumanResponseRequest(feedback_id=request.feedback_id, response="no", approved=False)
+        )
 
         assert rejected.status is FeedbackStatus.REJECTED
 
@@ -270,7 +287,7 @@ class TestHumanInTheLoopBridge:
         bridge = CustomAgentAdapter().human_in_the_loop(FeedbackManager())
 
         with pytest.raises(Exception, match="unknown feedback event"):
-            await bridge.resolve(uuid4(), response="yes")
+            await bridge.resolve(HumanResponseRequest(feedback_id=uuid4(), response="yes"))
 
 
 class TestCustomAdapter:
@@ -405,10 +422,12 @@ class TestProvenanceProviders:
         manager = FeedbackManager(provenance_provider=StaticProvider())
 
         event = await manager.submit(
-            source="human",
-            category="comment",
-            target=TARGET,
-            execution_context=ExecutionContext(run_id="run-1"),
+            SubmitFeedbackRequest(
+                source="human",
+                category="comment",
+                target=TARGET,
+                execution_context=ExecutionContext(run_id="run-1"),
+            )
         )
 
         assert event.provenance == FeedbackProvenanceReference(

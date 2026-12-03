@@ -26,6 +26,7 @@ from agxai import XAIRuntime
 from langgraph.graph import END, START, StateGraph
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
     FeedbackEvent,
     FeedbackLifecycleError,
@@ -33,6 +34,7 @@ from feedback_manager import (
     FeedbackStatus,
     FeedbackTarget,
     FeedbackTargetType,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.contracts import (
     FeedbackCorrelator,
@@ -152,12 +154,14 @@ async def main() -> None:
     run_id = await run_instrumented_graph(xai)
 
     feedback = await manager.submit(
-        source="human",
-        category="comment",
-        target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-7"),
-        payload={"comment": "Great answer", "email": "someone@example.com"},
-        metadata={"conversation": "conv-12"},
-        execution_context=ExecutionContext(run_id=run_id),
+        SubmitFeedbackRequest(
+            source="human",
+            category="comment",
+            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-7"),
+            payload={"comment": "Great answer", "email": "someone@example.com"},
+            metadata={"conversation": "conv-12"},
+            execution_context=ExecutionContext(run_id=run_id),
+        )
     )
     print(f"store:              {store.writes} write(s)")
     print(f"router + handler:   notified {len(notifier.notified)} time(s)")
@@ -168,7 +172,7 @@ async def main() -> None:
     await manager.acknowledge(feedback.feedback_id)
     await manager.mark_handled(feedback.feedback_id)
     try:
-        await manager.resolve(feedback.feedback_id)
+        await manager.resolve(CloseFeedbackRequest(feedback_id=feedback.feedback_id))
     except FeedbackLifecycleError as error:
         print(f"lifecycle_policy:   {error}")
 
@@ -179,9 +183,11 @@ async def main() -> None:
     )
     try:
         await strict.submit(
-            source="human",
-            category="comment",
-            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-8"),
+            SubmitFeedbackRequest(
+                source="human",
+                category="comment",
+                target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-8"),
+            )
         )
     except FeedbackRoutingError as error:
         print(f"failure_policy:     {error}")

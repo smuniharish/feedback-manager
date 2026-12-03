@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
     FeedbackCategory,
     FeedbackEvent,
@@ -23,6 +24,7 @@ from feedback_manager import (
     FeedbackTarget,
     FeedbackTargetType,
     FeedbackValidationError,
+    SubmitFeedbackRequest,
     validate_transition,
 )
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
@@ -76,11 +78,17 @@ async def test_non_finite_numbers_are_rejected_because_json_cannot_hold_them(
 
     with pytest.raises(FeedbackValidationError):
         await manager.submit(
-            source="human", category="rating", target=target, payload={"x": [number]}
+            SubmitFeedbackRequest(
+                source="human", category="rating", target=target, payload={"x": [number]}
+            )
         )
-    event = await manager.submit(source="human", category="rating", target=target)
+    event = await manager.submit(
+        SubmitFeedbackRequest(source="human", category="rating", target=target)
+    )
     with pytest.raises(FeedbackValidationError):
-        await manager.reject(event.feedback_id, resolution={"score": number})
+        await manager.reject(
+            CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"score": number})
+        )
 
 
 @given(current=fs.statuses, target=fs.statuses, feedback_id=st.uuids())
@@ -168,7 +176,11 @@ async def test_retries_with_one_idempotency_key_store_one_event(submissions: int
 
     results = await asyncio.gather(
         *(
-            manager.submit(source="human", category="rating", target=target, idempotency_key=key)
+            manager.submit(
+                SubmitFeedbackRequest(
+                    source="human", category="rating", target=target, idempotency_key=key
+                )
+            )
             for _ in range(submissions)
         )
     )

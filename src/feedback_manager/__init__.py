@@ -6,14 +6,21 @@ frameworks such as LangChain, LangGraph, or your own loop keep owning
 execution; adapters in `feedback_manager.integrations.frameworks` connect them.
 
 ```python
-from feedback_manager import FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    FeedbackManager,
+    FeedbackTarget,
+    FeedbackTargetType,
+    SubmitFeedbackRequest,
+)
 
 manager = FeedbackManager()
 feedback = await manager.submit(
-    source="human",
-    category="correction",
-    target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-1"),
-    payload={"corrected_text": "Canberra is the capital of Australia."},
+    SubmitFeedbackRequest(
+        source="human",
+        category="correction",
+        target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id="gen-1"),
+        payload={"corrected_text": "Canberra is the capital of Australia."},
+    )
 )
 ```
 """
@@ -21,6 +28,13 @@ feedback = await manager.submit(
 from importlib.metadata import PackageNotFoundError, version
 
 from feedback_manager.api.manager import FeedbackManager
+from feedback_manager.api.requests import (
+    CloseFeedbackRequest,
+    ExpireOverdueRequest,
+    HumanInputRequest,
+    HumanResponseRequest,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.api.stream import FeedbackStream
 from feedback_manager.api.subscription import Subscription
 from feedback_manager.contracts.provenance import ProvenanceProvider
@@ -53,7 +67,9 @@ except PackageNotFoundError:  # pragma: no cover - only when imported from a sou
     __version__ = "0.0.0"
 
 __all__ = [
+    "CloseFeedbackRequest",
     "ExecutionContext",
+    "ExpireOverdueRequest",
     "FeedbackCategory",
     "FeedbackConfigurationError",
     "FeedbackConflictError",
@@ -75,7 +91,10 @@ __all__ = [
     "FeedbackTarget",
     "FeedbackTargetType",
     "FeedbackValidationError",
+    "HumanInputRequest",
+    "HumanResponseRequest",
     "ProvenanceProvider",
+    "SubmitFeedbackRequest",
     "Subscription",
     "__version__",
     "validate_transition",

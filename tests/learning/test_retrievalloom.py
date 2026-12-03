@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from retrievalloom import (
     EngineConfig,
+    EngineSetup,
     EngineState,
     LifecycleConfig,
     ResultStatus,
@@ -34,7 +35,7 @@ from feedback_manager.learning.models import (
     ValidationRecord,
 )
 from feedback_manager.learning.signals import LearningSignalExtractor
-from feedback_manager.retrieval import RetrievalLoomRetriever, RetrievalRequest
+from feedback_manager.retrieval import DrainIntentsRequest, RetrievalLoomRetriever, RetrievalRequest
 from feedback_manager.retrieval.base import LearnedArtifactRetriever
 from feedback_manager.retrieval.models import RetrievalResult
 from feedback_manager.retrieval.retrievalloom import (
@@ -244,7 +245,7 @@ async def test_retrievalloom_drain_intents_projects_and_removes_deleted_artifact
             patch.object(repository, "pending_projections", pending),
             patch.object(repository, "acknowledge_projection", acknowledge),
         ):
-            assert await retriever.drain_intents(scope) == 1
+            assert await retriever.drain_intents(DrainIntentsRequest(scope=scope)) == 1
         acknowledge.assert_awaited_once_with(scope, intent.intent_id)
 
         assert retriever.engine is not None
@@ -258,7 +259,7 @@ async def test_retrievalloom_drain_intents_projects_and_removes_deleted_artifact
             ),
             patch.object(retriever.engine, "delete", delete),
         ):
-            assert await retriever.drain_intents(scope) == 1
+            assert await retriever.drain_intents(DrainIntentsRequest(scope=scope)) == 1
         delete.assert_awaited_once()
     finally:
         await retriever.aclose()
@@ -277,12 +278,12 @@ async def test_retrievalloom_drain_intents_rejects_untrusted_outbox_entries() ->
     retriever = RetrievalLoomRetriever(repository)
     try:
         with pytest.raises(UnsupportedCapabilityError, match="outbox"):
-            await retriever.drain_intents(scope)
+            await retriever.drain_intents(DrainIntentsRequest(scope=scope))
         with (
             patch.object(repository, "atomic_projection_intents", True),
             pytest.raises(ValueError, match="limit"),
         ):
-            await retriever.drain_intents(scope, limit=0)
+            await retriever.drain_intents(DrainIntentsRequest(scope=scope, limit=0))
 
         with (
             patch.object(repository, "atomic_projection_intents", True),
@@ -293,7 +294,7 @@ async def test_retrievalloom_drain_intents_rejects_untrusted_outbox_entries() ->
             ),
             pytest.raises(LearningScopeError, match="page size"),
         ):
-            await retriever.drain_intents(scope, limit=1)
+            await retriever.drain_intents(DrainIntentsRequest(scope=scope, limit=1))
 
         foreign_intent = intent.model_copy(update={"scope": TenantScope(tenant_id="foreign")})
         with (
@@ -303,7 +304,7 @@ async def test_retrievalloom_drain_intents_rejects_untrusted_outbox_entries() ->
             ),
             pytest.raises(LearningScopeError, match="out-of-scope intent"),
         ):
-            await retriever.drain_intents(scope)
+            await retriever.drain_intents(DrainIntentsRequest(scope=scope))
 
         with (
             patch.object(repository, "atomic_projection_intents", True),
@@ -311,7 +312,7 @@ async def test_retrievalloom_drain_intents_rejects_untrusted_outbox_entries() ->
             patch.object(repository, "get", AsyncMock(return_value=foreign)),
             pytest.raises(LearningScopeError, match="out-of-scope result"),
         ):
-            await retriever.drain_intents(scope)
+            await retriever.drain_intents(DrainIntentsRequest(scope=scope))
     finally:
         await retriever.aclose()
 
@@ -395,11 +396,13 @@ async def test_retrievalloom_retrieval_rejects_invalid_engine_evidence() -> None
         max_candidates=1,
     )
     engine = RetrievalEngine(
-        EngineConfig(
-            lifecycle=LifecycleConfig(background=False),
-            retrieval=RetrievalConfig(
-                default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000)
-            ),
+        EngineSetup(
+            config=EngineConfig(
+                lifecycle=LifecycleConfig(background=False),
+                retrieval=RetrievalConfig(
+                    default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000)
+                ),
+            )
         )
     )
     retriever = RetrievalLoomRetriever(repository, engine=engine)
@@ -465,11 +468,13 @@ async def test_retrievalloom_retrieval_enforces_result_limit_and_context_bound()
         )
     )
     engine = RetrievalEngine(
-        EngineConfig(
-            lifecycle=LifecycleConfig(background=False),
-            retrieval=RetrievalConfig(
-                default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000)
-            ),
+        EngineSetup(
+            config=EngineConfig(
+                lifecycle=LifecycleConfig(background=False),
+                retrieval=RetrievalConfig(
+                    default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000)
+                ),
+            )
         )
     )
     retriever = RetrievalLoomRetriever(repository, engine=engine)
@@ -501,11 +506,13 @@ async def test_retrievalloom_rechecks_artifact_applicability_validation_and_asse
         (FakeEvidence(scope, _document_id(artifact.artifact_id, artifact.version)),)
     )
     engine = RetrievalEngine(
-        EngineConfig(
-            lifecycle=LifecycleConfig(background=False),
-            retrieval=RetrievalConfig(
-                default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000)
-            ),
+        EngineSetup(
+            config=EngineConfig(
+                lifecycle=LifecycleConfig(background=False),
+                retrieval=RetrievalConfig(
+                    default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000)
+                ),
+            )
         )
     )
     request = RetrievalRequest(
@@ -548,7 +555,7 @@ async def test_retrievalloom_rechecks_artifact_applicability_validation_and_asse
 
         with (
             patch.object(engine, "retrieve", AsyncMock(return_value=response)),
-            patch.object(retriever._guard, "current_and_assessed", AsyncMock(return_value=False)),
+            patch.object(retriever._guard, "assessed", AsyncMock(return_value=False)),
         ):
             assert not (await retriever.retrieve(request)).results
     finally:
@@ -725,12 +732,14 @@ async def test_retrievalloom_rejects_blank_queries_and_keeps_caller_engine_open(
     await retriever.aclose()
 
     engine = RetrievalEngine(
-        EngineConfig(
-            retrieval=RetrievalConfig(
-                default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000)
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(
+                    default_tenant_policy=TenantPolicy(max_top_k=1000, max_candidate_k=1000)
+                ),
+                lifecycle=LifecycleConfig(background=False),
             ),
-            lifecycle=LifecycleConfig(background=False),
-        ),
+        )
     )
     injected = RetrievalLoomRetriever(repository, engine=engine)
     result = await injected.retrieve(request)
@@ -807,8 +816,10 @@ async def test_retrievalloom_graph_depth_fails_without_a_graph_channel() -> None
     await retriever.aclose()
     with pytest.raises(ValueError, match="between 0 and 4"):
         RetrievalLoomRetriever(repository, graph_depth=5)
-    engine = RetrievalEngine(EngineConfig(lifecycle=LifecycleConfig(background=False)))
-    with pytest.raises(ValueError, match="caller-owned"):
+    engine = RetrievalEngine(
+        EngineSetup(config=EngineConfig(lifecycle=LifecycleConfig(background=False)))
+    )
+    with pytest.raises(ValueError, match="engine configuration"):
         RetrievalLoomRetriever(repository, engine=engine, graph_depth=1)
 
 
@@ -821,7 +832,9 @@ async def test_retrievalloom_projection_ttl_refreshes_only_shareable_owned_proje
         RetrievalLoomRetriever(InMemoryArtifactRepository(), projection_ttl=timedelta(0))
     scope = TenantScope(tenant_id="tenant")
     durable = DurableMemoryRepository()
-    engine = RetrievalEngine(EngineConfig(lifecycle=LifecycleConfig(background=False)))
+    engine = RetrievalEngine(
+        EngineSetup(config=EngineConfig(lifecycle=LifecycleConfig(background=False)))
+    )
     retrievers = {
         "expiring": RetrievalLoomRetriever(durable, projection_ttl=timedelta(seconds=30)),
         "disabled": RetrievalLoomRetriever(durable, projection_ttl=None),

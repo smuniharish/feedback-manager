@@ -70,7 +70,9 @@ it handled when the fix is in, and resolves it:
 ```python
 await manager.acknowledge(feedback_id)
 await manager.mark_handled(feedback_id)
-await manager.resolve(feedback_id, resolution={"fixed_in": "prompt-v12"})
+await manager.resolve(
+    CloseFeedbackRequest(feedback_id=feedback_id, resolution={"fixed_in": "prompt-v12"})
+)
 ```
 
 A handler may also move the event itself, for example acknowledging it when it

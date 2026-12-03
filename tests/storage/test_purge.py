@@ -6,6 +6,7 @@ import pytest
 
 from feedback_manager.assessment import AssessmentStatus, LearningDecision
 from feedback_manager.experience import ExecutionExperience
+from feedback_manager.learning import AssessmentJobRequest
 from feedback_manager.storage.artifacts import ArtifactQuery
 from feedback_manager.storage.assessment import AssessmentNotFoundError
 from feedback_manager.storage.experience import ExperienceNotFoundError
@@ -36,7 +37,11 @@ async def learned_experience():
     event = await submit(manager)
     accepted = await accepted_assessment(event, experiences, assessments)
     await learner.enqueue_assessment(
-        event.feedback_id, accepted.assessment_id, assessment_version=accepted.version
+        AssessmentJobRequest(
+            feedback_id=event.feedback_id,
+            assessment_id=accepted.assessment_id,
+            assessment_version=accepted.version,
+        )
     )
     assert await learner.drain() == 1
     (artifact,) = (await engine.repository.query(ArtifactQuery(scope=SCOPE))).artifacts

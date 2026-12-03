@@ -49,19 +49,27 @@ independent.
 ## Assert on stored feedback and events
 
 ```python
-from feedback_manager import FeedbackQuery, FeedbackStatus, FeedbackTarget
+from feedback_manager import (
+    CloseFeedbackRequest,
+    FeedbackQuery,
+    FeedbackStatus,
+    FeedbackTarget,
+    SubmitFeedbackRequest,
+)
 
 
 async def test_corrections_are_resolved(manager: FeedbackManager, sink: RecordingSink) -> None:
     feedback = await manager.submit(
-        source="human",
-        category="correction",
-        target=FeedbackTarget(type="generation", id="gen-42"),
-        payload={"corrected_text": "Canberra"},
+        SubmitFeedbackRequest(
+            source="human",
+            category="correction",
+            target=FeedbackTarget(type="generation", id="gen-42"),
+            payload={"corrected_text": "Canberra"},
+        )
     )
     await manager.acknowledge(feedback.feedback_id)
     await manager.mark_handled(feedback.feedback_id)
-    await manager.resolve(feedback.feedback_id)
+    await manager.resolve(CloseFeedbackRequest(feedback_id=feedback.feedback_id))
 
     (stored,) = await manager.query(FeedbackQuery(category="correction"))
     assert stored.status is FeedbackStatus.RESOLVED

@@ -38,14 +38,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ModelSynthesizer`: evidence-grounded synthesis of related patterns into review
   candidates, never counting contradicting evidence as support.
 - `RetrievalLoomRetriever(graph_depth=...)` enables RetrievalLoom's graph channel.
+- `RetrievalLoomRetriever(setup=...)` builds, owns and closes a RetrievalLoom
+  engine from the caller's `EngineSetup`, so every RetrievalLoom component
+  (embedding, vector, graph, reranker and the rest) is replaceable.
+  `default_engine_config()` returns the default engine configuration to start
+  from.
+- `LanceDBVectorStore` is a native RetrievalLoom vector store, certified by
+  `retrievalloom.testing.VectorStoreContract`; it accepts a URI with
+  `connect_options` or a caller-owned connection.
 - `scripts/stress_learning.py`, a multi-process load and crash-recovery harness
   for background learning on one host, plus multi-process projection tests.
 
 ### Changed
 
-- Dependency pins: `agxai` is `>=1.0.3,<2` and `retrievalloom` is `>=0.2.0,<0.3`.
-  Upgraded `langchain`, `langchain-openai`, `streamlit`, `mkdocstrings-python`
-  and `zensical` to their latest releases.
+- Public operations take one request object. `FeedbackManager.submit` takes a
+  `SubmitFeedbackRequest`; `resolve`, `reject` and `cancel` take a
+  `CloseFeedbackRequest`, and `resolve` now also accepts a `reason`;
+  `expire_overdue` takes an `ExpireOverdueRequest`.
+  `HumanInTheLoopBridge.request` and `resolve` take `HumanInputRequest` and
+  `HumanResponseRequest`. `LearningEngine` operations take `SynthesisRequest`,
+  `ArtifactRequest`, `ReviewRequest` and `InvalidateFeedbackRequest`;
+  `BackgroundLearner` takes `AssessmentJobRequest`, `RecoverAssessmentsRequest`
+  and `LearnerStartRequest`; `RetrievalLoomRetriever.drain_intents` takes a
+  `DrainIntentsRequest`. Requests are frozen, keyword-only dataclasses, so an
+  unknown field fails when the request is built. Operations that need only an
+  ID, such as `acknowledge`, and implementor contracts keep their signatures.
+- Dependency pins: `agxai` is `>=2.0.1,<3` and `retrievalloom` is `>=1.0.0,<2`;
+  every other runtime, extra and development dependency is on its latest
+  release. The `ladybugdb` extra installs `retrievalloom[graph]`.
+- Learned-artifact retrieval runs entirely on RetrievalLoom. The vector,
+  graph and embedding contracts, their in-memory implementations, the
+  LadybugDB graph store, and the matching contract kits were removed from
+  `feedback_manager`; RetrievalLoom's components and `retrievalloom.testing`
+  kits provide them.
+- `LearningEngine` passes its `observer` to the retriever it creates, so
+  projection and retrieval spans are recorded, and skips the second
+  revalidation of results from that retriever.
 - Removed the `deepagents` examples dependency and example 08
   (`examples/08_agent_deepagents_hitl.py`). Every `deepagents` release
   requires `langchain-google-genai`, which conflicts with RetrievalLoom 0.2.0's
@@ -65,12 +93,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   processes no longer misses artifacts published by another process until it
   restarts. It rebuilds a scope's projection after `projection_ttl`, which
   defaults to 30 seconds; `None` disables this.
-
-### Deprecated
-
-- `ArtifactIndexer`, `VectorRetriever`, `GraphRetriever` and `HybridRetriever`
-  emit `DeprecationWarning`; migrate to `RetrievalLoomRetriever` using the table
-  in the RetrievalLoom guide.
 
 ## [0.1.2] - 2026-11-06
 

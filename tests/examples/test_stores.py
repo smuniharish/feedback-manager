@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
     FeedbackConflictError,
     FeedbackEvent,
@@ -26,6 +27,7 @@ from feedback_manager import (
     FeedbackStatus,
     FeedbackStoreError,
     FeedbackTarget,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.storage import InMemoryFeedbackStore
 
@@ -202,13 +204,15 @@ async def test_concurrent_lifecycle_calls_publish_each_change_once(store: Feedba
         changes.append(feedback.status)
 
     event = await manager.submit(
-        source="human", category="rating", target=FeedbackTarget(type="run", id="r")
+        SubmitFeedbackRequest(
+            source="human", category="rating", target=FeedbackTarget(type="run", id="r")
+        )
     )
     manager.subscribe(record)
 
     outcomes = await asyncio.gather(
         *(manager.acknowledge(event.feedback_id) for _ in range(10)),
-        *(manager.cancel(event.feedback_id) for _ in range(5)),
+        *(manager.cancel(CloseFeedbackRequest(feedback_id=event.feedback_id)) for _ in range(5)),
         return_exceptions=True,
     )
 

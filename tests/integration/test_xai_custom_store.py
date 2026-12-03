@@ -14,6 +14,7 @@ from feedback_manager import (
     FeedbackConfigurationError,
     FeedbackManager,
     FeedbackTarget,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
 
@@ -81,10 +82,12 @@ def _runtime() -> XAIRuntime:
 
 async def _feedback_for(manager: FeedbackManager, run_id: str) -> Any:
     return await manager.submit(
-        source="evaluator",
-        category="quality",
-        target=FeedbackTarget(type="run", id=run_id),
-        execution_context=ExecutionContext(run_id=run_id, node_id="work"),
+        SubmitFeedbackRequest(
+            source="evaluator",
+            category="quality",
+            target=FeedbackTarget(type="run", id=run_id),
+            execution_context=ExecutionContext(run_id=run_id, node_id="work"),
+        )
     )
 
 

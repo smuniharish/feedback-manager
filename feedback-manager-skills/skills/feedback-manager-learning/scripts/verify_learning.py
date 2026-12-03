@@ -19,6 +19,9 @@ import sys
 import traceback
 from typing import Any
 
+from feedback_manager import SubmitFeedbackRequest
+from feedback_manager.learning import ArtifactRequest, AssessmentJobRequest, ReviewRequest
+
 LESSON = "Validate tool results before acting."
 
 
@@ -66,12 +69,14 @@ async def checks() -> list[dict[str, Any]]:
     ) as manager:
         events = [
             await manager.for_tenant(scope.tenant_id).submit(
-                source="human",
-                category="correction",
-                target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
-                payload={"correction": LESSON},
-                execution_context=ExecutionContext(agent_id="verify-agent", run_id=run_id),
-                idempotency_key=run_id,
+                SubmitFeedbackRequest(
+                    source="human",
+                    category="correction",
+                    target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
+                    payload={"correction": LESSON},
+                    execution_context=ExecutionContext(agent_id="verify-agent", run_id=run_id),
+                    idempotency_key=run_id,
+                )
             )
             for run_id in ("verify-run-1", "verify-run-2")
         ]
@@ -113,7 +118,11 @@ async def checks() -> list[dict[str, Any]]:
                 )
             )
             await learner.enqueue_assessment(
-                event.feedback_id, assessment.assessment_id, assessment_version=assessment.version
+                AssessmentJobRequest(
+                    feedback_id=event.feedback_id,
+                    assessment_id=assessment.assessment_id,
+                    assessment_version=assessment.version,
+                )
             )
         await learner.drain()
 
@@ -134,9 +143,17 @@ async def checks() -> list[dict[str, Any]]:
             before = await engine.retrieve(request)
             check("a candidate is not retrieved", not before.results)
 
-            await engine.request_review(scope, artifact.artifact_id)
-            await engine.review(scope, artifact.artifact_id, reviewer="verify", approved=True)
-            artifact = await engine.activate(scope, artifact.artifact_id)
+            await engine.request_review(
+                ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
+            )
+            await engine.review(
+                ReviewRequest(
+                    scope=scope, artifact_id=artifact.artifact_id, reviewer="verify", approved=True
+                )
+            )
+            artifact = await engine.activate(
+                ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
+            )
             check("review activates the artifact", artifact.status is ArtifactStatus.ACTIVE)
 
             context = await CustomAgentAdapter().context_injector(engine).build(request)

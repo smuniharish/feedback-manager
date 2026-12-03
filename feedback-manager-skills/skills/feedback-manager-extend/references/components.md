@@ -32,9 +32,6 @@ Pass each to `FeedbackManager(...)` under the argument shown.
 |---|---|---|
 | Artifact repository | `storage.artifacts.ArtifactRepository` | `create`, `get`, `get_many`, `versions`, `update(artifact, *, expected_version)`, `query`, `health`; class flags `durable` and `atomic_projection_intents` |
 | Job queue | `learning.LearningJobStore` | `enqueue`, `claim`, `complete`, `retry`, `dead_letter`, `requeue`, `get`, `list`, `counts`, `checkpoint`, `save_checkpoint`; class flag `durable` |
-| Vector database | `storage.vector.VectorStore` | `capabilities`, `upsert_many`, `get`, `search`, `delete`, `health` |
-| Graph database | `storage.graph.GraphStore` | `capabilities`, `upsert_nodes`, `upsert_relationships`, `get_nodes`, `traverse`, `delete_nodes`, `delete_relationships`, `health` |
-| Embedding model | `embeddings.EmbeddingProvider` | `space`, `embed_documents`, `embed_query`, `health` |
 | Validation policy | `learning.validation.LearningValidationPolicy` | `evaluate(artifact, *, as_of=None) -> ValidationDecision` |
 | Telemetry | `observability.operations.OperationObserver` | `observe(name)` returning a context manager |
 
@@ -47,9 +44,37 @@ override `update_with_projection`, `pending_projections`, and
 `acknowledge_projection`, and set
 `atomic_projection_intents = True`.
 
-The bundled LanceDB and LadybugDB stores accept your own client
-(`LanceDBVectorStore(uri, connection=...)`,
-`LadybugGraphStore(database=...)`); they do not close an injected client.
+## Retrieval components
+
+Learned-artifact retrieval runs on RetrievalLoom. Every RetrievalLoom
+component (vector store, graph store, embedding model, reranker, keyword index,
+and the rest) plugs in through an `EngineSetup`, which the retriever builds,
+owns, and closes:
+
+```python
+from retrievalloom import Components, EngineSetup
+from retrievalloom.graph.ladybug_store import LadybugGraphStore
+
+from feedback_manager.retrieval import RetrievalLoomRetriever, default_engine_config
+from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
+
+setup = EngineSetup(
+    default_engine_config(dense=True, graph_depth=1),
+    Components(
+        embedding=MyEmbeddingModel(),  # a retrievalloom EmbeddingModelABC
+        vector_store=LanceDBVectorStore(connection=my_lancedb_connection),
+        graph_store=LadybugGraphStore("graph.lbug"),
+    ),
+)
+retriever = RetrievalLoomRetriever(repository, setup=setup)
+engine = LearningEngine(repository, retriever=retriever)
+```
+
+`default_engine_config` returns feedback-manager's engine configuration; start
+from it and change any field. Pass `engine=` instead of `setup=` to share an
+engine you own; the retriever then never closes it. `LanceDBVectorStore`
+accepts a `uri` or your own `connection`, plus `connect_options`, and never
+closes an injected connection.
 
 ## agxai components
 
@@ -76,12 +101,12 @@ builds a runtime around a store directly. Certify an agxai store with
 ## Certifying with the kits
 
 ```python
-from feedback_manager.testing import VectorStoreContract
+from feedback_manager.testing import ArtifactRepositoryContract
 
 
-class TestMyVectorStore(VectorStoreContract):
-    async def make_vector_store(self) -> MyVectorStore:
-        return MyVectorStore(...)  # new and empty for every test
+class TestMyRepository(ArtifactRepositoryContract):
+    async def make_repository(self) -> MyRepository:
+        return MyRepository(...)  # new and empty for every test
 ```
 
 | Kit | Factory method |
@@ -89,9 +114,20 @@ class TestMyVectorStore(VectorStoreContract):
 | `FeedbackStoreContract` | `make_store` |
 | `ArtifactRepositoryContract` | `make_repository` |
 | `LearningJobStoreContract` | `make_job_store` |
-| `VectorStoreContract` | `make_vector_store` |
-| `GraphStoreContract` | `make_graph_store` |
-| `EmbeddingProviderContract` | `make_provider` |
 
 The kit tests are synchronous and run their own event loop, so they work
 under plain pytest, unittest, or `scripts/check_component.py`.
+
+Certify RetrievalLoom components with the pytest kits in
+`retrievalloom.testing` (`VectorStoreContract`, `GraphStoreContract`,
+`EmbeddingModelContract`, and one per component kind). Each defines
+`async make_component(self, tmp_path)`:
+
+```python
+from retrievalloom.testing import VectorStoreContract
+
+
+class TestMyVectorStore(VectorStoreContract):
+    async def make_component(self, tmp_path):
+        return MyVectorStore(str(tmp_path / "vectors"))
+```
