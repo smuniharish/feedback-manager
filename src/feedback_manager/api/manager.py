@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     from feedback_manager.api.requests import (
         CloseFeedbackRequest,
         ExpireOverdueRequest,
+        FeedbackIdRequest,
         SubmitFeedbackRequest,
     )
     from feedback_manager.learning.models import ArtifactScope
@@ -323,7 +324,7 @@ class FeedbackManager:
 
     # -- lifecycle -------------------------------------------------------------
 
-    async def acknowledge(self, feedback_id: UUID) -> FeedbackEvent:
+    async def acknowledge(self, request: FeedbackIdRequest) -> FeedbackEvent:
         """Move feedback to ``ACKNOWLEDGED``: a consumer has seen it.
 
         Lifecycle methods are idempotent: moving an event to the status it is
@@ -335,14 +336,14 @@ class FeedbackManager:
                 lifecycle policy.
             FeedbackStoreError: If the store fails.
         """
-        return await self._transition(feedback_id, FeedbackStatus.ACKNOWLEDGED)
+        return await self._transition(request.feedback_id, FeedbackStatus.ACKNOWLEDGED)
 
-    async def mark_handled(self, feedback_id: UUID) -> FeedbackEvent:
+    async def mark_handled(self, request: FeedbackIdRequest) -> FeedbackEvent:
         """Move feedback to ``HANDLED``: processing finished and awaits a resolution.
 
         Raises the same errors as `acknowledge`.
         """
-        return await self._transition(feedback_id, FeedbackStatus.HANDLED)
+        return await self._transition(request.feedback_id, FeedbackStatus.HANDLED)
 
     async def resolve(self, request: CloseFeedbackRequest) -> FeedbackEvent:
         """Close ``HANDLED`` feedback as ``RESOLVED``.
@@ -373,12 +374,12 @@ class FeedbackManager:
             resolution=_resolution(request.resolution, request.reason),
         )
 
-    async def expire(self, feedback_id: UUID) -> FeedbackEvent:
+    async def expire(self, request: FeedbackIdRequest) -> FeedbackEvent:
         """Close pending feedback as ``EXPIRED``.
 
         Raises the same errors as `acknowledge`.
         """
-        return await self._transition(feedback_id, FeedbackStatus.EXPIRED)
+        return await self._transition(request.feedback_id, FeedbackStatus.EXPIRED)
 
     async def expire_overdue(self, request: ExpireOverdueRequest) -> list[FeedbackEvent]:
         """Expire every pending event that ``policy`` considers overdue.
@@ -409,13 +410,13 @@ class FeedbackManager:
 
     # -- retrieval -------------------------------------------------------------
 
-    async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
-        """Return the feedback with ``feedback_id``, or ``None``.
+    async def get(self, request: FeedbackIdRequest) -> FeedbackEvent | None:
+        """Return the requested feedback, or ``None`` when it does not exist.
 
         Raises:
             FeedbackStoreError: If the store fails.
         """
-        return await self._call_store(partial(self._store.get, feedback_id))
+        return await self._call_store(partial(self._store.get, request.feedback_id))
 
     async def query(self, query: FeedbackQuery | None = None) -> Sequence[FeedbackEvent]:
         """Return the feedback matching ``query``; every event when it is omitted.
@@ -561,7 +562,7 @@ class FeedbackManager:
     ) -> tuple[FeedbackEvent, bool]:
         """Move feedback to ``status``; also return whether this call changed it."""
         for _ in range(_TRANSITION_ATTEMPTS):
-            current = await self.get(feedback_id)
+            current = await self._call_store(partial(self._store.get, feedback_id))
             if current is None:
                 raise FeedbackNotFoundError("unknown feedback event", feedback_id=feedback_id)
             if validate_transition(feedback_id, current.status, status).idempotent:

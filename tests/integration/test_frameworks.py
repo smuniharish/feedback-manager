@@ -15,6 +15,7 @@ from feedback_manager import (
     ExecutionContext,
     FeedbackCategory,
     FeedbackConfigurationError,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackStatus,
     FeedbackTarget,
@@ -270,7 +271,7 @@ class TestHumanInTheLoopBridge:
                 )
             )
 
-        assert await manager.get(request.feedback_id) == request
+        assert await manager.get(FeedbackIdRequest(feedback_id=request.feedback_id)) == request
 
     async def test_a_refusal_rejects_the_request(self) -> None:
         manager = FeedbackManager()

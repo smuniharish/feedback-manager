@@ -23,6 +23,7 @@ from feedback_manager import (
     CloseFeedbackRequest,
     FeedbackCategory,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackQuery,
@@ -39,11 +40,12 @@ OPEN_STATUSES = tuple(status for status in FeedbackStatus if status not in TERMI
 
 
 def event_label(event: FeedbackEvent) -> str:
-    """How one event is listed; the ID prefix tells apart events that look alike."""
-    return (
-        f"{event.category} on {event.target.type} {event.target.id} "
-        f"[{event.status}] {str(event.feedback_id)[:8]}"
-    )
+    """How one event is listed; the ID prefix tells apart events that look alike.
+
+    The label leaves out the status: the browser tracks the chosen option by its
+    label, so a label that changes with every review action loses the choice.
+    """
+    return f"{event.category} on {event.target.type} {event.target.id} {str(event.feedback_id)[:8]}"
 
 
 @st.cache_resource
@@ -121,9 +123,15 @@ def lifecycle_actions(manager: FeedbackManager) -> None:
         key="review_selection",
         placeholder="Choose feedback to review",
     )
+    if choice is not None:
+        st.caption(f"Status: {by_id[choice].status}")
     actions = {
-        "Acknowledge": manager.acknowledge,
-        "Mark handled": manager.mark_handled,
+        "Acknowledge": lambda feedback_id: manager.acknowledge(
+            FeedbackIdRequest(feedback_id=feedback_id)
+        ),
+        "Mark handled": lambda feedback_id: manager.mark_handled(
+            FeedbackIdRequest(feedback_id=feedback_id)
+        ),
         "Resolve": lambda feedback_id: manager.resolve(
             CloseFeedbackRequest(feedback_id=feedback_id)
         ),

@@ -22,9 +22,12 @@ base class: subclass it, and the manager checks the type when it is built.
 
 ```python
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
+    ExpireOverdueRequest,
     FeedbackCategory,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackProvenanceReference,
     FeedbackQuery,
@@ -33,6 +36,9 @@ from feedback_manager import (
     FeedbackStream,
     FeedbackTarget,
     FeedbackTargetType,
+    HumanInputRequest,
+    HumanResponseRequest,
+    SubmitFeedbackRequest,
     Subscription,
     validate_transition,
     __version__,
@@ -148,15 +154,15 @@ no state.
 
 | Method | Behavior |
 |---|---|
-| `await submit(*, source, category, target, payload=None, metadata=None, execution_context=None, idempotency_key=None, feedback_type=None) -> FeedbackEvent` | Validate, redact, correlate, resolve provenance, store as `RECEIVED`, publish, route. A stored `idempotency_key` returns the stored event before any processing. |
-| `await acknowledge(feedback_id)` | `RECEIVED` to `ACKNOWLEDGED`. |
-| `await mark_handled(feedback_id)` | `ACKNOWLEDGED` to `HANDLED`. |
-| `await resolve(feedback_id, *, resolution=None)` | `HANDLED` to `RESOLVED`. |
-| `await reject(feedback_id, *, reason=None, resolution=None)` | To `REJECTED`; `reason` is added to `resolution["reason"]`. |
-| `await cancel(feedback_id, *, reason=None, resolution=None)` | To `CANCELLED`. |
-| `await expire(feedback_id)` | Pending feedback to `EXPIRED`. |
-| `await expire_overdue(policy, *, now=None) -> list[FeedbackEvent]` | Expire every overdue pending event and return the ones this call expired; skips events that changed, were deleted, or are denied. Safe to run from several workers. |
-| `await get(feedback_id) -> FeedbackEvent \| None` | One event. |
+| `await submit(SubmitFeedbackRequest(source, category, target, payload=None, metadata=None, execution_context=None, idempotency_key=None, feedback_type=None)) -> FeedbackEvent` | Validate, redact, correlate, resolve provenance, store as `RECEIVED`, publish, route. A stored `idempotency_key` returns the stored event before any processing. |
+| `await acknowledge(FeedbackIdRequest(feedback_id))` | `RECEIVED` to `ACKNOWLEDGED`. |
+| `await mark_handled(FeedbackIdRequest(feedback_id))` | `ACKNOWLEDGED` to `HANDLED`. |
+| `await resolve(CloseFeedbackRequest(feedback_id, reason=None, resolution=None))` | `HANDLED` to `RESOLVED`. |
+| `await reject(CloseFeedbackRequest(feedback_id, reason=None, resolution=None))` | To `REJECTED`; `reason` is added to `resolution["reason"]`. |
+| `await cancel(CloseFeedbackRequest(feedback_id, reason=None, resolution=None))` | To `CANCELLED`. |
+| `await expire(FeedbackIdRequest(feedback_id))` | Pending feedback to `EXPIRED`. |
+| `await expire_overdue(ExpireOverdueRequest(policy, now=None)) -> list[FeedbackEvent]` | Expire every overdue pending event and return the ones this call expired; skips events that changed, were deleted, or are denied. Safe to run from several workers. |
+| `await get(FeedbackIdRequest(feedback_id)) -> FeedbackEvent \| None` | One event. |
 | `await query(query=None) -> Sequence[FeedbackEvent]` | Matching events; all when `query` is `None`. |
 | `subscribe(subscriber) -> Subscription` | Call a `FeedbackSubscriber`, or an `async def` function wrapped in `FunctionSubscriber`, with every new event and lifecycle change. |
 | `stream(query=None) -> FeedbackStream` | Async iterator of changes from now on; call inside a running event loop. |
@@ -380,11 +386,12 @@ LangChain and LangGraph:
   generation_id=None, message_id=None, interrupt_id=None)`.
 - `execution_context_from_snapshot(snapshot)`: thread, checkpoint, run ID, and
   the single pending interrupt and its node.
-- `LangGraphHumanInTheLoopBridge(manager)`: `await request(*, target, interrupt=None,
-  prompt=None, execution_context=None, category=REQUEST_FOR_HUMAN,
-  metadata=None, idempotency_key=None)`; `await resolve(feedback_id, *,
-  response, approved=None)` (rejects when `approved is False`, resolves
-  otherwise); `resume_command(response, *, interrupt_id=None) -> Command`.
+- `LangGraphHumanInTheLoopBridge(manager)`: `await request(HumanInputRequest(target,
+  interrupt=None, prompt=None, execution_context=None,
+  category=REQUEST_FOR_HUMAN, metadata=None, idempotency_key=None))`; `await
+  resolve(HumanResponseRequest(feedback_id, response, approved=None))` (rejects
+  when `approved is False`, resolves otherwise); `resume_command(response, *,
+  interrupt_id=None) -> Command`.
 - `extract_interrupts(chunk) -> tuple[Interrupt, ...]` and `INTERRUPT_KEY`.
 - `AgxaiProvenanceProvider(runtime=None, *, store=None)`: `await
   resolve(feedback)` returns a `FeedbackProvenanceReference` or `None`. Pass

@@ -6,6 +6,7 @@ import pytest
 from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackQuery,
     SubmitFeedbackRequest,
@@ -57,9 +58,9 @@ async def test_tenant_idempotency_and_query():
     )
     assert await alice.query() == [first]
     assert await alice.query(FeedbackQuery(idempotency_key="same")) == [first]
-    assert await bob.get(first.feedback_id) is None
-    assert await alice.get(uuid4()) is None
-    assert await alice.get(first.feedback_id) == first
+    assert await bob.get(FeedbackIdRequest(feedback_id=first.feedback_id)) is None
+    assert await alice.get(FeedbackIdRequest(feedback_id=uuid4())) is None
+    assert await alice.get(FeedbackIdRequest(feedback_id=first.feedback_id)) == first
     assert len(await manager.query(FeedbackQuery(idempotency_key="same"))) == 3
     assert await manager.query(FeedbackQuery(unscoped_only=True)) == [unscoped]
     assert await alice.query(FeedbackQuery(tenant_id="bob")) == [first]
@@ -72,18 +73,19 @@ async def test_tenant_lifecycle_never_mutates_foreign_feedback():
         SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
     )
     close = CloseFeedbackRequest(feedback_id=event.feedback_id)
+    selected = FeedbackIdRequest(feedback_id=event.feedback_id)
     for attempt in (
-        stranger.acknowledge(event.feedback_id),
-        stranger.mark_handled(event.feedback_id),
+        stranger.acknowledge(selected),
+        stranger.mark_handled(selected),
         stranger.resolve(close),
         stranger.reject(close),
         stranger.cancel(close),
-        stranger.expire(event.feedback_id),
+        stranger.expire(selected),
     ):
         with pytest.raises(FeedbackNotFoundError):
             await attempt
-    await owner.acknowledge(event.feedback_id)
-    await owner.mark_handled(event.feedback_id)
+    await owner.acknowledge(selected)
+    await owner.mark_handled(selected)
     resolved = await owner.resolve(
         CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"answer": "done"})
     )
@@ -91,7 +93,7 @@ async def test_tenant_lifecycle_never_mutates_foreign_feedback():
     for action in (
         lambda feedback_id: owner.reject(CloseFeedbackRequest(feedback_id=feedback_id)),
         lambda feedback_id: owner.cancel(CloseFeedbackRequest(feedback_id=feedback_id)),
-        owner.expire,
+        lambda feedback_id: owner.expire(FeedbackIdRequest(feedback_id=feedback_id)),
     ):
         fresh = await owner.submit(
             SubmitFeedbackRequest(source="human", category="rating", target=TARGET)

@@ -39,9 +39,11 @@ from feedback_manager.learning.requests import (
     AssessmentJobRequest,
     InvalidateFeedbackRequest,
     LearnerStartRequest,
+    PurgeExperienceRequest,
     RecoverAssessmentsRequest,
     ReviewRequest,
     SynthesisRequest,
+    VerifyAssessmentRequest,
 )
 from feedback_manager.learning.worker import (
     BackgroundLearner,
@@ -80,6 +82,7 @@ __all__ = [
     "LearningSignal",
     "LearningValidationError",
     "LearningWorkerStats",
+    "PurgeExperienceRequest",
     "RecoverAssessmentsRequest",
     "RetryPolicy",
     "ReviewRequest",
@@ -91,5 +94,6 @@ __all__ = [
     "TenantScope",
     "UnsupportedCapabilityError",
     "ValidationRecord",
+    "VerifyAssessmentRequest",
     "validate_artifact_transition",
 ]

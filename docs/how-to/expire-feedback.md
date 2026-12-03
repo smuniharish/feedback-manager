@@ -65,5 +65,5 @@ checks a single event.
 
 ## Expiring one event
 
-`manager.expire(feedback_id)` expires one pending event immediately, for
-example when the conversation it belongs to is deleted.
+`manager.expire(FeedbackIdRequest(feedback_id=...))` expires one pending event
+immediately, for example when the conversation it belongs to is deleted.

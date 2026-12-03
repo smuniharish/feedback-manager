@@ -25,6 +25,7 @@ from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackManagerError,
@@ -70,7 +71,7 @@ async def test_illegal_closing_moves_do_not_persist_a_resolution() -> None:
             CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"applied": True})
         )
 
-    stored = await manager.get(event.feedback_id)
+    stored = await manager.get(FeedbackIdRequest(feedback_id=event.feedback_id))
     assert stored is not None
     assert stored.resolution is None
 
@@ -92,7 +93,7 @@ async def test_each_terminal_status_has_its_own_event_name(sink: RecordingSink) 
     manager = FeedbackManager(observability_sink=sink)
     await manager.reject(CloseFeedbackRequest(feedback_id=(await _submit(manager)).feedback_id))
     await manager.cancel(CloseFeedbackRequest(feedback_id=(await _submit(manager)).feedback_id))
-    await manager.expire((await _submit(manager)).feedback_id)
+    await manager.expire(FeedbackIdRequest(feedback_id=(await _submit(manager)).feedback_id))
 
     assert [name for name in sink.names if name != "feedback.received"] == [
         "feedback.rejected",
@@ -230,8 +231,8 @@ async def test_resolving_an_advanced_request_succeeds() -> None:
     manager = FeedbackManager()
     bridge = LangGraphHumanInTheLoopBridge(manager)
     request = await bridge.request(HumanInputRequest(target=TARGET, prompt="ok?"))
-    await manager.acknowledge(request.feedback_id)
-    await manager.mark_handled(request.feedback_id)
+    await manager.acknowledge(FeedbackIdRequest(feedback_id=request.feedback_id))
+    await manager.mark_handled(FeedbackIdRequest(feedback_id=request.feedback_id))
 
     resolved = await bridge.resolve(
         HumanResponseRequest(feedback_id=request.feedback_id, response="yes", approved=True)
@@ -286,7 +287,7 @@ async def test_a_failing_observability_sink_does_not_fail_stored_feedback() -> N
 
     event = await _submit(manager)
 
-    assert await manager.get(event.feedback_id) == event
+    assert await manager.get(FeedbackIdRequest(feedback_id=event.feedback_id)) == event
 
 
 def test_handled_feedback_is_not_considered_expired() -> None:

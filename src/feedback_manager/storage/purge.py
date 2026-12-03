@@ -2,7 +2,8 @@
 
 `ExperiencePurger` composes the public experience, assessment, payload and
 learning contracts. It is not a distributed transaction: each step is
-idempotent, and a failed purge is completed by calling `purge` again.
+idempotent, and a failed purge is completed by calling `purge` again with the
+same `PurgeExperienceRequest`.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from feedback_manager._logging import get_logger
 from feedback_manager.learning.models import TenantScope
-from feedback_manager.learning.requests import InvalidateFeedbackRequest
+from feedback_manager.learning.requests import InvalidateFeedbackRequest, PurgeExperienceRequest
 from feedback_manager.storage.assessment import AssessmentRepositoryABC
 from feedback_manager.storage.experience import ExperienceNotFoundError, ExperienceRepositoryABC
 from feedback_manager.storage.payload import PayloadScope, PayloadStoreABC, _check_scope
@@ -77,9 +78,10 @@ class ExperiencePurger:
         self.assessments = assessments
         self.engine = engine
 
-    async def purge(self, scope: PayloadScope, experience_id: UUID) -> PurgeReport:
+    async def purge(self, request: PurgeExperienceRequest) -> PurgeReport:
         """Purge one scoped experience; repeat the call to finish a failed purge."""
-        scope = _check_scope(scope)
+        scope = _check_scope(request.scope)
+        experience_id = request.experience_id
         if not isinstance(experience_id, UUID):
             raise TypeError("experience_id must be a UUID")
         versions = await self._experience_versions(scope, experience_id)

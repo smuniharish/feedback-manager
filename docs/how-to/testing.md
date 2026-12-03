@@ -51,6 +51,7 @@ independent.
 ```python
 from feedback_manager import (
     CloseFeedbackRequest,
+    FeedbackIdRequest,
     FeedbackQuery,
     FeedbackStatus,
     FeedbackTarget,
@@ -67,8 +68,9 @@ async def test_corrections_are_resolved(manager: FeedbackManager, sink: Recordin
             payload={"corrected_text": "Canberra"},
         )
     )
-    await manager.acknowledge(feedback.feedback_id)
-    await manager.mark_handled(feedback.feedback_id)
+    selected = FeedbackIdRequest(feedback_id=feedback.feedback_id)
+    await manager.acknowledge(selected)
+    await manager.mark_handled(selected)
     await manager.resolve(CloseFeedbackRequest(feedback_id=feedback.feedback_id))
 
     (stored,) = await manager.query(FeedbackQuery(category="correction"))

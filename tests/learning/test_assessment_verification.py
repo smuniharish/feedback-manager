@@ -11,6 +11,7 @@ from feedback_manager.assessment import (
     ConservativeFeedbackCritic,
     LearningDecision,
 )
+from feedback_manager.learning import VerifyAssessmentRequest
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.errors import LearningScopeError, LearningValidationError
 from feedback_manager.storage import InMemoryFeedbackStore
@@ -85,15 +86,27 @@ async def test_verifier_requires_support_separate_decision_and_current_sources()
     await feedback.create(event)
     await experiences.create(experience)
     await experiences.create(supporting)
-    assert (await verifier.verify(SCOPE, uuid4(), feedback_id=event.feedback_id)).reason == (
-        "assessment_not_found"
-    )
-    await assessments.create(assessment)
-    assert (await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=uuid4())).reason == (
-        "feedback_mismatch"
-    )
     assert (
-        await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=uuid4(), feedback_id=event.feedback_id
+            )
+        )
+    ).reason == ("assessment_not_found")
+    await assessments.create(assessment)
+    assert (
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=uuid4()
+            )
+        )
+    ).reason == ("feedback_mismatch")
+    assert (
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
+        )
     ).reason == "assessment_not_supported"
     supported = assessment.model_copy(
         update={
@@ -104,7 +117,11 @@ async def test_verifier_requires_support_separate_decision_and_current_sources()
     )
     await assessments.update(supported, expected_version=1)
     assert (
-        await verifier.verify(SCOPE, supported.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=supported.assessment_id, feedback_id=event.feedback_id
+            )
+        )
     ).reason == "decision_missing"
     decision = LearningDecision(
         scope=SCOPE,
@@ -115,20 +132,32 @@ async def test_verifier_requires_support_separate_decision_and_current_sources()
         decided_at=supported.assessed_at,
     )
     await assessments.decide(decision)
-    result = await verifier.verify(SCOPE, supported.assessment_id, feedback_id=event.feedback_id)
+    result = await verifier.verify(
+        VerifyAssessmentRequest(
+            scope=SCOPE, assessment_id=supported.assessment_id, feedback_id=event.feedback_id
+        )
+    )
     assert result.eligible
     await feedback.transition(
         event.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
     )
     assert (
-        await verifier.verify(SCOPE, supported.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=supported.assessment_id, feedback_id=event.feedback_id
+            )
+        )
     ).reason == "feedback_changed"
     updated = experience.model_copy(
         update={"version": 2, "updated_at": experience.updated_at + timedelta(microseconds=1)}
     )
     await experiences.update(updated, expected_version=1)
     assert (
-        await verifier.verify(SCOPE, supported.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=supported.assessment_id, feedback_id=event.feedback_id
+            )
+        )
     ).reason == "experience_changed"
 
 
@@ -166,7 +195,11 @@ async def test_verifier_requires_explicit_feedback_experience_link() -> None:
             reviewer="reviewer",
         )
     )
-    result = await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+    result = await verifier.verify(
+        VerifyAssessmentRequest(
+            scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+        )
+    )
     assert not result.eligible
     assert result.reason == "feedback_experience_link_unverified"
 
@@ -196,7 +229,9 @@ async def test_verifier_reports_missing_or_rejected_inputs(accepted: bool, reaso
         )
     )
     result = await AssessmentVerifier(feedback, experiences, assessments).verify(
-        SCOPE, assessment.assessment_id, feedback_id=event.feedback_id
+        VerifyAssessmentRequest(
+            scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+        )
     )
     assert not result.eligible
     assert result.reason == reason
@@ -219,29 +254,49 @@ async def test_verifier_rejects_missing_stale_and_nonindependent_support() -> No
         ),
     ):
         assert (
-            await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+            await verifier.verify(
+                VerifyAssessmentRequest(
+                    scope=SCOPE,
+                    assessment_id=assessment.assessment_id,
+                    feedback_id=event.feedback_id,
+                )
+            )
         ).eligible
     empty = InMemoryExperienceRepository()
     await empty.create(experience)
     verifier.experiences = empty
-    result = await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+    result = await verifier.verify(
+        VerifyAssessmentRequest(
+            scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+        )
+    )
     assert result.reason == "supporting_experience_not_found"
     await empty.create(supporting)
     revised = supporting.model_copy(
         update={"version": 2, "updated_at": supporting.updated_at + timedelta(microseconds=1)}
     )
     await empty.update(revised, expected_version=1)
-    result = await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+    result = await verifier.verify(
+        VerifyAssessmentRequest(
+            scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+        )
+    )
     assert result.reason == "supporting_experience_changed"
 
     identical_run = supporting.model_copy(update={"execution_id": experience.execution_id})
     with patch.object(verifier.experiences, "get", side_effect=[experience, identical_run]):
         result = await verifier.verify(
-            SCOPE, assessment.assessment_id, feedback_id=event.feedback_id
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
         )
     assert result.reason == "insufficient_independent_support"
     verifier.experiences = InMemoryExperienceRepository()
-    result = await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+    result = await verifier.verify(
+        VerifyAssessmentRequest(
+            scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+        )
+    )
     assert result.reason == "experience_not_found"
 
 
@@ -254,7 +309,9 @@ async def test_verifier_rejects_future_and_changed_records() -> None:
         return_value=assessment.model_copy(update={"assessed_at": future}),
     ):
         result = await verifier.verify(
-            SCOPE, assessment.assessment_id, feedback_id=event.feedback_id
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
         )
     assert result.reason == "assessment_in_future"
     with patch.object(
@@ -263,13 +320,17 @@ async def test_verifier_rejects_future_and_changed_records() -> None:
         return_value=decision.model_copy(update={"decided_at": future}),
     ):
         result = await verifier.verify(
-            SCOPE, assessment.assessment_id, feedback_id=event.feedback_id
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
         )
     assert result.reason == "decision_in_future"
     changed = experience.model_copy(update={"status": "changed"})
     with patch.object(verifier.experiences, "get", side_effect=[changed, supporting]):
         result = await verifier.verify(
-            SCOPE, assessment.assessment_id, feedback_id=event.feedback_id
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
         )
     assert result.reason == "experience_changed"
     with patch.object(
@@ -278,7 +339,9 @@ async def test_verifier_rejects_future_and_changed_records() -> None:
         return_value=event.model_copy(update={"status": FeedbackStatus.CREATED}),
     ):
         result = await verifier.verify(
-            SCOPE, assessment.assessment_id, feedback_id=event.feedback_id
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
         )
     assert result.reason == "feedback_not_received"
     with patch.object(
@@ -287,7 +350,9 @@ async def test_verifier_rejects_future_and_changed_records() -> None:
         side_effect=[assessment, assessment.model_copy(update={"version": 2})],
     ):
         result = await verifier.verify(
-            SCOPE, assessment.assessment_id, feedback_id=event.feedback_id
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
         )
     assert result.reason == "assessment_changed"
 
@@ -302,7 +367,11 @@ async def test_verifier_rejects_wrong_scope_and_provider_identity() -> None:
         ),
         pytest.raises(LearningScopeError),
     ):
-        await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
+        )
     with (
         patch.object(
             verifier.assessments,
@@ -311,14 +380,22 @@ async def test_verifier_rejects_wrong_scope_and_provider_identity() -> None:
         ),
         pytest.raises(LearningScopeError),
     ):
-        await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
+        )
     with (
         patch.object(
             verifier.feedback, "get", return_value=event.model_copy(update={"feedback_id": uuid4()})
         ),
         pytest.raises(LearningValidationError),
     ):
-        await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
+        )
     with (
         patch.object(
             verifier.experiences,
@@ -327,7 +404,11 @@ async def test_verifier_rejects_wrong_scope_and_provider_identity() -> None:
         ),
         pytest.raises(LearningScopeError),
     ):
-        await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
+        )
     with (
         patch.object(
             verifier.experiences,
@@ -336,4 +417,8 @@ async def test_verifier_rejects_wrong_scope_and_provider_identity() -> None:
         ),
         pytest.raises(LearningScopeError),
     ):
-        await verifier.verify(SCOPE, assessment.assessment_id, feedback_id=event.feedback_id)
+        await verifier.verify(
+            VerifyAssessmentRequest(
+                scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id
+            )
+        )

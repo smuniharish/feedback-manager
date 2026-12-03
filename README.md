@@ -126,6 +126,7 @@ import asyncio
 from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackQuery,
     FeedbackTarget,
@@ -150,8 +151,9 @@ async def main() -> None:
     print(f"{feedback.status}: correlated by {feedback.correlation_id}")
 
     # Take it through its lifecycle once the correction is applied.
-    await manager.acknowledge(feedback.feedback_id)
-    await manager.mark_handled(feedback.feedback_id)
+    selected = FeedbackIdRequest(feedback_id=feedback.feedback_id)
+    await manager.acknowledge(selected)
+    await manager.mark_handled(selected)
     resolved = await manager.resolve(
         CloseFeedbackRequest(
             feedback_id=feedback.feedback_id,

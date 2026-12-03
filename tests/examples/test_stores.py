@@ -20,6 +20,7 @@ from feedback_manager import (
     ExecutionContext,
     FeedbackConflictError,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackNotFoundError,
@@ -211,12 +212,12 @@ async def test_concurrent_lifecycle_calls_publish_each_change_once(store: Feedba
     manager.subscribe(record)
 
     outcomes = await asyncio.gather(
-        *(manager.acknowledge(event.feedback_id) for _ in range(10)),
+        *(manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id)) for _ in range(10)),
         *(manager.cancel(CloseFeedbackRequest(feedback_id=event.feedback_id)) for _ in range(5)),
         return_exceptions=True,
     )
 
-    final = await manager.get(event.feedback_id)
+    final = await manager.get(FeedbackIdRequest(feedback_id=event.feedback_id))
     assert final is not None
     assert final.status is FeedbackStatus.CANCELLED
     assert all(isinstance(outcome, FeedbackEvent | FeedbackLifecycleError) for outcome in outcomes)

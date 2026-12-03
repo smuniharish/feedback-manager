@@ -13,6 +13,7 @@ from langgraph.types import Interrupt, interrupt
 
 from feedback_manager import (
     ExecutionContext,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackNotFoundError,
@@ -237,9 +238,9 @@ class TestHumanInTheLoopBridge:
         manager = FeedbackManager()
         bridge = LangGraphHumanInTheLoopBridge(manager)
         request = await bridge.request(HumanInputRequest(target=TARGET, prompt="ok?"))
-        await manager.acknowledge(request.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=request.feedback_id))
         if advanced_to == "mark_handled":
-            await manager.mark_handled(request.feedback_id)
+            await manager.mark_handled(FeedbackIdRequest(feedback_id=request.feedback_id))
 
         resolved = await bridge.resolve(
             HumanResponseRequest(feedback_id=request.feedback_id, response="yes")

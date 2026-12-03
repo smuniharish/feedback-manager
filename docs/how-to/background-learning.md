@@ -78,10 +78,11 @@ database in CI.
 every payload they reference, within one scope:
 
 ```python
+from feedback_manager.learning import PurgeExperienceRequest
 from feedback_manager.storage.purge import ExperiencePurger
 
 purger = ExperiencePurger(experiences, payloads, assessments=assessments, engine=engine)
-report = await purger.purge(scope, experience_id)
+report = await purger.purge(PurgeExperienceRequest(scope=scope, experience_id=experience_id))
 ```
 
 When an engine is supplied, it first calls `invalidate_feedback` for each

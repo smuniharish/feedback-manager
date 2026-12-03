@@ -68,8 +68,9 @@ what happens next. A reviewer acknowledges an item when they pick it up, marks
 it handled when the fix is in, and resolves it:
 
 ```python
-await manager.acknowledge(feedback_id)
-await manager.mark_handled(feedback_id)
+selected = FeedbackIdRequest(feedback_id=feedback_id)
+await manager.acknowledge(selected)
+await manager.mark_handled(selected)
 await manager.resolve(
     CloseFeedbackRequest(feedback_id=feedback_id, resolution={"fixed_in": "prompt-v12"})
 )

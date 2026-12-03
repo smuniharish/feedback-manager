@@ -55,8 +55,9 @@ async def rate_answer(generation_id: str, thread_id: str, user_id: str, score: i
 Then move it through the lifecycle as it is worked on:
 
 ```python
-await manager.acknowledge(feedback_id)
-await manager.mark_handled(feedback_id)
+selected = FeedbackIdRequest(feedback_id=feedback_id)
+await manager.acknowledge(selected)
+await manager.mark_handled(selected)
 await manager.resolve(
     CloseFeedbackRequest(feedback_id=feedback_id, resolution={"applied_to": "faq"})
 )

@@ -11,6 +11,7 @@ from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
     FeedbackCategory,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackQuery,
     FeedbackSource,
@@ -37,8 +38,8 @@ async def main() -> None:
     print(f"Recorded correction {correction.feedback_id} ({correction.status})")
 
     # Your application applies the correction, then closes the feedback.
-    await manager.acknowledge(correction.feedback_id)
-    await manager.mark_handled(correction.feedback_id)
+    await manager.acknowledge(FeedbackIdRequest(feedback_id=correction.feedback_id))
+    await manager.mark_handled(FeedbackIdRequest(feedback_id=correction.feedback_id))
     resolved = await manager.resolve(
         CloseFeedbackRequest(
             feedback_id=correction.feedback_id, resolution={"applied_to": "faq-cache"}

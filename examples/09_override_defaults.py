@@ -29,6 +29,7 @@ from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackStatus,
@@ -169,8 +170,8 @@ async def main() -> None:
     print(f"provenance:         {feedback.provenance and feedback.provenance.summary}")
     print(f"redaction_policy:   payload={feedback.payload}")
 
-    await manager.acknowledge(feedback.feedback_id)
-    await manager.mark_handled(feedback.feedback_id)
+    await manager.acknowledge(FeedbackIdRequest(feedback_id=feedback.feedback_id))
+    await manager.mark_handled(FeedbackIdRequest(feedback_id=feedback.feedback_id))
     try:
         await manager.resolve(CloseFeedbackRequest(feedback_id=feedback.feedback_id))
     except FeedbackLifecycleError as error:

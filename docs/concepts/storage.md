@@ -46,8 +46,8 @@ everything = await manager.query()
 
 Invalid queries fail when they are built, with `FeedbackValidationError`: an
 unknown status, a timezone-naive time, an empty time range, or a `limit` that
-is not a positive integer. `manager.get(feedback_id)` returns one event, or
-`None`.
+is not a positive integer. `manager.get(FeedbackIdRequest(feedback_id=...))` returns
+one event, or `None`.
 
 ## The store contract
 

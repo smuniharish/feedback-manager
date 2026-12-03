@@ -52,17 +52,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Public operations take one request object. `FeedbackManager.submit` takes a
-  `SubmitFeedbackRequest`; `resolve`, `reject` and `cancel` take a
+  `SubmitFeedbackRequest`; `get`, `acknowledge`, `mark_handled` and `expire`
+  take a `FeedbackIdRequest`; `resolve`, `reject` and `cancel` take a
   `CloseFeedbackRequest`, and `resolve` now also accepts a `reason`;
-  `expire_overdue` takes an `ExpireOverdueRequest`.
+  `expire_overdue` takes an `ExpireOverdueRequest`. `TenantFeedbackManager`
+  takes the same requests.
   `HumanInTheLoopBridge.request` and `resolve` take `HumanInputRequest` and
   `HumanResponseRequest`. `LearningEngine` operations take `SynthesisRequest`,
   `ArtifactRequest`, `ReviewRequest` and `InvalidateFeedbackRequest`;
   `BackgroundLearner` takes `AssessmentJobRequest`, `RecoverAssessmentsRequest`
   and `LearnerStartRequest`; `RetrievalLoomRetriever.drain_intents` takes a
-  `DrainIntentsRequest`. Requests are frozen, keyword-only dataclasses, so an
-  unknown field fails when the request is built. Operations that need only an
-  ID, such as `acknowledge`, and implementor contracts keep their signatures.
+  `DrainIntentsRequest`; `AssessmentVerifier.verify` takes a
+  `VerifyAssessmentRequest` and `ExperiencePurger.purge` a
+  `PurgeExperienceRequest`. Requests are frozen, keyword-only dataclasses, so
+  an unknown field fails when the request is built. The contracts you
+  implement, such as `FeedbackStore`, keep their signatures.
 - Dependency pins: `agxai` is `>=2.0.1,<3` and `retrievalloom` is `>=1.0.0,<2`;
   every other runtime, extra and development dependency is on its latest
   release. The `ladybugdb` extra installs `retrievalloom[graph]`.
