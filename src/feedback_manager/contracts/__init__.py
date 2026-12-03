@@ -13,7 +13,12 @@ from feedback_manager.contracts.policy import (
 )
 from feedback_manager.contracts.provenance import ProvenanceProvider
 from feedback_manager.contracts.router import FeedbackRouter
-from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore, TransitionFeedbackRequest
+from feedback_manager.contracts.store import (
+    FeedbackQuery,
+    FeedbackStore,
+    GetFeedbackRequest,
+    TransitionFeedbackRequest,
+)
 from feedback_manager.contracts.subscriber import FeedbackSubscriber, FunctionSubscriber
 
 __all__ = [
@@ -28,6 +33,7 @@ __all__ = [
     "FeedbackStore",
     "FeedbackSubscriber",
     "FunctionSubscriber",
+    "GetFeedbackRequest",
     "ProvenanceProvider",
     "TransitionFeedbackRequest",
 ]

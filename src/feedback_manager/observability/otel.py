@@ -16,7 +16,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 from feedback_manager.observability.hooks import ObservabilitySink
-from feedback_manager.observability.operations import OperationObserver
+from feedback_manager.observability.operations import ObserveOperationRequest, OperationObserver
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -72,9 +72,9 @@ class OpenTelemetryObservabilitySink(ObservabilitySink, OperationObserver):
             "feedback_manager", meter_provider=meter_provider
         ).create_histogram("feedback_manager.operation.duration", unit="s")
 
-    def observe(self, name: str) -> AbstractContextManager[None]:
+    def observe(self, request: ObserveOperationRequest) -> AbstractContextManager[None]:
         """Time a bounded operation without exporting exception messages or stacks."""
-        return self._observe(name)
+        return self._observe(request.name)
 
     @contextmanager
     def _observe(self, name: str) -> Generator[None]:

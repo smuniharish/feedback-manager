@@ -26,6 +26,7 @@ from feedback_manager.learning.errors import (
     UnsupportedCapabilityError,
 )
 from feedback_manager.learning.jobs import (
+    GetLearningJobRequest,
     InMemoryLearningJobStore,
     LearningJob,
     LearningJobStatus,
@@ -159,7 +160,9 @@ async def test_worker_enqueues_an_accepted_assessment_after_the_feedback_job() -
     unassessed = await worker.enqueue(feedback)
     assert unassessed is not None
     assert await worker.drain() == 1
-    assert (await worker.store.get(unassessed.job_id)).status is LearningJobStatus.SUCCEEDED
+    assert (
+        await worker.store.get(GetLearningJobRequest(job_id=unassessed.job_id))
+    ).status is LearningJobStatus.SUCCEEDED
     assert not (await repository.query(ArtifactQuery(scope=SCOPE))).artifacts
     assessed = await worker.enqueue_assessment(
         AssessmentJobRequest(
@@ -378,7 +381,9 @@ async def test_assessment_enqueue_rejects_missing_or_unauthorized_inputs() -> No
         )
     )
     await worker.drain()
-    assert (await worker.store.get(job.job_id)).status is LearningJobStatus.DEAD_LETTERED
+    assert (
+        await worker.store.get(GetLearningJobRequest(job_id=job.job_id))
+    ).status is LearningJobStatus.DEAD_LETTERED
     assert not (await repository.query(ArtifactQuery(scope=SCOPE))).artifacts
 
 
@@ -506,7 +511,9 @@ async def test_worker_handles_lost_leases_and_unlearnable_assessed_jobs() -> Non
         patch.object(worker, "_fail", side_effect=LearningLeaseLostError("lease lost")),
     ):
         await worker.drain()
-    assert (await worker.store.get(job.job_id)).status is LearningJobStatus.RUNNING
+    assert (
+        await worker.store.get(GetLearningJobRequest(job_id=job.job_id))
+    ).status is LearningJobStatus.RUNNING
     unlearnable = feedback.model_copy(update={"payload": {}})
     with patch.object(manager, "get", return_value=unlearnable):
         await worker._learn_feedback(job)

@@ -13,8 +13,8 @@
 | Method | Must |
 |---|---|
 | `create(feedback)` | Insert the event. When its `idempotency_key` already exists in the same tenant (or unscoped partition), return the stored event unchanged. Raise `FeedbackStoreError` for a duplicate `feedback_id`. |
-| `get(feedback_id)` | Return the event, or `None`. |
-| `transition(feedback_id, status, *, expected, resolution=None)` | Atomically: raise `FeedbackNotFoundError` if missing, `FeedbackConflictError` if the stored status is not `expected`; call `validate_transition(feedback_id, expected, status)`; return the stored event unchanged when the move is idempotent; otherwise store and return `current.with_status(status, resolution=resolution)`. |
+| `get(GetFeedbackRequest)` | Return the event, or `None`. |
+| `transition(TransitionFeedbackRequest)` | Atomically, using the request's `feedback_id`, `status`, `expected` and `resolution`: raise `FeedbackNotFoundError` if missing, `FeedbackConflictError` if the stored status is not `expected`; call `validate_transition(feedback_id, expected, status)`; return the stored event unchanged when the move is idempotent; otherwise store and return `current.with_status(status, resolution=resolution)`. |
 | `query(query)` | Return events matching every set `FeedbackQuery` filter, in creation order (newest first when `newest_first`), at most `limit`. |
 
 The store must be safe to call concurrently from tasks, threads, and event

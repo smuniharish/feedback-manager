@@ -5,7 +5,12 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING
 
-from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore, TransitionFeedbackRequest
+from feedback_manager.contracts.store import (
+    FeedbackQuery,
+    FeedbackStore,
+    GetFeedbackRequest,
+    TransitionFeedbackRequest,
+)
 from feedback_manager.core.lifecycle import validate_transition
 from feedback_manager.errors import (
     FeedbackConflictError,
@@ -59,10 +64,10 @@ class InMemoryFeedbackStore(FeedbackStore):
                 self._idempotency_index[tenant, key] = feedback.feedback_id
             return feedback
 
-    async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
-        """Return the event with ``feedback_id``, or ``None``."""
+    async def get(self, request: GetFeedbackRequest) -> FeedbackEvent | None:
+        """Return the event with ``request.feedback_id``, or ``None``."""
         with self._lock:
-            return self._events.get(feedback_id)
+            return self._events.get(request.feedback_id)
 
     async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
         """Atomically move an event from ``expected`` to ``status``.

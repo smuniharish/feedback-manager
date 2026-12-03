@@ -15,7 +15,7 @@ from feedback_manager.observability.hooks import (
     ObservabilityEvent,
     ObservabilitySink,
 )
-from feedback_manager.observability.operations import OperationObserver
+from feedback_manager.observability.operations import ObserveOperationRequest, OperationObserver
 
 __all__ = [
     "FEEDBACK_ACKNOWLEDGED",
@@ -31,5 +31,6 @@ __all__ = [
     "NoOpObservabilitySink",
     "ObservabilityEvent",
     "ObservabilitySink",
+    "ObserveOperationRequest",
     "OperationObserver",
 ]

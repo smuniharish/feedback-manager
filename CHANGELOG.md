@@ -19,15 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   | Contract | Before | After |
   |---|---|---|
-  | `FeedbackStore` | `transition(feedback_id, status, ...)` | `transition(TransitionFeedbackRequest)` |
+  | `FeedbackStore` | `get(feedback_id)`, `transition(feedback_id, status, ...)` | `get(GetFeedbackRequest)`, `transition(TransitionFeedbackRequest)` |
   | `FeedbackChangeSource` | `read_changes(after=..., limit=...)` | `read_changes(ReadChangesRequest)` |
   | `FeedbackLifecyclePolicy` | `authorize_transition(feedback, target)` | `authorize_transition(AuthorizeTransitionRequest)` |
   | `ArtifactRepository` | `get`, `get_many`, `versions`, `update`, `update_with_projection`, `acknowledge_projection`, `pending_projections` | `GetArtifactRequest`, `GetArtifactsRequest`, `ArtifactVersionsRequest`, `UpdateArtifactRequest`, `AcknowledgeProjectionRequest`, `PendingProjectionsRequest` |
-  | `LearningJobStore` | `claim`, `complete`, `retry`, `dead_letter`, `save_checkpoint`, `list` | `ClaimJobsRequest`, `CompleteJobRequest`, `RetryJobRequest`, `DeadLetterJobRequest`, `SaveCheckpointRequest`, `ListJobsRequest` |
+  | `LearningJobStore` | `claim`, `complete`, `retry`, `dead_letter`, `requeue(job_id)`, `get(job_id)`, `checkpoint(source)`, `save_checkpoint`, `list` | `ClaimJobsRequest`, `CompleteJobRequest`, `RetryJobRequest`, `DeadLetterJobRequest`, `RequeueJobRequest`, `GetLearningJobRequest`, `GetCheckpointRequest`, `SaveCheckpointRequest`, `ListJobsRequest` |
   | `ExperienceRepositoryABC` | `get(scope, id, version=)`, `versions`, `update`, `query`, `delete(scope, id)` | `GetExperienceRequest`, `ExperienceVersionsRequest`, `UpdateExperienceRequest`, `QueryExperiencesRequest`, `DeleteExperienceRequest` |
   | `AssessmentRepositoryABC` | `get`, `versions`, `update`, `for_feedback`, `for_experience`, `decision`, `decision_changes`, `delete_for_experience` | `GetAssessmentRequest`, `AssessmentVersionsRequest`, `UpdateAssessmentRequest`, `AssessmentsForFeedbackRequest`, `AssessmentsForExperienceRequest`, `GetDecisionRequest`, `ReadChangesRequest`, `DeleteExperienceAssessmentsRequest` |
   | `PayloadStoreABC` | `write(scope, data, ...)`, `read(scope, id)`, `metadata(scope, id)`, `delete(scope, id)` | `WritePayloadRequest`, `PayloadRequest` |
   | `PayloadCodec` | `encode(scope, data)`, `decode(scope, data)` | `PayloadCodecRequest` |
+  | `OperationObserver` | `observe(name)` | `observe(ObserveOperationRequest)` |
   | `ExecutionContextExtractor` | `extract(source, *, node_id=, ...)` | `extract(ExtractContextRequest)` |
   | `HumanInTheLoopBridge` | `resume_command(response, *, interrupt_id=)` | `resume_command(ResumeCommandRequest)` |
   | `FeedbackCritic` | `assess(feedback, experience, supporting, contradictory)` | `assess(AssessFeedbackRequest)` |

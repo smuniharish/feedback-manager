@@ -46,7 +46,7 @@ from feedback_manager.contracts.changes import (
     FeedbackChangeSource,
     ReadChangesRequest,
 )
-from feedback_manager.contracts.store import TransitionFeedbackRequest
+from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -93,9 +93,9 @@ class SQLiteFeedbackStore(FeedbackStore, FeedbackChangeSource):
         """Insert ``feedback``, or return the event already stored with its idempotency key."""
         return await asyncio.to_thread(self._create, feedback)
 
-    async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
-        """Return the event with ``feedback_id``, or ``None``."""
-        return await asyncio.to_thread(self._get, feedback_id)
+    async def get(self, request: GetFeedbackRequest) -> FeedbackEvent | None:
+        """Return the event with ``request.feedback_id``, or ``None``."""
+        return await asyncio.to_thread(self._get, request.feedback_id)
 
     async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
         """Move an event from ``expected`` to ``status`` in one write transaction."""
@@ -282,7 +282,9 @@ async def main() -> None:
         )
 
         # A new store instance on the same file sees the same feedback.
-        reopened = await SQLiteFeedbackStore(path).get(feedback.feedback_id)
+        reopened = await SQLiteFeedbackStore(path).get(
+            GetFeedbackRequest(feedback_id=feedback.feedback_id)
+        )
         assert reopened is not None
         print(f"After reopening: {reopened.status}, resolution={reopened.resolution}")
         ratings = await manager.query(FeedbackQuery(category="rating", newest_first=True))

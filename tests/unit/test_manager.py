@@ -6,7 +6,7 @@ import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -37,7 +37,7 @@ from feedback_manager.contracts import (
     FeedbackRedactionPolicy,
     FeedbackRouter,
 )
-from feedback_manager.contracts.store import TransitionFeedbackRequest
+from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 from feedback_manager.errors import (
     FeedbackConfigurationError,
     FeedbackCorrelationError,
@@ -477,10 +477,10 @@ class FailingStore(InMemoryFeedbackStore):
             raise self.error
         return await super().create(feedback)
 
-    async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
+    async def get(self, request: GetFeedbackRequest) -> FeedbackEvent | None:
         if self.operation == "get":
             raise self.error
-        return await super().get(feedback_id)
+        return await super().get(request)
 
     async def query(self, query: FeedbackQuery) -> Sequence[FeedbackEvent]:
         if self.operation == "query":

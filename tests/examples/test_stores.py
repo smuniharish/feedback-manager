@@ -30,7 +30,7 @@ from feedback_manager import (
     FeedbackTarget,
     SubmitFeedbackRequest,
 )
-from feedback_manager.contracts.store import TransitionFeedbackRequest
+from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 from feedback_manager.storage import InMemoryFeedbackStore
 
 if TYPE_CHECKING:
@@ -93,8 +93,8 @@ async def test_create_get_and_duplicates(store: FeedbackStore) -> None:
     event = _event(payload={"nested": {"score": 0.5, "tags": ["a"]}}, correlation_id="run-1")
 
     assert await store.create(event) == event
-    assert await store.get(event.feedback_id) == event
-    assert await store.get(uuid4()) is None
+    assert await store.get(GetFeedbackRequest(feedback_id=event.feedback_id)) == event
+    assert await store.get(GetFeedbackRequest(feedback_id=uuid4())) is None
     with pytest.raises(FeedbackStoreError, match="already exists"):
         await store.create(event)
 
@@ -120,7 +120,7 @@ async def test_transitions_are_compare_and_set(store: FeedbackStore) -> None:
     )
     assert acknowledged.status is FeedbackStatus.ACKNOWLEDGED
     assert acknowledged.updated_at > event.updated_at
-    assert await store.get(event.feedback_id) == acknowledged
+    assert await store.get(GetFeedbackRequest(feedback_id=event.feedback_id)) == acknowledged
 
     with pytest.raises(FeedbackConflictError):
         await store.transition(

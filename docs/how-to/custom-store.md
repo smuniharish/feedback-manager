@@ -18,8 +18,8 @@ connection pool and SQL-side filtering.
 | Method | Requirement | In SQL |
 |---|---|---|
 | `create(feedback)` | Insert the event. When its `idempotency_key` is already stored, return the stored event instead. A duplicate `feedback_id` raises `FeedbackStoreError`. | `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`, then read the stored event if nothing was inserted. |
-| `get(feedback_id)` | Return the event or `None`. | `SELECT ... WHERE feedback_id = ?` |
-| `transition(feedback_id, status, *, expected, resolution)` | A compare-and-set: apply the move only if the stored status still equals `expected`. | One transaction, or one `UPDATE ... WHERE feedback_id = ? AND status = ?`. |
+| `get(GetFeedbackRequest)` | Return the event or `None`. | `SELECT ... WHERE feedback_id = ?` |
+| `transition(TransitionFeedbackRequest)` | A compare-and-set: apply the move only if the stored status still equals `expected`. | One transaction, or one `UPDATE ... WHERE feedback_id = ? AND status = ?`. |
 | `query(query)` | Return matching events in creation order, newest first when asked, up to `limit`. Look up `idempotency_key` quickly: the manager does so before processing each submission that has a key. | `WHERE` clauses for the filters, `ORDER BY` an insertion sequence, `LIMIT`; a unique index on `idempotency_key`. |
 
 `transition` must also:

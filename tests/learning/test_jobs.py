@@ -3,18 +3,22 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
 from feedback_manager.learning import ArtifactScope, LearningError
 from feedback_manager.learning.jobs import (
     ClaimJobsRequest,
     CompleteJobRequest,
     DeadLetterJobRequest,
+    GetCheckpointRequest,
+    GetLearningJobRequest,
     InMemoryLearningJobStore,
     LearningJob,
     LearningJobNotFoundError,
     LearningJobStatus,
     LearningLeaseLostError,
     ListJobsRequest,
+    RequeueJobRequest,
     RetryJobRequest,
     SaveCheckpointRequest,
     SQLiteLearningJobStore,
@@ -35,14 +39,14 @@ async def store(request, tmp_path):
 
 
 async def test_job_lifecycle_and_deduplication(store):
-    assert await store.checkpoint("source") is None
+    assert await store.checkpoint(GetCheckpointRequest(source="source")) is None
     await store.save_checkpoint(SaveCheckpointRequest(source="source", cursor="position"))
-    assert await store.checkpoint("source") == "position"
+    assert await store.checkpoint(GetCheckpointRequest(source="source")) == "position"
     job = LearningJob.for_feedback(uuid4(), "received", SCOPE)
     assert job.job_id == LearningJob.for_feedback(job.feedback_id, "received", SCOPE).job_id
     assert await store.enqueue(job)
     assert not await store.enqueue(job)
-    assert await store.get(job.job_id) == job
+    assert await store.get(GetLearningJobRequest(job_id=job.job_id)) == job
     assert await store.list(ListJobsRequest()) == (job,)
     assert await store.list(ListJobsRequest(status=LearningJobStatus.RUNNING)) == ()
     (claimed,) = await store.claim(ClaimJobsRequest(limit=1, lease=timedelta(seconds=30)))
@@ -79,7 +83,7 @@ async def test_retry_dead_letter_and_replay(store):
     assert dead.status is LearningJobStatus.DEAD_LETTERED
     assert await store.list(ListJobsRequest(status=LearningJobStatus.DEAD_LETTERED)) == (dead,)
     assert not await store.claim(ClaimJobsRequest(limit=1, lease=timedelta(seconds=1), now=future))
-    requeued = await store.requeue(job.job_id)
+    requeued = await store.requeue(RequeueJobRequest(job_id=job.job_id))
     assert requeued.attempts == 2
     assert requeued.retry_attempt == 0
     (third,) = await store.claim(ClaimJobsRequest(limit=1, lease=timedelta(seconds=1)))
@@ -113,7 +117,7 @@ async def test_atomic_claims(store):
 async def test_errors(store):
     missing = uuid4()
     with pytest.raises(LearningJobNotFoundError):
-        await store.get(missing)
+        await store.get(GetLearningJobRequest(job_id=missing))
     with pytest.raises(LearningJobNotFoundError):
         await store.complete(CompleteJobRequest(job_id=missing, attempt=1))
     with pytest.raises(ValueError, match="limit"):
@@ -133,7 +137,7 @@ async def test_errors(store):
     job = LearningJob.for_feedback(uuid4(), "received", SCOPE)
     await store.enqueue(job)
     with pytest.raises(LearningError, match="only dead"):
-        await store.requeue(job.job_id)
+        await store.requeue(RequeueJobRequest(job_id=job.job_id))
     await store.claim(ClaimJobsRequest(limit=1, lease=timedelta(seconds=1)))
     with pytest.raises(ValueError, match="timezone"):
         await store.retry(
@@ -146,6 +150,26 @@ async def test_errors(store):
         )
 
 
+@pytest.mark.parametrize(
+    ("model", "values", "invalid"),
+    [
+        (GetCheckpointRequest, {"source": "feed"}, {"source": 1}),
+        (RequeueJobRequest, {"job_id": uuid4()}, {"job_id": "not-a-uuid"}),
+        (GetLearningJobRequest, {"job_id": uuid4()}, {"job_id": "not-a-uuid"}),
+    ],
+)
+def test_single_field_requests_are_strict_and_frozen(model, values, invalid):
+    request = model(**values)
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        model(**values, unexpected=True)
+    with pytest.raises(ValidationError):
+        model(**invalid)
+    with pytest.raises(ValidationError):
+        model()
+    with pytest.raises(ValidationError, match="frozen"):
+        setattr(request, next(iter(values)), next(iter(values.values())))
+
+
 async def test_sqlite_restart_and_cross_connection_claim(tmp_path):
     path = tmp_path / "durable.db"
     first = SQLiteLearningJobStore(path)
@@ -155,7 +179,7 @@ async def test_sqlite_restart_and_cross_connection_claim(tmp_path):
     await first.close()
     second, third = SQLiteLearningJobStore(path), SQLiteLearningJobStore(path)
     try:
-        assert await second.get(job.job_id) == claimed
+        assert await second.get(GetLearningJobRequest(job_id=job.job_id)) == claimed
         batches = await asyncio.gather(
             *(
                 store.claim(

@@ -111,6 +111,17 @@ class FeedbackQuery:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class GetFeedbackRequest:
+    """Read one event with `FeedbackStore.get`.
+
+    Attributes:
+        feedback_id: The event to read.
+    """
+
+    feedback_id: UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class TransitionFeedbackRequest:
     """Move one event from ``expected`` to ``status`` with `FeedbackStore.transition`.
 
@@ -160,8 +171,8 @@ class FeedbackStore(ABC):
         """
 
     @abstractmethod
-    async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
-        """Return the event with ``feedback_id``, or ``None`` if there is none."""
+    async def get(self, request: GetFeedbackRequest) -> FeedbackEvent | None:
+        """Return the event with ``request.feedback_id``, or ``None`` if there is none."""
 
     @abstractmethod
     async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
@@ -193,4 +204,4 @@ class FeedbackStore(ABC):
         """
 
 
-__all__ = ["FeedbackQuery", "FeedbackStore", "TransitionFeedbackRequest"]
+__all__ = ["FeedbackQuery", "FeedbackStore", "GetFeedbackRequest", "TransitionFeedbackRequest"]

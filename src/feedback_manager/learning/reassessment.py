@@ -31,7 +31,12 @@ from feedback_manager.learning.errors import (
     LearningScopeError,
     LearningValidationError,
 )
-from feedback_manager.learning.jobs import LearningJobStatus, SaveCheckpointRequest
+from feedback_manager.learning.jobs import (
+    GetCheckpointRequest,
+    GetLearningJobRequest,
+    LearningJobStatus,
+    SaveCheckpointRequest,
+)
 from feedback_manager.learning.models import TenantScope
 from feedback_manager.learning.requests import AssessmentJobRequest
 from feedback_manager.learning.worker import as_scope_resolver
@@ -522,12 +527,12 @@ class LegacyReassessment:
             return
         if self.learner.stats.enqueued > before:
             counts.add("enqueued")
-        stored = await self.learner.store.get(job.job_id)
+        stored = await self.learner.store.get(GetLearningJobRequest(job_id=job.job_id))
         if stored.status is LearningJobStatus.SUCCEEDED:
             counts.add("completed")
 
     async def _load_checkpoint(self) -> tuple[datetime | None, set[str]]:
-        raw = await self.checkpoints.checkpoint(self.checkpoint_key)
+        raw = await self.checkpoints.checkpoint(GetCheckpointRequest(source=self.checkpoint_key))
         if raw is None:
             return None, set()
         try:

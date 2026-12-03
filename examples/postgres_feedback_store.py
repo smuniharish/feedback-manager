@@ -47,7 +47,7 @@ from feedback_manager import (
     validate_transition,
 )
 from feedback_manager.contracts import FeedbackStore
-from feedback_manager.contracts.store import TransitionFeedbackRequest
+from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Sequence
@@ -191,11 +191,11 @@ class PostgresFeedbackStore(FeedbackStore):
         )
         return FeedbackEvent.model_validate(existing[0])
 
-    async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
-        """Return the event with ``feedback_id``, or ``None``."""
+    async def get(self, request: GetFeedbackRequest) -> FeedbackEvent | None:
+        """Return the event with ``request.feedback_id``, or ``None``."""
         rows = await self._fetch(
             sql.SQL("SELECT event FROM {table} WHERE feedback_id = %s").format(table=self._table),
-            (feedback_id,),
+            (request.feedback_id,),
         )
         return FeedbackEvent.model_validate(rows[0][0]) if rows else None
 
@@ -264,7 +264,7 @@ class PostgresFeedbackStore(FeedbackStore):
         return [FeedbackEvent.model_validate(row[0]) for row in rows]
 
     async def _require(self, feedback_id: UUID, expected: FeedbackStatus) -> FeedbackEvent:
-        current = await self.get(feedback_id)
+        current = await self.get(GetFeedbackRequest(feedback_id=feedback_id))
         if current is None:
             raise FeedbackNotFoundError("unknown feedback event", feedback_id=feedback_id)
         if current.status != expected:

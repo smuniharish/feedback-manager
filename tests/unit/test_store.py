@@ -19,7 +19,7 @@ from feedback_manager import (
     FeedbackTarget,
     FeedbackValidationError,
 )
-from feedback_manager.contracts.store import TransitionFeedbackRequest
+from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 from feedback_manager.storage import InMemoryFeedbackStore
 from tests.strategies import NAIVE
 
@@ -90,8 +90,8 @@ class TestInMemoryStore:
         event = _event()
 
         assert await store.create(event) is event
-        assert await store.get(event.feedback_id) is event
-        assert await store.get(uuid4()) is None
+        assert await store.get(GetFeedbackRequest(feedback_id=event.feedback_id)) is event
+        assert await store.get(GetFeedbackRequest(feedback_id=uuid4())) is None
 
     async def test_duplicate_ids_are_rejected(self) -> None:
         store = InMemoryFeedbackStore()
@@ -132,7 +132,7 @@ class TestInMemoryStore:
             )
         )
         assert acknowledged.status is FeedbackStatus.ACKNOWLEDGED
-        assert await store.get(event.feedback_id) is acknowledged
+        assert await store.get(GetFeedbackRequest(feedback_id=event.feedback_id)) is acknowledged
 
         with pytest.raises(FeedbackConflictError) as raised:
             await store.transition(

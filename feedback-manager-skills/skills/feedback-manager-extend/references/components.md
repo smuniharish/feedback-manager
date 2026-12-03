@@ -30,16 +30,16 @@ Pass each to `FeedbackManager(...)` under the argument shown.
 
 | Component | Subclass | Abstract members |
 |---|---|---|
-| Artifact repository | `storage.artifacts.ArtifactRepository` | `create`, `get`, `get_many`, `versions`, `update(artifact, *, expected_version)`, `query`, `health`; class flags `durable` and `atomic_projection_intents` |
-| Job queue | `learning.LearningJobStore` | `enqueue`, `claim`, `complete`, `retry`, `dead_letter`, `requeue`, `get`, `list`, `counts`, `checkpoint`, `save_checkpoint`; class flag `durable` |
-| Validation policy | `learning.validation.LearningValidationPolicy` | `evaluate(artifact, *, as_of=None) -> ValidationDecision` |
-| Telemetry | `observability.operations.OperationObserver` | `observe(name)` returning a context manager |
+| Artifact repository | `storage.artifacts.ArtifactRepository` | `create`, `get`, `get_many`, `versions`, `update(UpdateArtifactRequest)`, `query`, `health`; class flags `durable` and `atomic_projection_intents` |
+| Job queue | `learning.LearningJobStore` | `enqueue(job)`, `claim`, `complete`, `retry`, `dead_letter`, `requeue`, `get`, `list`, `checkpoint`, `save_checkpoint`, each taking its request from `learning.jobs`, and `counts()`; class flag `durable` |
+| Validation policy | `learning.validation.LearningValidationPolicy` | `evaluate(EvaluateArtifactRequest) -> ValidationDecision` |
+| Telemetry | `observability.operations.OperationObserver` | `observe(ObserveOperationRequest)` returning a context manager |
 
 Set `durable = True` only when data survives a process restart; the manager's
 `require_durable_learning=True` trusts it. Every read and write takes a
 `TenantScope`; a store must never return another tenant's or namespace's
 records. `update` is optimistic: raise `feedback_manager.learning.ArtifactConflictError` when the current
-version is not `expected_version`. To support `LearningEngine(..., atomic_publication=True)`, also
+version is not the request's `expected_version`. To support `LearningEngine(..., atomic_publication=True)`, also
 override `update_with_projection`, `pending_projections`, and
 `acknowledge_projection`, and set
 `atomic_projection_intents = True`.

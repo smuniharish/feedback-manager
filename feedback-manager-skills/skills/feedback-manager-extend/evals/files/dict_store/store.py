@@ -7,7 +7,7 @@ from uuid import UUID
 
 from feedback_manager import FeedbackEvent, FeedbackNotFoundError, FeedbackQuery
 from feedback_manager.contracts import FeedbackStore
-from feedback_manager.contracts.store import TransitionFeedbackRequest
+from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 
 
 class DictFeedbackStore(FeedbackStore):
@@ -18,8 +18,8 @@ class DictFeedbackStore(FeedbackStore):
         self._rows[feedback.feedback_id] = feedback
         return feedback
 
-    async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
-        return self._rows.get(feedback_id)
+    async def get(self, request: GetFeedbackRequest) -> FeedbackEvent | None:
+        return self._rows.get(request.feedback_id)
 
     async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
         feedback_id, status, resolution = request.feedback_id, request.status, request.resolution
