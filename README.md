@@ -75,6 +75,11 @@ feedback about all of it.
   builds candidate lessons with evidence and confidence. Human review and
   explicit activation are separate from feedback approval, and original
   feedback is never rewritten.
+- **Learning from recorded executions.** `ExperienceRecorder` and a
+  LangChain/LangGraph callback record the observable input, tool calls,
+  decisions and outcome of each run. Feedback is assessed against that run and
+  similar past runs, which RetrievalLoom finds, and learning starts only after
+  a person accepts the assessment.
 - **RetrievalLoom-backed learning.** The default learning engine uses
   RetrievalLoom's offline indexes without a model download or external vector
   database. Every hit is revalidated against the current artifact, its review
@@ -88,8 +93,8 @@ feedback about all of it.
   `EngineSetup`, and any agxai provenance component through
   `create_agxai_runtime`. `feedback_manager.testing` checks your
   implementations against their contracts.
-- **Small and typed.** Runtime dependencies include agxai, Pydantic, RetrievalLoom
-  and structlog,
+- **Small and typed.** Runtime dependencies include agxai, Pydantic, RetrievalLoom,
+  resourcera and structlog,
   ships type hints, and is tested on Python 3.12 to 3.14 with 100% statement
   and branch coverage.
 
@@ -198,6 +203,9 @@ candidate. See the [runnable example](examples/13_basic_learning.py), which
 simulates those separate decisions on synthetic data. For background jobs, see
 [background learning and recovery](https://feedback-manager.readthedocs.io/en/latest/how-to/background-learning/)
 and [RetrievalLoom-backed retrieval](https://feedback-manager.readthedocs.io/en/latest/how-to/hybrid-retrieval/).
+To record runs and assess feedback against them, see
+[execution experiences](https://feedback-manager.readthedocs.io/en/latest/how-to/experiences/)
+and [legacy reassessment](https://feedback-manager.readthedocs.io/en/latest/how-to/legacy-reassessment/).
 
 ### Your own framework
 
@@ -262,6 +270,8 @@ each exercised by the test suite:
 - [Tool failure](https://feedback-manager.readthedocs.io/en/latest/examples/basics/#03-tool-failure)
 - [Provenance with agxai](https://feedback-manager.readthedocs.io/en/latest/examples/basics/#06-provenance)
 - [Custom agent](https://feedback-manager.readthedocs.io/en/latest/how-to/custom-agents/)
+- [Learning from recorded executions](https://feedback-manager.readthedocs.io/en/latest/how-to/experiences/#complete-example)
+- [LangGraph experience capture](https://feedback-manager.readthedocs.io/en/latest/how-to/experiences/#capture-langchain-and-langgraph-runs)
 - [Durable background learning with RetrievalLoom](https://feedback-manager.readthedocs.io/en/latest/how-to/background-learning/)
 - [Local BGE-M3 with RetrievalLoom](https://feedback-manager.readthedocs.io/en/latest/how-to/hybrid-retrieval/#optional-local-bge-m3-embeddings)
 - [PostgreSQL store](https://feedback-manager.readthedocs.io/en/latest/examples/production/#postgresql-store)

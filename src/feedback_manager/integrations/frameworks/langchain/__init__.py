@@ -22,6 +22,9 @@ from feedback_manager.integrations.frameworks.langchain.context import (
     execution_context_from_config,
     execution_context_from_snapshot,
 )
+from feedback_manager.integrations.frameworks.langchain.experience import (
+    ExperienceCallbackHandler,
+)
 from feedback_manager.integrations.frameworks.langchain.failures import (
     LangChainFailureClassifier,
     category_for_error,
@@ -38,6 +41,7 @@ from feedback_manager.integrations.frameworks.langchain.tools import capture_too
 
 __all__ = [
     "INTERRUPT_KEY",
+    "ExperienceCallbackHandler",
     "FeedbackCallbackHandler",
     "LangChainAdapter",
     "LangChainContextExtractor",

@@ -91,8 +91,12 @@ The lifecycle is: feedback → `LearningSignal` → pattern → candidate
    )
    ```
 
-3. Independently assess the feedback against its archived experience and
-   supporting evidence, and record a separate acceptance decision. Enqueue
+3. Record each run with `ExperienceRecorder` (or LangChain's
+   `ExperienceCallbackHandler`), then independently assess the feedback
+   against that experience and similar runs found through
+   `RetrievalLoomExperienceRetriever`, and record a separate acceptance
+   decision for that exact assessment version. See
+   [references/learning.md](references/learning.md#experiences-and-assessment). Enqueue
    the accepted assessment with `await learner.enqueue_assessment(AssessmentJobRequest(
    feedback_id=..., assessment_id=..., assessment_version=version))`. At startup, call
    `await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))`
@@ -165,6 +169,9 @@ and recovery.
   agent; unknown scope is quarantined.
 - An artifact for agent `researcher` is not retrieved for another agent or
   tenant. That is isolation working.
+- Feedback recorded before assessments existed is never learned from
+  implicitly. Run `LegacyReassessment` and `engine.revalidate_artifacts`
+  instead of accepting it in bulk.
 - `drain()` does not wait for delayed retries. Inspect dead letters in the
   job store and requeue them with `replay_dead_letters()`.
 - An embedded LadybugDB graph store allows one writer process. If you use it,

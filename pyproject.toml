@@ -38,6 +38,8 @@ classifiers = [
 dependencies = [
     "agxai>=2.0.1,<3",
     "pydantic>=2.14.4,<3",
+    "pydantic-core>=2.50.5,<3",
+    "resourcera>=0.5.0,<0.6",
     "retrievalloom>=1.0.0,<2",
     "structlog>=26.1.0,<27",
 ]
@@ -50,7 +52,7 @@ langchain = [
     "langchain-core>=1.8.5,<2",
     "langgraph>=1.2.25,<2",
 ]
-lancedb = ["lancedb>=0.42.1,<0.43"]
+lancedb = ["lancedb>=0.42.1,<0.43", "pyarrow>=26.0.1,<27"]
 ladybugdb = ["retrievalloom[graph]>=1.0.0,<2"]
 otel = ["opentelemetry-api>=1.45.3,<2", "opentelemetry-sdk>=1.45.3,<2"]
 postgres = ["psycopg[binary,pool]>=3.3.9,<4", "psycopg-pool>=3.3.3,<4"]
@@ -237,6 +239,7 @@ runtime-evaluated-base-classes = ["pydantic.BaseModel"]
 ]
 # Callback overrides must accept every argument of LangChain's signatures.
 "src/feedback_manager/integrations/frameworks/langchain/callbacks.py" = ["ARG002"]
+"src/feedback_manager/integrations/frameworks/langchain/experience.py" = ["ARG002"]
 
 [tool.ruff.format]
 docstring-code-format = true

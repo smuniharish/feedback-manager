@@ -143,6 +143,41 @@ class RecoverAssessmentsRequest:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReassessLegacyRequest:
+    """One bounded, resumable pass of `LegacyReassessment.run`.
+
+    Attributes:
+        batch_size: The most feedback records read per batch (1-1000).
+        max_batches: The most batches this call processes before returning.
+        tenant_id: Only feedback whose execution context names this tenant.
+        restart: Discard the saved checkpoint and start from the oldest feedback.
+        reassess_stale: Re-run the critic when an existing assessment's
+            feedback, experience or cited evidence has changed.
+    """
+
+    batch_size: int = 100
+    max_batches: int = 10
+    tenant_id: str | None = None
+    restart: bool = False
+    reassess_stale: bool = True
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RevalidateArtifactsRequest:
+    """A bounded page of artifacts `LearningEngine.revalidate_artifacts` rechecks.
+
+    Attributes:
+        scope: The tenant and namespace the host authenticated.
+        limit: The most artifacts this call checks (1-1000).
+        cursor: Continue after a previous report's ``next_cursor``.
+    """
+
+    scope: TenantScope
+    limit: int = 100
+    cursor: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LearnerStartRequest:
     """How `BackgroundLearner.start` starts.
 
@@ -161,7 +196,9 @@ __all__ = [
     "InvalidateFeedbackRequest",
     "LearnerStartRequest",
     "PurgeExperienceRequest",
+    "ReassessLegacyRequest",
     "RecoverAssessmentsRequest",
+    "RevalidateArtifactsRequest",
     "ReviewRequest",
     "SynthesisRequest",
     "VerifyAssessmentRequest",

@@ -5,6 +5,51 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `ExperienceRecorder` (`feedback_manager.recording`) records observable agent
+  executions without a framework: start, tool interactions, decisions, state
+  transitions, corrections, completion, failure and links to feedback. Each
+  operation takes one request model, values stay structured, records are
+  versioned with optimistic concurrency, and the experience ID is derived from
+  the scope and execution ID, so retries and restarts continue one record.
+  `ExperienceRedactor` removes sensitive fields before they are stored.
+- `ExperienceCallbackHandler` (`langchain` extra) records LangChain and
+  LangGraph runs as experiences, keyed by the agxai run ID when present.
+- `RetrievalLoomExperienceRetriever` (`feedback_manager.retrieval`) indexes
+  experiences in a separate collection of the same RetrievalLoom engine that
+  serves learned artifacts and retrieves similar past runs with
+  `ExperienceRetrievalRequest`. Every hit is revalidated against the experience
+  repository. `project`, `remove`, `reindex` and `health` maintain the
+  projection; `ObservableExperienceMapper` and `PayloadExperienceMapper` decide
+  what is indexed.
+- `LegacyReassessment` (`feedback_manager.learning`) assesses feedback recorded
+  before assessments existed, in bounded, checkpointed batches, with evidence
+  found through `RetrievalLoomEvidenceFinder`. It never accepts an assessment;
+  only versions with an accepted decision are enqueued.
+- `LearningEngine.revalidate_artifacts` returns artifacts that no longer pass
+  current assessment checks to review, keeping their history.
+- `AssessmentEvidence.experience_digest` and `AssessmentEvidence.from_experience`
+  pin evidence to the exact content of a cited experience version.
+- `AssessmentVerifier(payloads=...)` checks that every payload referenced by the
+  experience, the assessment and its evidence still exists unchanged.
+- `ExperiencePurger(projections=...)` removes an experience's RetrievalLoom
+  documents before its record, and reports `projections_removed`.
+- Examples 18 (experience learning) and 19 (LangGraph experience capture), and
+  how-to guides for experiences and legacy reassessment.
+
+### Changed
+
+- Contradictory evidence is verified like supporting evidence: existence,
+  scope, exact version, digest, feedback link and payloads. An experience cited
+  as both supporting and contradictory makes an assessment ineligible, and cited
+  versions are re-read after the decision check to narrow races.
+- `resourcera` and `pydantic-core` are declared runtime dependencies, and the
+  `lancedb` extra declares `pyarrow`, because Feedback Manager imports them
+  directly.
+
 ## [0.2.0] - 2026-11-18
 
 ### Documentation

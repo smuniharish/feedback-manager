@@ -26,6 +26,8 @@ Offline, deterministic, and fast: no model, no network, no database.
 | [06 Provenance](basics.md#06-provenance) | Link feedback to `agxai` decisions and evidence. |
 | [13 Basic learning](../how-to/basic-learning.md) | Aggregate scoped feedback and manually review a learned strategy. |
 | [14 Custom agent](../how-to/custom-agents.md) | Integrate a hand-written agent loop through the dependency-free adapter. |
+| [18 Experience learning](../how-to/experiences.md#complete-example) | Record runs, assess feedback against similar runs, accept the assessment, learn a candidate, and purge a run. |
+| [19 LangGraph experience capture](../how-to/experiences.md#capture-langchain-and-langgraph-runs) | Record a LangGraph run's input, node transitions, tool calls and output with one callback handler. |
 
 ## Agents
 

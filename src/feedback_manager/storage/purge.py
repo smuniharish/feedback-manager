@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from feedback_manager.assessment import FeedbackAssessment, LearningDecision
     from feedback_manager.experience import ExecutionExperience
     from feedback_manager.learning.engine import LearningEngine
+    from feedback_manager.retrieval.experiences import RetrievalLoomExperienceRetriever
     from feedback_manager.storage.payload import PayloadMetadata
 
 _logger = get_logger("feedback_manager.storage.purge")
@@ -40,6 +41,7 @@ class PurgeReport(BaseModel):
     assessments_deleted: int = 0
     decisions_deleted: int = 0
     payloads_deleted: int = 0
+    projections_removed: int = 0
     feedback_ids: tuple[UUID, ...] = ()
     artifact_ids: tuple[UUID, ...] = ()
 
@@ -56,7 +58,11 @@ class ExperiencePurger:
     returns active artifacts to review and drops them from retrieval. Payloads
     must not be shared between experiences. Assessments of other experiences
     that cite this one as evidence fail later verification instead of being
-    removed. Without ``assessments`` or ``engine`` those steps are skipped.
+    removed. With ``projections``, the experience's RetrievalLoom documents are
+    removed just before the experience itself, while its versions are still
+    known; retrieval revalidates every hit, so a projection written concurrently
+    is never returned and is removed when retrieval meets it. Without
+    ``assessments``, ``engine`` or ``projections`` those steps are skipped.
     """
 
     def __init__(
@@ -66,17 +72,25 @@ class ExperiencePurger:
         *,
         assessments: AssessmentRepositoryABC | None = None,
         engine: LearningEngine | None = None,
+        projections: RetrievalLoomExperienceRetriever | None = None,
     ) -> None:
+        from feedback_manager.retrieval.experiences import RetrievalLoomExperienceRetriever
+
         if not isinstance(experiences, ExperienceRepositoryABC):
             raise TypeError("experiences must implement ExperienceRepositoryABC")
         if not isinstance(payloads, PayloadStoreABC):
             raise TypeError("payloads must implement PayloadStoreABC")
         if assessments is not None and not isinstance(assessments, AssessmentRepositoryABC):
             raise TypeError("assessments must implement AssessmentRepositoryABC")
+        if projections is not None and not isinstance(
+            projections, RetrievalLoomExperienceRetriever
+        ):
+            raise TypeError("projections must be a RetrievalLoomExperienceRetriever")
         self.experiences = experiences
         self.payloads = payloads
         self.assessments = assessments
         self.engine = engine
+        self.projections = projections
 
     async def purge(self, request: PurgeExperienceRequest) -> PurgeReport:
         """Purge one scoped experience; repeat the call to finish a failed purge."""
@@ -117,6 +131,18 @@ class ExperiencePurger:
             deletion = await self.assessments.delete_for_experience(scope, experience_id)
             assessments_deleted = len(deletion.assessments)
             decisions_deleted = len(deletion.decisions)
+        projections_removed = 0
+        if self.projections is not None and versions:
+            from feedback_manager.retrieval.experiences import RemoveExperienceProjectionRequest
+
+            removal = await self.projections.remove(
+                RemoveExperienceProjectionRequest(
+                    scope=scope,
+                    experience_id=experience_id,
+                    through_version=max(version.version for version in versions),
+                )
+            )
+            projections_removed = removal.removed
         deleted = await self.experiences.delete(scope, experience_id)
         report = PurgeReport(
             experience_id=experience_id,
@@ -124,6 +150,7 @@ class ExperiencePurger:
             assessments_deleted=assessments_deleted,
             decisions_deleted=decisions_deleted,
             payloads_deleted=payloads_deleted,
+            projections_removed=projections_removed,
             feedback_ids=feedback_ids,
             artifact_ids=tuple(artifact_ids),
         )
@@ -134,6 +161,7 @@ class ExperiencePurger:
             assessments_deleted=assessments_deleted,
             decisions_deleted=decisions_deleted,
             payloads_deleted=payloads_deleted,
+            projections_removed=projections_removed,
             artifacts_invalidated=len(artifact_ids),
         )
         return report

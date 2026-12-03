@@ -60,6 +60,7 @@ LangGraph, which share one runtime (`langchain-core`). Install it with
 ::: feedback_manager.integrations.frameworks.langchain.LangChainAdapter
 
 ::: feedback_manager.integrations.frameworks.langchain.FeedbackCallbackHandler
+::: feedback_manager.integrations.frameworks.langchain.ExperienceCallbackHandler
     options:
       members: false
 

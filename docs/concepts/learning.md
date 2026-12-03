@@ -50,6 +50,42 @@ material.
 | Human constraint | Constraint |
 | Explicit success/failure outcome | Pattern |
 
+## Assessment before learning
+
+Feedback is a claim about a run, not a lesson. Before feedback can produce
+learning evidence, an independent `FeedbackCritic` assesses it against the
+recorded execution experience and similar past runs, and a person accepts that
+exact assessment version in a separate `LearningDecision`.
+
+```mermaid
+flowchart LR
+    feedback[Feedback] --> assess[FeedbackCritic<br/>assessment]
+    run[(Recorded experience)] --> assess
+    similar[Similar runs<br/>via RetrievalLoom] --> assess
+    assess -->|supporting and<br/>contradictory evidence| version[(Assessment version)]
+    version --> decision{Accepted for<br/>this version?}
+    decision -->|yes| verify[AssessmentVerifier]
+    verify -->|current| learn[Learning job]
+    decision -->|no or none| stop[No learning]
+    verify -->|stale| stop
+```
+
+The critic records whether feedback is `supported`, `challenged`, `incomplete`
+or needs review (`review_required`). `ConservativeFeedbackCritic` never claims
+support on its own: it reports `incomplete` or `review_required`, and you
+inject a domain critic for stronger findings. A relevance score from
+RetrievalLoom says a run is similar, not that it was correct, and
+RetrievalLoom's NLI features are not an assessment.
+
+`AssessmentVerifier` checks supporting and contradictory evidence alike: each
+cited experience must exist in the authenticated scope at the exact version
+and content digest, keep its feedback link, and, when a payload store is
+configured, keep every referenced payload. If any of these change, the
+assessment stops authorizing learning until it is reassessed and decided
+again. Feedback recorded before assessments existed goes through
+[legacy reassessment](../how-to/legacy-reassessment.md); it is never learned
+from implicitly. See [execution experiences](../how-to/experiences.md).
+
 ## Evidence and validation
 
 Evidence records source feedback and execution identifiers, quality, contradiction
