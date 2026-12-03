@@ -99,7 +99,7 @@ test the skills, so you can leave them out.
 
     ```text
     PASS  Python 3.12.16 (<3.15,>=3.12 required)
-    PASS  feedback-manager 0.3.0
+    PASS  feedback-manager 0.3.1
     PASS  agxai 2.0.1 (<3,>=2.0.1 required)
     PASS  pydantic 2.14.4 (<3,>=2.14.4 required)
     PASS  retrievalloom 1.0.0 (<2,>=1.0.0 required)

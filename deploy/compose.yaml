@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Containerfile
-    image: localhost/feedback-manager-learning:0.3.0
+    image: localhost/feedback-manager-learning:0.3.1
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

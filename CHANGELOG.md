@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-03
+
+### Documentation
+
+- Correct the 0.3.0 changelog to include the released request-object migration
+  and fixes, and link released versions to PyPI.
+- Update skill compatibility and API references to 0.3.x, document 0.3.x
+  security support, and clarify the release checklist for all three skills.
+
+## [0.3.0] - 2026-12-03
+
 ### Changed (breaking)
 
 - Every public operational extension contract now takes one request object.
@@ -60,8 +71,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evicted: a new run at capacity is declined, counted in
   `declined_executions` and logged, and its callbacks are ignored. The limit is
   configurable with `max_executions`.
-
-## [0.3.0] - 2026-12-03
 
 ### Added
 
@@ -332,9 +341,9 @@ The first public release.
   provenance links.
 - Examples, tests, and documentation.
 
-[Unreleased]: https://github.com/smuniharish/feedback-manager/compare/v0.3.0...HEAD
-[0.3.0]: https://github.com/smuniharish/feedback-manager/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/smuniharish/feedback-manager/compare/v0.1.2...v0.2.0
-[0.1.2]: https://github.com/smuniharish/feedback-manager/releases/tag/v0.1.2
-[0.1.1]: https://github.com/smuniharish/feedback-manager/releases/tag/v0.1.1
+[0.3.1]: https://pypi.org/project/feedback-manager/0.3.1/
+[0.3.0]: https://pypi.org/project/feedback-manager/0.3.0/
+[0.2.0]: https://pypi.org/project/feedback-manager/0.2.0/
+[0.1.2]: https://pypi.org/project/feedback-manager/0.1.2/
+[0.1.1]: https://pypi.org/project/feedback-manager/0.1.1/
 [0.1.0]: https://pypi.org/project/feedback-manager/0.1.0/
