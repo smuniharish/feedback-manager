@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING
 
-from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore
+from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore, TransitionFeedbackRequest
 from feedback_manager.core.lifecycle import validate_transition
 from feedback_manager.errors import (
     FeedbackConflictError,
@@ -17,9 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from uuid import UUID
 
-    from feedback_manager.core._types import JsonObject
     from feedback_manager.core.events import FeedbackEvent
-    from feedback_manager.core.status import FeedbackStatus
 
 
 class InMemoryFeedbackStore(FeedbackStore):
@@ -66,14 +64,7 @@ class InMemoryFeedbackStore(FeedbackStore):
         with self._lock:
             return self._events.get(feedback_id)
 
-    async def transition(
-        self,
-        feedback_id: UUID,
-        status: FeedbackStatus,
-        *,
-        expected: FeedbackStatus,
-        resolution: JsonObject | None = None,
-    ) -> FeedbackEvent:
+    async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
         """Atomically move an event from ``expected`` to ``status``.
 
         Raises:
@@ -81,6 +72,12 @@ class InMemoryFeedbackStore(FeedbackStore):
             FeedbackConflictError: If the stored status is not ``expected``.
             FeedbackLifecycleError: If ``expected -> status`` is not a legal move.
         """
+        feedback_id, status, expected, resolution = (
+            request.feedback_id,
+            request.status,
+            request.expected,
+            request.resolution,
+        )
         with self._lock:
             current = self._events.get(feedback_id)
             if current is None:

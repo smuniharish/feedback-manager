@@ -44,8 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from uuid import UUID
 
-    from feedback_manager import FeedbackStatus
-    from feedback_manager.core import JsonObject
+    from feedback_manager.contracts.store import TransitionFeedbackRequest
 
 
 @dataclass(slots=True)
@@ -96,14 +95,13 @@ class TableFeedbackStore(FeedbackStore):
             row = self._rows.get(feedback_id)
         return None if row is None else FeedbackEvent.model_validate_json(row.event)
 
-    async def transition(
-        self,
-        feedback_id: UUID,
-        status: FeedbackStatus,
-        *,
-        expected: FeedbackStatus,
-        resolution: JsonObject | None = None,
-    ) -> FeedbackEvent:
+    async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
+        feedback_id, status, expected, resolution = (
+            request.feedback_id,
+            request.status,
+            request.expected,
+            request.resolution,
+        )
         with self._lock:  # one transaction: SELECT ... FOR UPDATE, then UPDATE
             row = self._rows.get(feedback_id)
             if row is None:

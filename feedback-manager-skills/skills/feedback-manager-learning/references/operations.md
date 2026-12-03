@@ -90,7 +90,7 @@ yourself with `FeedbackManager(learning=False)`.
 - Transient errors retry with capped exponential backoff and jitter.
 - Validation and scope errors are permanent and go straight to
   `dead_lettered`.
-- Inspect them with `await jobs.list(status=LearningJobStatus.DEAD_LETTERED)`
+- Inspect them with `await jobs.list(ListJobsRequest(status=LearningJobStatus.DEAD_LETTERED))`
   and `await jobs.counts()`. Error records hold exception types, not feedback
   text.
 - After fixing the cause, `await learner.replay_dead_letters(limit=100)`

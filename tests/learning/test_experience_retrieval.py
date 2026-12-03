@@ -1,5 +1,6 @@
 """Historical experiences are projected into, and retrieved through, RetrievalLoom."""
 
+import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import cast
@@ -31,8 +32,18 @@ from feedback_manager.retrieval.experiences import (
     _source_uri,
 )
 from feedback_manager.storage.artifacts import InMemoryArtifactRepository
-from feedback_manager.storage.experience import ExperiencePage, InMemoryExperienceRepository
-from feedback_manager.storage.payload import InMemoryPayloadStore, PayloadScope
+from feedback_manager.storage.experience import (
+    DeleteExperienceRequest,
+    ExperiencePage,
+    InMemoryExperienceRepository,
+    UpdateExperienceRequest,
+)
+from feedback_manager.storage.payload import (
+    InMemoryPayloadStore,
+    PayloadRequest,
+    PayloadScope,
+    WritePayloadRequest,
+)
 
 TENANT = TenantScope(tenant_id="tenant", namespace="app")
 AGENT = PayloadScope(tenant_id="tenant", namespace="app", agent_id="agent")
@@ -111,14 +122,16 @@ async def test_updates_replace_and_deletes_remove_projections() -> None:
             "updated_at": original.updated_at + timedelta(microseconds=1),
         }
     )
-    await repository.update(revised, expected_version=1)
+    await repository.update(UpdateExperienceRequest(experience=revised, expected_version=1))
     report = await retriever.project(
         ProjectExperienceRequest(scope=AGENT, experience_id=original.experience_id)
     )
     assert (report.indexed, report.removed) == (1, 1)
     assert (await retriever.retrieve(request())).experiences == (revised,)
 
-    await repository.delete(AGENT, original.experience_id)
+    await repository.delete(
+        DeleteExperienceRequest(scope=AGENT, experience_id=original.experience_id)
+    )
     report = await retriever.project(
         ProjectExperienceRequest(scope=AGENT, experience_id=original.experience_id)
     )
@@ -158,7 +171,7 @@ async def test_stale_projections_are_omitted_and_removed_lazily() -> None:
     repository, artifacts, retriever = await setup()
     item = experience("run")
     await store(retriever, item)
-    await repository.delete(AGENT, item.experience_id)
+    await repository.delete(DeleteExperienceRequest(scope=AGENT, experience_id=item.experience_id))
 
     before = await retriever.health(
         ExperienceProjectionHealthRequest(scope=TENANT, archive_scopes=(AGENT,))
@@ -180,7 +193,7 @@ async def test_version_mismatch_is_stale_not_returned() -> None:
     revised = item.model_copy(
         update={"version": 2, "updated_at": item.updated_at + timedelta(microseconds=1)}
     )
-    await repository.update(revised, expected_version=1)
+    await repository.update(UpdateExperienceRequest(experience=revised, expected_version=1))
     result = await retriever.retrieve(request())
     assert (result.experiences, result.stale_hits) == ((), 1)
     health = await retriever.health(
@@ -214,13 +227,20 @@ async def test_payload_mapper_indexes_only_permitted_payloads() -> None:
     mapper = PayloadExperienceMapper(payloads, fields=frozenset({"final_output", "original_input"}))
     _, artifacts, retriever = await setup(mapper)
     output = await payloads.write(
-        AGENT,
-        b'{"answer":"quarterly revenue"}',
-        content_type="application/json",
-        serialization_version="1",
+        WritePayloadRequest(
+            scope=AGENT,
+            data=b'{"answer":"quarterly revenue"}',
+            content_type="application/json",
+            serialization_version="1",
+        )
     )
     secret = await payloads.write(
-        AGENT, b"classified", content_type="application/octet-stream", serialization_version="1"
+        WritePayloadRequest(
+            scope=AGENT,
+            data=b"classified",
+            content_type="application/octet-stream",
+            serialization_version="1",
+        )
     )
     item = experience("run").model_copy(update={"final_output": output, "original_input": secret})
     await store(retriever, item)
@@ -230,7 +250,7 @@ async def test_payload_mapper_indexes_only_permitted_payloads() -> None:
     document = await mapper.map(item)
     assert "quarterly revenue" in document.text
     assert "classified" not in document.text
-    await payloads.delete(AGENT, output.payload_id)
+    await payloads.delete(PayloadRequest(scope=AGENT, payload_id=output.payload_id))
     assert "quarterly" not in (await mapper.map(item)).text
     assert await mapper.render("final_output", output, b"not json") is None
     plain = output.model_copy(update={"content_type": "text/plain"})
@@ -243,10 +263,16 @@ async def test_constructor_and_request_validation() -> None:
     artifacts = RetrievalLoomRetriever(InMemoryArtifactRepository())
     with pytest.raises(TypeError):
         RetrievalLoomExperienceRetriever(object(), retriever=artifacts)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="exactly one"):
-        RetrievalLoomExperienceRetriever(repository)
+    with pytest.raises(TypeError):
+        RetrievalLoomExperienceRetriever(repository)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         RetrievalLoomExperienceRetriever(repository, retriever=object())  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="engine"):
+        RetrievalLoomExperienceRetriever(
+            repository,
+            retriever=artifacts,
+            engine=object(),  # type: ignore[call-arg]
+        )
     with pytest.raises(TypeError):
         RetrievalLoomExperienceRetriever(
             repository,
@@ -284,19 +310,77 @@ async def test_bad_mapper_and_engine_errors_are_explicit() -> None:
     await artifacts.aclose()
 
 
-async def test_caller_owned_engine_is_shared_and_never_closed() -> None:
-    from retrievalloom import EngineState
+async def test_experiences_and_artifacts_share_one_engine_in_separate_collections() -> None:
+    from retrievalloom import EngineSetup, create_retrieval_engine
+
+    from feedback_manager.retrieval import RetrievalRequest
+
+    created = []
+
+    def create(setup: EngineSetup):
+        engine = create_retrieval_engine(setup)
+        created.append(engine)
+        return engine
 
     artifacts = RetrievalLoomRetriever(InMemoryArtifactRepository())
-    engine = await artifacts.open_engine()
-    repository = InMemoryExperienceRepository()
-    retriever = RetrievalLoomExperienceRetriever(repository, engine=engine)
-    await store(retriever, experience("run"))
-    assert len((await retriever.retrieve(request())).experiences) == 1
-    assert engine.state is EngineState.OPEN
+    retriever = RetrievalLoomExperienceRetriever(
+        InMemoryExperienceRepository(), retriever=artifacts
+    )
+    with patch("retrievalloom.create_retrieval_engine", create):
+        items = [experience(f"run-{index}") for index in range(3)]
+        for item in items:
+            await retriever.experiences.create(item)
+        engines = await asyncio.gather(
+            artifacts.open_engine(),
+            *(
+                retriever.project(
+                    ProjectExperienceRequest(scope=AGENT, experience_id=item.experience_id)
+                )
+                for item in items
+            ),
+        )
+    assert len(created) == 1
+    assert engines[0] is created[0] is await artifacts.open_engine()
+    assert len((await retriever.retrieve(request())).experiences) == 3
+    found = await artifacts.retrieve(RetrievalRequest(scope=TENANT, task="tool sql"))
+    assert found.results == ()
     await artifacts.aclose()
+
+
+async def test_caller_owned_engine_is_shared_and_never_closed() -> None:
+    from retrievalloom import EngineSetup, EngineState, RetrievalEngine
+
+    from feedback_manager.retrieval import default_engine_config
+
+    engine = RetrievalEngine(EngineSetup(config=default_engine_config()))
+    artifacts = RetrievalLoomRetriever(InMemoryArtifactRepository(), engine=engine)
+    retriever = RetrievalLoomExperienceRetriever(
+        InMemoryExperienceRepository(), retriever=artifacts
+    )
+    try:
+        await store(retriever, experience("run"))
+        assert await artifacts.open_engine() is engine
+        assert len((await retriever.retrieve(request())).experiences) == 1
+        await artifacts.aclose()
+        assert engine.state is EngineState.OPEN
+    finally:
+        await engine.close()
     with pytest.raises(Exception, match="not usable"):
         await retriever.retrieve(request())
+
+
+async def test_closed_owned_engine_is_replaced_for_both_domains() -> None:
+    artifacts = RetrievalLoomRetriever(InMemoryArtifactRepository())
+    retriever = RetrievalLoomExperienceRetriever(
+        InMemoryExperienceRepository(), retriever=artifacts
+    )
+    first = await artifacts.open_engine()
+    await artifacts.aclose()
+    item = experience("run")
+    await store(retriever, item)
+    assert await artifacts.open_engine() is not first
+    assert len((await retriever.retrieve(request())).experiences) == 1
+    await artifacts.aclose()
 
 
 async def test_out_of_scope_repository_results_are_rejected() -> None:
@@ -430,20 +514,6 @@ async def test_projection_failures_and_invalid_repository_pages_are_explicit() -
     await artifacts.aclose()
 
 
-async def test_new_caller_owned_engine_is_initialized() -> None:
-    from retrievalloom import EngineSetup, RetrievalEngine
-
-    from feedback_manager.retrieval import default_engine_config
-
-    engine = RetrievalEngine(EngineSetup(config=default_engine_config()))
-    retriever = RetrievalLoomExperienceRetriever(InMemoryExperienceRepository(), engine=engine)
-    try:
-        await store(retriever, experience("run"))
-        assert len((await retriever.retrieve(request())).experiences) == 1
-    finally:
-        await engine.close()
-
-
 async def test_custom_metadata_and_empty_renders_are_supported() -> None:
     class Tagged(PayloadExperienceMapper):
         async def map(self, experience):
@@ -456,7 +526,9 @@ async def test_custom_metadata_and_empty_renders_are_supported() -> None:
     payloads = InMemoryPayloadStore()
     _, artifacts, retriever = await setup(Tagged(payloads))
     output = await payloads.write(
-        AGENT, b"hidden", content_type="text/plain", serialization_version="1"
+        WritePayloadRequest(
+            scope=AGENT, data=b"hidden", content_type="text/plain", serialization_version="1"
+        )
     )
     item = experience("run").model_copy(update={"final_output": output})
     await store(retriever, item)

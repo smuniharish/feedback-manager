@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from uuid import UUID
 
-from feedback_manager import FeedbackEvent, FeedbackNotFoundError, FeedbackQuery, FeedbackStatus
+from feedback_manager import FeedbackEvent, FeedbackNotFoundError, FeedbackQuery
 from feedback_manager.contracts import FeedbackStore
-from feedback_manager.core import JsonObject
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 
 
 class DictFeedbackStore(FeedbackStore):
@@ -21,14 +21,8 @@ class DictFeedbackStore(FeedbackStore):
     async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
         return self._rows.get(feedback_id)
 
-    async def transition(
-        self,
-        feedback_id: UUID,
-        status: FeedbackStatus,
-        *,
-        expected: FeedbackStatus,
-        resolution: JsonObject | None = None,
-    ) -> FeedbackEvent:
+    async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
+        feedback_id, status, resolution = request.feedback_id, request.status, request.resolution
         if feedback_id not in self._rows:
             raise FeedbackNotFoundError(str(feedback_id))
         updated = self._rows[feedback_id].with_status(status, resolution=resolution)

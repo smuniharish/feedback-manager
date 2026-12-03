@@ -19,6 +19,7 @@ from feedback_manager import (
     HumanInputRequest,
     HumanResponseRequest,
 )
+from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
 from feedback_manager.learning import (
     ArtifactRequest,
     ArtifactScope,
@@ -36,7 +37,11 @@ RUN = RunInfo(session_id="session-1", run_id="run-1", agent_name="planner", step
 
 
 def test_the_context_carries_the_framework_identifiers() -> None:
-    context = ToyAdapter().context_extractor().extract(RUN, tool_call_id="call-1")
+    context = (
+        ToyAdapter()
+        .context_extractor()
+        .extract(ExtractContextRequest(source=RUN, tool_call_id="call-1"))
+    )
 
     assert context == ExecutionContext(
         thread_id="session-1",
@@ -48,7 +53,11 @@ def test_the_context_carries_the_framework_identifiers() -> None:
 
 
 def test_explicit_identifiers_override_the_framework_object() -> None:
-    context = ToyAdapter().context_extractor().extract(RUN, node_id="review")
+    context = (
+        ToyAdapter()
+        .context_extractor()
+        .extract(ExtractContextRequest(source=RUN, node_id="review"))
+    )
 
     assert context.node_id == "review"
 
@@ -63,7 +72,9 @@ async def test_a_pause_is_recorded_and_resolved() -> None:
         HumanInputRequest(
             target=FeedbackTarget(type=FeedbackTargetType.NODE, id="plan"),
             interrupt=pause,
-            execution_context=ToyAdapter().context_extractor().extract(RUN),
+            execution_context=ToyAdapter()
+            .context_extractor()
+            .extract(ExtractContextRequest(source=RUN)),
         )
     )
     closed = await bridge.resolve(
@@ -74,7 +85,9 @@ async def test_a_pause_is_recorded_and_resolved() -> None:
     assert request.execution_context is not None
     assert request.execution_context.interrupt_id == "approve-1"
     assert closed.status is FeedbackStatus.RESOLVED
-    assert bridge.resume_command("yes", interrupt_id=pause.key) == Resume("yes", "approve-1")
+    assert bridge.resume_command(
+        ResumeCommandRequest(response="yes", interrupt_id=pause.key)
+    ) == Resume("yes", "approve-1")
 
 
 @pytest.mark.asyncio

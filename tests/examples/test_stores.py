@@ -30,6 +30,7 @@ from feedback_manager import (
     FeedbackTarget,
     SubmitFeedbackRequest,
 )
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 from feedback_manager.storage import InMemoryFeedbackStore
 
 if TYPE_CHECKING:
@@ -111,7 +112,11 @@ async def test_transitions_are_compare_and_set(store: FeedbackStore) -> None:
     event = await store.create(_event())
 
     acknowledged = await store.transition(
-        event.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        TransitionFeedbackRequest(
+            feedback_id=event.feedback_id,
+            status=FeedbackStatus.ACKNOWLEDGED,
+            expected=FeedbackStatus.RECEIVED,
+        )
     )
     assert acknowledged.status is FeedbackStatus.ACKNOWLEDGED
     assert acknowledged.updated_at > event.updated_at
@@ -119,36 +124,58 @@ async def test_transitions_are_compare_and_set(store: FeedbackStore) -> None:
 
     with pytest.raises(FeedbackConflictError):
         await store.transition(
-            event.feedback_id, FeedbackStatus.CANCELLED, expected=FeedbackStatus.RECEIVED
+            TransitionFeedbackRequest(
+                feedback_id=event.feedback_id,
+                status=FeedbackStatus.CANCELLED,
+                expected=FeedbackStatus.RECEIVED,
+            )
         )
     with pytest.raises(FeedbackLifecycleError):
         await store.transition(
-            event.feedback_id, FeedbackStatus.RESOLVED, expected=FeedbackStatus.ACKNOWLEDGED
+            TransitionFeedbackRequest(
+                feedback_id=event.feedback_id,
+                status=FeedbackStatus.RESOLVED,
+                expected=FeedbackStatus.ACKNOWLEDGED,
+            )
         )
     with pytest.raises(FeedbackNotFoundError):
-        await store.transition(uuid4(), FeedbackStatus.CANCELLED, expected=FeedbackStatus.RECEIVED)
+        await store.transition(
+            TransitionFeedbackRequest(
+                feedback_id=uuid4(),
+                status=FeedbackStatus.CANCELLED,
+                expected=FeedbackStatus.RECEIVED,
+            )
+        )
 
 
 async def test_resolutions_are_recorded_once(store: FeedbackStore) -> None:
     event = await store.create(_event())
 
     rejected = await store.transition(
-        event.feedback_id,
-        FeedbackStatus.REJECTED,
-        expected=FeedbackStatus.RECEIVED,
-        resolution={"reason": "duplicate"},
+        TransitionFeedbackRequest(
+            feedback_id=event.feedback_id,
+            status=FeedbackStatus.REJECTED,
+            expected=FeedbackStatus.RECEIVED,
+            resolution={"reason": "duplicate"},
+        )
     )
     repeated = await store.transition(
-        event.feedback_id,
-        FeedbackStatus.REJECTED,
-        expected=FeedbackStatus.REJECTED,
-        resolution={"reason": "other"},
+        TransitionFeedbackRequest(
+            feedback_id=event.feedback_id,
+            status=FeedbackStatus.REJECTED,
+            expected=FeedbackStatus.REJECTED,
+            resolution={"reason": "other"},
+        )
     )
 
     assert rejected.resolution == repeated.resolution == {"reason": "duplicate"}
     with pytest.raises(FeedbackConflictError):
         await store.transition(
-            event.feedback_id, FeedbackStatus.REJECTED, expected=FeedbackStatus.RECEIVED
+            TransitionFeedbackRequest(
+                feedback_id=event.feedback_id,
+                status=FeedbackStatus.REJECTED,
+                expected=FeedbackStatus.RECEIVED,
+            )
         )
 
 

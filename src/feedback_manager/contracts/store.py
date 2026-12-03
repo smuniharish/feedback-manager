@@ -110,6 +110,34 @@ class FeedbackQuery:
         )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TransitionFeedbackRequest:
+    """Move one event from ``expected`` to ``status`` with `FeedbackStore.transition`.
+
+    Attributes:
+        feedback_id: The event to move.
+        status: The status to move to.
+        expected: The status the stored event must still have.
+        resolution: Details recorded with the move, if any.
+
+    Raises:
+        FeedbackValidationError: If a status is unknown.
+    """
+
+    feedback_id: UUID
+    status: FeedbackStatus
+    expected: FeedbackStatus
+    resolution: JsonObject | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("status", "expected"):
+            value = getattr(self, name)
+            try:
+                object.__setattr__(self, name, FeedbackStatus(value))
+            except ValueError:
+                raise FeedbackValidationError(f"unknown feedback status {value!r}") from None
+
+
 class FeedbackStore(ABC):
     """Persists `FeedbackEvent` records.
 
@@ -136,15 +164,8 @@ class FeedbackStore(ABC):
         """Return the event with ``feedback_id``, or ``None`` if there is none."""
 
     @abstractmethod
-    async def transition(
-        self,
-        feedback_id: UUID,
-        status: FeedbackStatus,
-        *,
-        expected: FeedbackStatus,
-        resolution: JsonObject | None = None,
-    ) -> FeedbackEvent:
-        """Atomically move an event from ``expected`` to ``status``.
+    async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
+        """Atomically move an event from ``request.expected`` to ``request.status``.
 
         The move is a compare-and-set: apply it only if the stored status still
         equals ``expected``, after checking it with `validate_transition`, and
@@ -172,4 +193,4 @@ class FeedbackStore(ABC):
         """
 
 
-__all__ = ["FeedbackQuery", "FeedbackStore"]
+__all__ = ["FeedbackQuery", "FeedbackStore", "TransitionFeedbackRequest"]

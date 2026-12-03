@@ -4,17 +4,14 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from feedback_manager.core._types import Identifier
 from feedback_manager.learning.confidence import ConfidenceBreakdown, ConfidenceEngine
 from feedback_manager.learning.errors import LearningValidationError
-from feedback_manager.learning.models import ArtifactType, ScopeVisibility
-
-if TYPE_CHECKING:
-    from feedback_manager.learning.models import LearnedArtifact
+from feedback_manager.learning.models import ArtifactType, LearnedArtifact, ScopeVisibility
 
 
 class LearningValidationConfig(BaseModel):
@@ -48,13 +45,23 @@ class ValidationDecision(BaseModel):
     policy_version: Identifier
 
 
+class EvaluateArtifactRequest(BaseModel):
+    """An artifact for `LearningValidationPolicy.evaluate`, judged as of ``as_of``.
+
+    ``as_of`` defaults to the current time when the policy evaluates.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    artifact: LearnedArtifact
+    as_of: datetime | None = None
+
+
 class LearningValidationPolicy(ABC):
     """An application-replaceable artifact validation policy."""
 
     @abstractmethod
-    def evaluate(
-        self, artifact: LearnedArtifact, *, as_of: datetime | None = None
-    ) -> ValidationDecision:
+    def evaluate(self, request: EvaluateArtifactRequest) -> ValidationDecision:
         """Evaluate the artifact without changing or publishing it."""
 
 
@@ -71,10 +78,9 @@ class DefaultLearningValidationPolicy(LearningValidationPolicy):
             confidence_engine if confidence_engine is not None else ConfidenceEngine()
         )
 
-    def evaluate(
-        self, artifact: LearnedArtifact, *, as_of: datetime | None = None
-    ) -> ValidationDecision:
+    def evaluate(self, request: EvaluateArtifactRequest) -> ValidationDecision:
         """Evaluate evidence, confidence, contradictions and reviewer decision."""
+        artifact, as_of = request.artifact, request.as_of
         now = datetime.now(UTC) if as_of is None else as_of
         if now.utcoffset() is None:
             raise LearningValidationError("validation time must be timezone-aware")

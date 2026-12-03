@@ -25,6 +25,7 @@ from feedback_manager import (
     HumanInputRequest,
     HumanResponseRequest,
 )
+from feedback_manager.api.requests import ResumeCommandRequest
 from feedback_manager.integrations.frameworks.langchain import (
     INTERRUPT_KEY,
     LangGraphHumanInTheLoopBridge,
@@ -199,7 +200,9 @@ class TestHumanInTheLoopBridge:
         resolved = await bridge.resolve(
             HumanResponseRequest(feedback_id=request.feedback_id, response="approve", approved=True)
         )
-        result = await graph.ainvoke(bridge.resume_command("approve"), config=config)
+        result = await graph.ainvoke(
+            bridge.resume_command(ResumeCommandRequest(response="approve")), config=config
+        )
 
         assert request.source == FeedbackSource.SYSTEM
         assert request.payload == {"prompt": {"question": "ask?"}}
@@ -293,7 +296,7 @@ class TestHumanInTheLoopBridge:
 
         partial_result = await graph.ainvoke(
             LangGraphHumanInTheLoopBridge(FeedbackManager()).resume_command(
-                "checked", interrupt_id=check.id
+                ResumeCommandRequest(response="checked", interrupt_id=check.id)
             ),
             config=config,
         )
@@ -301,7 +304,10 @@ class TestHumanInTheLoopBridge:
         assert partial_result.get("other") == "checked"
         assert [item.value for item in extract_interrupts(partial_result)] == [{"question": "ask?"}]
         assert (
-            LangGraphHumanInTheLoopBridge(FeedbackManager()).resume_command("yes").resume == "yes"
+            LangGraphHumanInTheLoopBridge(FeedbackManager())
+            .resume_command(ResumeCommandRequest(response="yes"))
+            .resume
+            == "yes"
         )
 
 

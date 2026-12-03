@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from feedback_manager.experience import ExecutionExperience
 from feedback_manager.learning.errors import LearningError, LearningValidationError
@@ -41,12 +41,56 @@ class ExperiencePage(BaseModel):
     next_cursor: UUID | None = None
 
 
+class _Request(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class UpdateExperienceRequest(_Request):
+    """Append ``experience`` if the current version is ``expected_version``."""
+
+    experience: ExecutionExperience
+    expected_version: int = Field(strict=True)
+
+
+class GetExperienceRequest(_Request):
+    """Read one scoped experience version, the current one when ``version`` is ``None``."""
+
+    scope: PayloadScope
+    experience_id: UUID
+    version: int | None = Field(default=None, strict=True)
+
+
+class ExperienceVersionsRequest(_Request):
+    """Read up to ``limit`` versions of one experience after ``after_version``."""
+
+    scope: PayloadScope
+    experience_id: UUID
+    after_version: int = Field(default=0, strict=True)
+    limit: int = Field(default=50, strict=True)
+
+
+class QueryExperiencesRequest(_Request):
+    """Page current experience versions in a scope, after ``cursor``."""
+
+    scope: PayloadScope
+    limit: int = Field(default=50, strict=True)
+    cursor: UUID | None = None
+
+
+class DeleteExperienceRequest(_Request):
+    """Delete every version of one scoped experience."""
+
+    scope: PayloadScope
+    experience_id: UUID
+
+
 class ExperienceRepositoryABC(ABC):
     """Authoritative experience snapshots, isolated by an authenticated scope.
 
     A host authorizes scope before accessing this repository. `delete` removes
     only experience versions; use `ExperiencePurger` to also remove assessments,
     payloads and learned influence. Payload references are not checked here.
+    Implementations validate versions, limits and cursors in each request.
     """
 
     durable: bool = False
@@ -56,36 +100,23 @@ class ExperienceRepositoryABC(ABC):
         """Create version one, or return the current version for an identical retry."""
 
     @abstractmethod
-    async def update(
-        self, experience: ExecutionExperience, *, expected_version: int
-    ) -> ExecutionExperience:
+    async def update(self, request: UpdateExperienceRequest) -> ExecutionExperience:
         """Append a version using optimistic concurrency control."""
 
     @abstractmethod
-    async def get(
-        self, scope: PayloadScope, experience_id: UUID, *, version: int | None = None
-    ) -> ExecutionExperience:
+    async def get(self, request: GetExperienceRequest) -> ExecutionExperience:
         """Return a version or raise `ExperienceNotFoundError`."""
 
     @abstractmethod
-    async def versions(
-        self,
-        scope: PayloadScope,
-        experience_id: UUID,
-        *,
-        after_version: int = 0,
-        limit: int = 50,
-    ) -> Sequence[ExecutionExperience]:
+    async def versions(self, request: ExperienceVersionsRequest) -> Sequence[ExecutionExperience]:
         """Return up to `limit` versions in ascending order after the given version."""
 
     @abstractmethod
-    async def query(
-        self, scope: PayloadScope, *, limit: int = 50, cursor: UUID | None = None
-    ) -> ExperiencePage:
+    async def query(self, request: QueryExperiencesRequest) -> ExperiencePage:
         """Return current versions in insertion order; pages are not a snapshot."""
 
     @abstractmethod
-    async def delete(self, scope: PayloadScope, experience_id: UUID) -> bool:
+    async def delete(self, request: DeleteExperienceRequest) -> bool:
         """Delete every version of a scoped experience; return whether it existed."""
 
     @abstractmethod
@@ -122,10 +153,9 @@ class InMemoryExperienceRepository(ExperienceRepositoryABC):
             records[snapshot.experience_id] = [snapshot]
             return _copy(snapshot)
 
-    async def update(
-        self, experience: ExecutionExperience, *, expected_version: int
-    ) -> ExecutionExperience:
+    async def update(self, request: UpdateExperienceRequest) -> ExecutionExperience:
         """Append a version if its predecessor is still current."""
+        experience, expected_version = request.experience, request.expected_version
         return await asyncio.to_thread(self._update, experience, expected_version)
 
     def _update(
@@ -141,16 +171,15 @@ class InMemoryExperienceRepository(ExperienceRepositoryABC):
             history.append(snapshot)
             return _copy(snapshot)
 
-    async def get(
-        self, scope: PayloadScope, experience_id: UUID, *, version: int | None = None
-    ) -> ExecutionExperience:
+    async def get(self, request: GetExperienceRequest) -> ExecutionExperience:
         """Return a scoped version."""
+        scope, experience_id, version = request.scope, request.experience_id, request.version
         return await asyncio.to_thread(self._get, scope, experience_id, version)
 
     def _get(
         self, scope: PayloadScope, experience_id: UUID, version: int | None
     ) -> ExecutionExperience:
-        scope = _key(scope, experience_id)
+        scope = _check_scope(scope)
         if version is not None:
             _positive_integer(version, "version")
         with self._lock:
@@ -159,21 +188,20 @@ class InMemoryExperienceRepository(ExperienceRepositoryABC):
                 raise _not_found()
             return _copy(history[-1] if version is None else history[version - 1])
 
-    async def versions(
-        self,
-        scope: PayloadScope,
-        experience_id: UUID,
-        *,
-        after_version: int = 0,
-        limit: int = 50,
-    ) -> Sequence[ExecutionExperience]:
+    async def versions(self, request: ExperienceVersionsRequest) -> Sequence[ExecutionExperience]:
         """Return a bounded page of scoped versions in ascending order."""
+        scope, experience_id, after_version, limit = (
+            request.scope,
+            request.experience_id,
+            request.after_version,
+            request.limit,
+        )
         return await asyncio.to_thread(self._versions, scope, experience_id, after_version, limit)
 
     def _versions(
         self, scope: PayloadScope, experience_id: UUID, after_version: int, limit: int
     ) -> Sequence[ExecutionExperience]:
-        scope = _key(scope, experience_id)
+        scope = _check_scope(scope)
         _check_after_version(after_version)
         _page_limit(limit)
         with self._lock:
@@ -182,17 +210,14 @@ class InMemoryExperienceRepository(ExperienceRepositoryABC):
                 raise _not_found()
             return tuple(_copy(item) for item in history[after_version : after_version + limit])
 
-    async def query(
-        self, scope: PayloadScope, *, limit: int = 50, cursor: UUID | None = None
-    ) -> ExperiencePage:
+    async def query(self, request: QueryExperiencesRequest) -> ExperiencePage:
         """Return a page of current versions in insertion order."""
+        scope, limit, cursor = request.scope, request.limit, request.cursor
         return await asyncio.to_thread(self._query, scope, limit, cursor)
 
     def _query(self, scope: PayloadScope, limit: int, cursor: UUID | None) -> ExperiencePage:
         scope = _check_scope(scope)
         _page_limit(limit)
-        if cursor is not None and not isinstance(cursor, UUID):
-            raise LearningValidationError("experience cursor must be a UUID")
         with self._lock:
             records = self._records.get(scope, {})
             after_cursor = cursor is None
@@ -213,12 +238,13 @@ class InMemoryExperienceRepository(ExperienceRepositoryABC):
                 next_cursor=page[-1].experience_id if len(matches) > limit else None,
             )
 
-    async def delete(self, scope: PayloadScope, experience_id: UUID) -> bool:
+    async def delete(self, request: DeleteExperienceRequest) -> bool:
         """Delete every scoped version of the experience."""
+        scope, experience_id = request.scope, request.experience_id
         return await asyncio.to_thread(self._delete, scope, experience_id)
 
     def _delete(self, scope: PayloadScope, experience_id: UUID) -> bool:
-        scope = _key(scope, experience_id)
+        scope = _check_scope(scope)
         with self._lock:
             return self._records.get(scope, {}).pop(experience_id, None) is not None
 
@@ -302,10 +328,9 @@ class SQLiteExperienceRepository(ExperienceRepositoryABC):
 
         return await self._run(create)
 
-    async def update(
-        self, experience: ExecutionExperience, *, expected_version: int
-    ) -> ExecutionExperience:
+    async def update(self, request: UpdateExperienceRequest) -> ExecutionExperience:
         """Atomically append the next version if the expected version is current."""
+        experience, expected_version = request.experience, request.expected_version
 
         def update() -> ExecutionExperience:
             _positive_integer(expected_version, "expected_version")
@@ -344,10 +369,9 @@ class SQLiteExperienceRepository(ExperienceRepositoryABC):
             raise _not_found()
         return _sqlite_document(scope, identifier, row[0], row[1])
 
-    async def get(
-        self, scope: PayloadScope, experience_id: UUID, *, version: int | None = None
-    ) -> ExecutionExperience:
+    async def get(self, request: GetExperienceRequest) -> ExecutionExperience:
         """Read a scoped version."""
+        scope, experience_id, version = request.scope, request.experience_id, request.version
 
         def get() -> ExecutionExperience:
             key = _sqlite_key(scope, experience_id)
@@ -357,15 +381,14 @@ class SQLiteExperienceRepository(ExperienceRepositoryABC):
 
         return await self._run(get)
 
-    async def versions(
-        self,
-        scope: PayloadScope,
-        experience_id: UUID,
-        *,
-        after_version: int = 0,
-        limit: int = 50,
-    ) -> Sequence[ExecutionExperience]:
+    async def versions(self, request: ExperienceVersionsRequest) -> Sequence[ExecutionExperience]:
         """Read a bounded page of the scoped version history."""
+        scope, experience_id, after_version, limit = (
+            request.scope,
+            request.experience_id,
+            request.after_version,
+            request.limit,
+        )
 
         def versions() -> tuple[ExecutionExperience, ...]:
             key = _sqlite_key(scope, experience_id)
@@ -383,18 +406,15 @@ class SQLiteExperienceRepository(ExperienceRepositoryABC):
 
         return await self._run(versions)
 
-    async def query(
-        self, scope: PayloadScope, *, limit: int = 50, cursor: UUID | None = None
-    ) -> ExperiencePage:
+    async def query(self, request: QueryExperiencesRequest) -> ExperiencePage:
         """Read a bounded insertion-order page of current versions."""
+        scope, limit, cursor = request.scope, request.limit, request.cursor
 
         def query() -> ExperiencePage:
             scope_key = _check_scope(scope).model_dump_json()
             _page_limit(limit)
             sequence = 0
             if cursor is not None:
-                if not isinstance(cursor, UUID):
-                    raise LearningValidationError("experience cursor must be a UUID")
                 row = self._connection.execute(
                     "SELECT seq FROM experience_records WHERE scope=? AND experience_id=?",
                     (scope_key, str(cursor)),
@@ -416,8 +436,9 @@ class SQLiteExperienceRepository(ExperienceRepositoryABC):
 
         return await self._run(query)
 
-    async def delete(self, scope: PayloadScope, experience_id: UUID) -> bool:
+    async def delete(self, request: DeleteExperienceRequest) -> bool:
         """Atomically delete every scoped version of the experience."""
+        scope, experience_id = request.scope, request.experience_id
 
         def delete() -> bool:
             key = _sqlite_key(scope, experience_id)
@@ -449,13 +470,6 @@ def _copy(experience: ExecutionExperience) -> ExecutionExperience:
     return ExecutionExperience.model_validate(experience.model_dump())
 
 
-def _key(scope: PayloadScope, experience_id: UUID) -> PayloadScope:
-    scope = _check_scope(scope)
-    if not isinstance(experience_id, UUID):
-        raise TypeError("experience_id must be a UUID")
-    return scope
-
-
 def _positive_integer(value: int, name: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise LearningValidationError(f"{name} must be a positive integer")
@@ -480,7 +494,7 @@ def _check_after_version(after_version: int) -> None:
 
 
 def _sqlite_key(scope: PayloadScope, experience_id: UUID) -> tuple[str, str]:
-    return _key(scope, experience_id).model_dump_json(), str(experience_id)
+    return _check_scope(scope).model_dump_json(), str(experience_id)
 
 
 def _sqlite_document(
@@ -507,11 +521,16 @@ def _not_found() -> ExperienceNotFoundError:
 
 
 __all__ = [
+    "DeleteExperienceRequest",
     "ExperienceConflictError",
     "ExperienceNotFoundError",
     "ExperiencePage",
     "ExperienceRepositoryABC",
     "ExperienceStoreError",
+    "ExperienceVersionsRequest",
+    "GetExperienceRequest",
     "InMemoryExperienceRepository",
+    "QueryExperiencesRequest",
     "SQLiteExperienceRepository",
+    "UpdateExperienceRequest",
 ]

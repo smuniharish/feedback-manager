@@ -25,6 +25,7 @@ from feedback_manager.integrations.base import (
 
 if TYPE_CHECKING:
     from feedback_manager import FeedbackManager
+    from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
     from feedback_manager.integrations.base import LearnedArtifactRetriever
     from feedback_manager.retrieval import RetrievalResult
 
@@ -50,34 +51,23 @@ class Resume:  # Replace with the framework's resume type.
 
 
 class ToyContextExtractor(ExecutionContextExtractor[RunInfo]):
-    def extract(
-        self,
-        source: RunInfo | None,
-        *,
-        node_id: str | None = None,
-        tool_call_id: str | None = None,
-        generation_id: str | None = None,
-        message_id: str | None = None,
-        interrupt_id: str | None = None,
-    ) -> ExecutionContext:
+    def extract(self, request: ExtractContextRequest[RunInfo]) -> ExecutionContext:
         # Map the framework's identifiers onto ExecutionContext fields.
+        ids = {
+            "tool_call_id": request.tool_call_id,
+            "generation_id": request.generation_id,
+            "message_id": request.message_id,
+            "interrupt_id": request.interrupt_id,
+        }
+        source = request.source
         if source is None:
-            return ExecutionContext(
-                node_id=node_id,
-                tool_call_id=tool_call_id,
-                generation_id=generation_id,
-                message_id=message_id,
-                interrupt_id=interrupt_id,
-            )
+            return ExecutionContext(node_id=request.node_id, **ids)
         return ExecutionContext(
             thread_id=source.session_id,
             run_id=source.run_id,
             agent_id=source.agent_name,
-            node_id=node_id or source.step,
-            tool_call_id=tool_call_id,
-            generation_id=generation_id,
-            message_id=message_id,
-            interrupt_id=interrupt_id,
+            node_id=request.node_id or source.step,
+            **ids,
         )
 
 
@@ -88,8 +78,8 @@ class ToyHumanInTheLoopBridge(HumanInTheLoopBridge[Pause, Resume]):
     def interrupt_value(self, interrupt: Pause) -> Any:
         return interrupt.question
 
-    def resume_command(self, response: Any, *, interrupt_id: str | None = None) -> Resume:
-        return Resume(value=response, key=interrupt_id)
+    def resume_command(self, request: ResumeCommandRequest) -> Resume:
+        return Resume(value=request.response, key=request.interrupt_id)
 
 
 class ToyContextInjector(LearnedContextInjector[dict[str, str]]):

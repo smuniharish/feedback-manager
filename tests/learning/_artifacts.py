@@ -11,6 +11,7 @@ from feedback_manager.learning import (
     ValidationRecord,
 )
 from feedback_manager.storage.artifacts import ArtifactRepository
+from feedback_manager.storage.artifacts.base import UpdateArtifactRequest
 
 
 def next_version(artifact: LearnedArtifact, **changes: object) -> LearnedArtifact:
@@ -46,7 +47,9 @@ async def active_artifact(
         )
     )
     review = await repository.update(
-        next_version(candidate, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        UpdateArtifactRequest(
+            artifact=next_version(candidate, status=ArtifactStatus.UNDER_REVIEW), expected_version=1
+        )
     )
     record = ValidationRecord(
         reviewer="reviewer",
@@ -56,9 +59,15 @@ async def active_artifact(
         artifact_digest=review.review_digest(),
     )
     validated = await repository.update(
-        next_version(review, status=ArtifactStatus.VALIDATED, validation_history=(record,)),
-        expected_version=2,
+        UpdateArtifactRequest(
+            artifact=next_version(
+                review, status=ArtifactStatus.VALIDATED, validation_history=(record,)
+            ),
+            expected_version=2,
+        )
     )
     return await repository.update(
-        next_version(validated, status=ArtifactStatus.ACTIVE), expected_version=3
+        UpdateArtifactRequest(
+            artifact=next_version(validated, status=ArtifactStatus.ACTIVE), expected_version=3
+        )
     )

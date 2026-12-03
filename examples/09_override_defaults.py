@@ -45,6 +45,7 @@ from feedback_manager.contracts import (
     FeedbackRedactionPolicy,
     FeedbackRouter,
 )
+from feedback_manager.contracts.policy import AuthorizeTransitionRequest
 from feedback_manager.errors import FeedbackRoutingError
 from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
 from feedback_manager.observability import ObservabilityEvent, ObservabilitySink
@@ -95,7 +96,8 @@ class ByConversation(FeedbackCorrelator):
 class ReviewerResolves(FeedbackLifecyclePolicy):
     """``lifecycle_policy``: only feedback assigned to a reviewer may be resolved."""
 
-    def authorize_transition(self, feedback: FeedbackEvent, target: FeedbackStatus) -> None:
+    def authorize_transition(self, request: AuthorizeTransitionRequest) -> None:
+        feedback, target = request.feedback, request.target
         if target is FeedbackStatus.RESOLVED and "reviewer" not in feedback.metadata:
             raise FeedbackLifecycleError("assign a reviewer before resolving")
 

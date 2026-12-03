@@ -24,14 +24,20 @@ from feedback_manager._logging import get_logger
 from feedback_manager.assessment import AssessmentEvidence
 from feedback_manager.core._types import Identifier, JsonObject
 from feedback_manager.experience import ExecutionExperience
-from feedback_manager.learning.errors import LearningScopeError, UnsupportedCapabilityError
+from feedback_manager.learning.errors import LearningScopeError
 from feedback_manager.learning.models import TenantScope
 from feedback_manager.learning.scope import is_applicable
 from feedback_manager.observability.operations import operation
 from feedback_manager.retrieval.retrievalloom import RetrievalLoomRetriever, _scope_clauses
-from feedback_manager.storage.experience import ExperienceNotFoundError, ExperienceRepositoryABC
+from feedback_manager.storage.experience import (
+    ExperienceNotFoundError,
+    ExperienceRepositoryABC,
+    GetExperienceRequest,
+    QueryExperiencesRequest,
+)
 from feedback_manager.storage.payload import (
     PayloadNotFoundError,
+    PayloadRequest,
     PayloadScope,
     PayloadStoreABC,
     _check_scope,
@@ -166,7 +172,9 @@ class PayloadExperienceMapper(ExperienceDocumentMapper):
             ):
                 continue
             try:
-                data = await self.payloads.read(reference.scope, reference.payload_id)
+                data = await self.payloads.read(
+                    PayloadRequest(scope=reference.scope, payload_id=reference.payload_id)
+                )
             except PayloadNotFoundError:
                 continue
             rendered = await self.render(name, reference, data)
@@ -363,9 +371,11 @@ class _Hit:
 class RetrievalLoomExperienceRetriever:
     """Index and retrieve historical experiences through RetrievalLoom.
 
-    Pass the `RetrievalLoomRetriever` that serves learned artifacts so both
-    share one engine, or a caller-owned ``engine``. This class never creates
-    or closes an engine. Projections use the ``execution-experiences``
+    Pass the `RetrievalLoomRetriever` that serves learned artifacts. Every
+    operation obtains the engine from its `open_engine`, so experiences and
+    artifacts always share one engine whose lifecycle the artifact retriever
+    owns; this class never creates, holds or closes an engine. Projections use
+    the ``execution-experiences``
     collection, deterministic document IDs of the form
     ``feedback-manager:experience:{experience_id}:v{version}``, and replace
     earlier versions on update.
@@ -380,22 +390,18 @@ class RetrievalLoomExperienceRetriever:
         self,
         experiences: ExperienceRepositoryABC,
         *,
-        retriever: RetrievalLoomRetriever | None = None,
-        engine: RetrievalEngine | None = None,
+        retriever: RetrievalLoomRetriever,
         mapper: ExperienceDocumentMapper | None = None,
         observer: OperationObserver | None = None,
     ) -> None:
         if not isinstance(experiences, ExperienceRepositoryABC):
             raise TypeError("experiences must implement ExperienceRepositoryABC")
-        if (retriever is None) == (engine is None):
-            raise ValueError("pass exactly one of a RetrievalLoomRetriever or an engine")
-        if retriever is not None and not isinstance(retriever, RetrievalLoomRetriever):
+        if not isinstance(retriever, RetrievalLoomRetriever):
             raise TypeError("retriever must be a RetrievalLoomRetriever")
         if mapper is not None and not isinstance(mapper, ExperienceDocumentMapper):
             raise TypeError("mapper must implement ExperienceDocumentMapper")
         self.experiences = experiences
         self.retriever = retriever
-        self.engine = engine
         self.mapper = mapper if mapper is not None else ObservableExperienceMapper()
         self.observer = observer
         self._lock = asyncio.Lock()
@@ -408,7 +414,9 @@ class RetrievalLoomExperienceRetriever:
         with operation(self.observer, "experience.projection"):
             async with self._lock:
                 try:
-                    experience = await self.experiences.get(scope, request.experience_id)
+                    experience = await self.experiences.get(
+                        GetExperienceRequest(scope=scope, experience_id=request.experience_id)
+                    )
                 except ExperienceNotFoundError:
                     key = (_loom_scope(scope).key, request.experience_id)
                     through = request.through_version or self._projected.get(key, 0)
@@ -444,7 +452,9 @@ class RetrievalLoomExperienceRetriever:
         cursor: UUID | None = None
         with operation(self.observer, "experience.projection"):
             while True:
-                page = await self.experiences.query(scope, limit=request.page_size, cursor=cursor)
+                page = await self.experiences.query(
+                    QueryExperiencesRequest(scope=scope, limit=request.page_size, cursor=cursor)
+                )
                 if len(page.experiences) > request.page_size:
                     raise LearningScopeError("experience repository exceeded the page size")
                 async with self._lock:
@@ -472,7 +482,9 @@ class RetrievalLoomExperienceRetriever:
         for archive_scope in dict.fromkeys(request.archive_scopes):
             cursor: UUID | None = None
             while True:
-                page = await self.experiences.query(archive_scope, limit=_PAGE_SIZE, cursor=cursor)
+                page = await self.experiences.query(
+                    QueryExperiencesRequest(scope=archive_scope, limit=_PAGE_SIZE, cursor=cursor)
+                )
                 authoritative += len(page.experiences)
                 if page.next_cursor is None:
                     break
@@ -571,18 +583,7 @@ class RetrievalLoomExperienceRetriever:
             )
 
     async def _engine(self) -> RetrievalEngine:
-        from retrievalloom import EngineState
-
-        if self.retriever is not None:
-            return await self.retriever.open_engine()
-        engine = self.engine
-        if engine is None:  # pragma: no cover - guarded by the constructor
-            raise UnsupportedCapabilityError("RetrievalLoom engine is not configured")
-        if engine.state is EngineState.NEW:
-            await engine.initialize()
-        elif engine.state is not EngineState.OPEN:
-            raise UnsupportedCapabilityError(f"RetrievalLoom engine is not usable: {engine.state}")
-        return engine
+        return await self.retriever.open_engine()
 
     async def _index(self, engine: RetrievalEngine, experience: ExecutionExperience) -> None:
         from retrievalloom import IngestionRequest, SourceDescriptor, TextRepresentation
@@ -627,7 +628,9 @@ class RetrievalLoomExperienceRetriever:
         if archive_scope is None:
             return "stale"
         try:
-            experience = await self.experiences.get(archive_scope, experience_id)
+            experience = await self.experiences.get(
+                GetExperienceRequest(scope=archive_scope, experience_id=experience_id)
+            )
         except ExperienceNotFoundError:
             return "stale"
         _check_identity(experience, archive_scope, experience_id)

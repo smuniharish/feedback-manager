@@ -17,8 +17,13 @@ from feedback_manager.storage import InMemoryPayloadStore, PayloadScope
 from feedback_manager.storage.experience import (
     ExperienceConflictError,
     ExperienceNotFoundError,
+    ExperienceVersionsRequest,
+    GetExperienceRequest,
     InMemoryExperienceRepository,
+    QueryExperiencesRequest,
+    UpdateExperienceRequest,
 )
+from feedback_manager.storage.payload import PayloadRequest, WritePayloadRequest
 
 SCOPE = PayloadScope(tenant_id="tenant", namespace="app", agent_id="agent")
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -32,7 +37,9 @@ async def test_experience_preserves_structured_payloads_and_observable_steps() -
     payloads = InMemoryPayloadStore()
     original = b'{"rows":[{"value":1}],"text":"original"}'
     payload = await payloads.write(
-        SCOPE, original, content_type="application/json", serialization_version="1"
+        WritePayloadRequest(
+            scope=SCOPE, data=original, content_type="application/json", serialization_version="1"
+        )
     )
     tool = ObservableToolInteraction(tool_name="lookup", input=payload, output=payload)
     decision = ObservableDecision(
@@ -54,7 +61,12 @@ async def test_experience_preserves_structured_payloads_and_observable_steps() -
     round_trip = ExecutionExperience.model_validate_json(episode.model_dump_json())
     assert round_trip == episode
     assert round_trip.original_input is not None
-    assert await payloads.read(round_trip.scope, round_trip.original_input.payload_id) == original
+    assert (
+        await payloads.read(
+            PayloadRequest(scope=round_trip.scope, payload_id=round_trip.original_input.payload_id)
+        )
+        == original
+    )
     assert round_trip.decisions[0].tool_interaction_ids == (tool.interaction_id,)
     with pytest.raises(ValidationError):
         episode.execution_id = "other"  # type: ignore[misc]
@@ -74,7 +86,9 @@ async def test_experience_rejects_foreign_payload_references() -> None:
     payloads = InMemoryPayloadStore()
     foreign = PayloadScope(tenant_id="tenant", namespace="other", agent_id="agent")
     reference = await payloads.write(
-        foreign, b"private", content_type="text/plain", serialization_version="1"
+        WritePayloadRequest(
+            scope=foreign, data=b"private", content_type="text/plain", serialization_version="1"
+        )
     )
     decision = ObservableDecision(
         execution_id="run", sequence=0, decision_type="action", context=reference
@@ -121,7 +135,9 @@ async def test_concurrent_updates_are_fenced_and_history_is_preserved() -> None:
 
     def update() -> ExecutionExperience:
         barrier.wait()
-        return asyncio.run(repository.update(second, expected_version=1))
+        return asyncio.run(
+            repository.update(UpdateExperienceRequest(experience=second, expected_version=1))
+        )
 
     results = await asyncio.gather(
         asyncio.to_thread(update),
@@ -129,8 +145,15 @@ async def test_concurrent_updates_are_fenced_and_history_is_preserved() -> None:
         return_exceptions=True,
     )
     assert sum(isinstance(item, ExperienceConflictError) for item in results) == 1
-    assert await repository.versions(SCOPE, first.experience_id) == (first, second)
-    assert await repository.get(SCOPE, first.experience_id, version=1) == first
+    assert await repository.versions(
+        ExperienceVersionsRequest(scope=SCOPE, experience_id=first.experience_id)
+    ) == (first, second)
+    assert (
+        await repository.get(
+            GetExperienceRequest(scope=SCOPE, experience_id=first.experience_id, version=1)
+        )
+        == first
+    )
 
 
 async def test_archive_work_does_not_block_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -171,30 +194,56 @@ async def test_repository_rejects_conflicts_invalid_versions_and_unknown_cursors
     )
     for update, error in changes:
         with pytest.raises(ExperienceConflictError, match=error):
-            await repository.update(first.model_copy(update=update), expected_version=1)
+            await repository.update(
+                UpdateExperienceRequest(
+                    experience=first.model_copy(update=update), expected_version=1
+                )
+            )
     with pytest.raises(ExperienceNotFoundError):
         await repository.update(
-            first.model_copy(update={"experience_id": uuid4()}), expected_version=1
+            UpdateExperienceRequest(
+                experience=first.model_copy(update={"experience_id": uuid4()}), expected_version=1
+            )
         )
-    for bad in (0, True):
-        with pytest.raises(LearningValidationError, match="positive integer"):
-            await repository.get(SCOPE, first.experience_id, version=bad)
-        with pytest.raises(LearningValidationError, match="positive integer"):
-            await repository.update(first, expected_version=bad)
-        with pytest.raises(LearningValidationError, match="positive integer"):
-            await repository.query(SCOPE, limit=bad)
+    with pytest.raises(LearningValidationError, match="positive integer"):
+        await repository.get(
+            GetExperienceRequest(scope=SCOPE, experience_id=first.experience_id, version=0)
+        )
+    with pytest.raises(LearningValidationError, match="positive integer"):
+        await repository.update(UpdateExperienceRequest(experience=first, expected_version=0))
+    with pytest.raises(LearningValidationError, match="positive integer"):
+        await repository.query(QueryExperiencesRequest(scope=SCOPE, limit=0))
+    with pytest.raises(ValidationError):
+        GetExperienceRequest(scope=SCOPE, experience_id=first.experience_id, version=True)
+    with pytest.raises(ValidationError):
+        UpdateExperienceRequest(experience=first, expected_version=True)
+    with pytest.raises(ValidationError):
+        QueryExperiencesRequest(scope=SCOPE, limit=True)
     with pytest.raises(ExperienceNotFoundError):
-        await repository.get(SCOPE, first.experience_id, version=2)
+        await repository.get(
+            GetExperienceRequest(scope=SCOPE, experience_id=first.experience_id, version=2)
+        )
     with pytest.raises(LearningValidationError, match="after_version"):
-        await repository.versions(SCOPE, first.experience_id, after_version=-1)
-    assert await repository.versions(SCOPE, first.experience_id, after_version=1) == ()
+        await repository.versions(
+            ExperienceVersionsRequest(
+                scope=SCOPE, experience_id=first.experience_id, after_version=-1
+            )
+        )
+    assert (
+        await repository.versions(
+            ExperienceVersionsRequest(
+                scope=SCOPE, experience_id=first.experience_id, after_version=1
+            )
+        )
+        == ()
+    )
     with pytest.raises(LearningValidationError, match="1000"):
-        await repository.query(SCOPE, limit=1001)
+        await repository.query(QueryExperiencesRequest(scope=SCOPE, limit=1001))
     with pytest.raises(LearningValidationError, match="cursor"):
-        await repository.query(SCOPE, cursor=uuid4())
-    with pytest.raises(LearningValidationError, match="cursor"):
-        await repository.query(SCOPE, cursor="bad")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="UUID"):
-        await repository.get(SCOPE, "bad")  # type: ignore[arg-type]
+        await repository.query(QueryExperiencesRequest(scope=SCOPE, cursor=uuid4()))
+    with pytest.raises(ValidationError):
+        QueryExperiencesRequest(scope=SCOPE, cursor="bad")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        GetExperienceRequest(scope=SCOPE, experience_id="bad")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="ExecutionExperience"):
         await repository.create(object())  # type: ignore[arg-type]

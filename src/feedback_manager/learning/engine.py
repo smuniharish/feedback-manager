@@ -40,12 +40,19 @@ from feedback_manager.learning.synthesis import (
     cluster_patterns,
     validate_draft,
 )
-from feedback_manager.learning.validation import DefaultLearningValidationPolicy
+from feedback_manager.learning.validation import (
+    DefaultLearningValidationPolicy,
+    EvaluateArtifactRequest,
+)
 from feedback_manager.observability.operations import operation
 from feedback_manager.retrieval._guard import ArtifactGuard
 from feedback_manager.retrieval.base import LearnedArtifactRetriever
 from feedback_manager.retrieval.retrievalloom import RetrievalLoomRetriever
-from feedback_manager.storage.artifacts.base import ArtifactQuery
+from feedback_manager.storage.artifacts.base import (
+    ArtifactQuery,
+    GetArtifactRequest,
+    UpdateArtifactRequest,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -266,7 +273,9 @@ class LearningEngine(LearnedArtifactRetriever):
     async def _merge(self, candidate: LearnedArtifact) -> LearnedArtifact:
         for _ in range(5):
             try:
-                current = await self.repository.get(candidate.scope, candidate.artifact_id)
+                current = await self.repository.get(
+                    GetArtifactRequest(scope=candidate.scope, artifact_id=candidate.artifact_id)
+                )
             except ArtifactNotFoundError:
                 try:
                     created = await self.repository.create(candidate)
@@ -372,7 +381,7 @@ class LearningEngine(LearnedArtifactRetriever):
                 or (request.artifact_types and artifact.artifact_type not in request.artifact_types)
             ):
                 raise LearningScopeError("retriever returned an unrequested artifact")
-            decision = self.validation_policy.evaluate(artifact)
+            decision = self.validation_policy.evaluate(EvaluateArtifactRequest(artifact=artifact))
             if (
                 decision.eligible
                 and decision.confidence.confidence >= request.min_confidence
@@ -406,7 +415,9 @@ class LearningEngine(LearnedArtifactRetriever):
             reviewer=request.reviewer,
             approved=approved,
             reason=request.reason,
-            policy_version=policy.evaluate(current).policy_version,
+            policy_version=policy.evaluate(
+                EvaluateArtifactRequest(artifact=current)
+            ).policy_version,
             reviewed_version=current.version,
             artifact_digest=current.review_digest(),
         )
@@ -414,7 +425,7 @@ class LearningEngine(LearnedArtifactRetriever):
             current, ArtifactStatus.VALIDATED if approved else ArtifactStatus.REJECTED
         ).model_copy(update={"validation_history": (*current.validation_history, decision)})
         if approved:
-            evaluation = policy.evaluate(updated)
+            evaluation = policy.evaluate(EvaluateArtifactRequest(artifact=updated))
             if not evaluation.eligible:
                 raise LearningValidationError(
                     "artifact does not meet the learning validation policy",
@@ -429,7 +440,7 @@ class LearningEngine(LearnedArtifactRetriever):
             raise ArtifactConflictError("artifact must be validated before activation")
         if not await self._retrieval_guard.current_and_assessed(current):
             raise LearningValidationError("artifact assessment verification failed")
-        evaluation = self.validation_policy.evaluate(current)
+        evaluation = self.validation_policy.evaluate(EvaluateArtifactRequest(artifact=current))
         if not evaluation.eligible:
             raise LearningValidationError(
                 "artifact does not meet the learning validation policy",
@@ -472,7 +483,7 @@ class LearningEngine(LearnedArtifactRetriever):
             ):
                 raise LearningScopeError("artifact repository returned an unrequested result")
             if self.validation_policy.evaluate(
-                artifact
+                EvaluateArtifactRequest(artifact=artifact)
             ).eligible and await self._retrieval_guard.current_and_assessed(artifact):
                 valid += 1
                 continue
@@ -564,10 +575,12 @@ class LearningEngine(LearnedArtifactRetriever):
         with operation(self.observer, "database.artifact.write"):
             if self.atomic_publication:
                 updated = await self.repository.update_with_projection(
-                    artifact, expected_version=expected_version
+                    UpdateArtifactRequest(artifact=artifact, expected_version=expected_version)
                 )
             else:
-                updated = await self.repository.update(artifact, expected_version=expected_version)
+                updated = await self.repository.update(
+                    UpdateArtifactRequest(artifact=artifact, expected_version=expected_version)
+                )
         await self._project(updated)
         return updated
 
@@ -581,7 +594,9 @@ class LearningEngine(LearnedArtifactRetriever):
             await self._retriever.aclose()
 
     async def _get_scoped(self, scope: TenantScope, artifact_id: UUID) -> LearnedArtifact:
-        artifact = await self.repository.get(scope, artifact_id)
+        artifact = await self.repository.get(
+            GetArtifactRequest(scope=scope, artifact_id=artifact_id)
+        )
         if (
             artifact.artifact_id != artifact_id
             or artifact.scope.tenant_id != scope.tenant_id

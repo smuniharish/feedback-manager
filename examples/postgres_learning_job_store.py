@@ -35,11 +35,17 @@ from psycopg_pool import AsyncConnectionPool
 
 from feedback_manager.learning import ArtifactScope, LearningError
 from feedback_manager.learning.jobs import (
+    ClaimJobsRequest,
+    CompleteJobRequest,
+    DeadLetterJobRequest,
     LearningJob,
     LearningJobNotFoundError,
     LearningJobStatus,
     LearningJobStore,
     LearningLeaseLostError,
+    ListJobsRequest,
+    RetryJobRequest,
+    SaveCheckpointRequest,
 )
 
 if TYPE_CHECKING:
@@ -245,8 +251,9 @@ class PostgresLearningJobStore(LearningJobStore):
             row = await cursor.fetchone()
         return None if row is None else row[0]
 
-    async def save_checkpoint(self, source: str, cursor: str) -> None:
+    async def save_checkpoint(self, request: SaveCheckpointRequest) -> None:
         """Persist a position after the corresponding jobs have been recorded."""
+        source, cursor = request.source, request.cursor
         async with self._pool.connection() as connection:
             await connection.execute(
                 sql.SQL(
@@ -276,10 +283,9 @@ class PostgresLearningJobStore(LearningJobStore):
             )
             return cursor.rowcount == 1
 
-    async def claim(
-        self, *, limit: int, lease: timedelta, now: datetime | None = None
-    ) -> tuple[LearningJob, ...]:
+    async def claim(self, request: ClaimJobsRequest) -> tuple[LearningJob, ...]:
         """Lease due jobs; rows locked by another host are skipped, not waited on."""
+        limit, lease, now = request.limit, request.lease, request.now
         _check_limit(limit)
         _check_claim(lease, now)
         moment = now or datetime.now(UTC)
@@ -336,18 +342,24 @@ class PostgresLearningJobStore(LearningJobStore):
 
         return await self._transaction(work)
 
-    async def complete(self, job_id: UUID, *, attempt: int) -> LearningJob:
+    async def complete(self, request: CompleteJobRequest) -> LearningJob:
         """Complete the current claim, rejecting stale workers."""
+        job_id, attempt = request.job_id, request.attempt
         return await self._replace(job_id, lambda job: _completed(job, attempt))
 
-    async def retry(
-        self, job_id: UUID, *, attempt: int, error: str, available_at: datetime
-    ) -> LearningJob:
+    async def retry(self, request: RetryJobRequest) -> LearningJob:
         """Schedule the current claim for retry."""
+        job_id, attempt, error, available_at = (
+            request.job_id,
+            request.attempt,
+            request.error,
+            request.available_at,
+        )
         return await self._replace(job_id, lambda job: _retried(job, attempt, error, available_at))
 
-    async def dead_letter(self, job_id: UUID, *, attempt: int, error: str) -> LearningJob:
+    async def dead_letter(self, request: DeadLetterJobRequest) -> LearningJob:
         """Park the current claim for operator intervention."""
+        job_id, attempt, error = request.job_id, request.attempt, request.error
         return await self._replace(job_id, lambda job: _dead(job, attempt, error))
 
     async def requeue(self, job_id: UUID) -> LearningJob:
@@ -366,10 +378,9 @@ class PostgresLearningJobStore(LearningJobStore):
             raise LearningJobNotFoundError(f"learning job {job_id} not found")
         return LearningJob.model_validate(row[0])
 
-    async def list(
-        self, *, status: LearningJobStatus | None = None, limit: int = 100
-    ) -> tuple[LearningJob, ...]:
+    async def list(self, request: ListJobsRequest) -> tuple[LearningJob, ...]:
         """List jobs in creation order, optionally filtered by status."""
+        status, limit = request.status, request.limit
         _check_limit(limit)
         clause = sql.SQL("") if status is None else sql.SQL("WHERE status = %s")
         params: tuple[object, ...] = (limit,) if status is None else (status.value, limit)
@@ -405,14 +416,14 @@ async def run(dsn: str) -> None:
         for _ in range(4):
             await first.enqueue(LearningJob.for_feedback(uuid4(), "received", scope))
         claims = await asyncio.gather(
-            first.claim(limit=2, lease=timedelta(minutes=5)),
-            second.claim(limit=4, lease=timedelta(minutes=5)),
+            first.claim(ClaimJobsRequest(limit=2, lease=timedelta(minutes=5))),
+            second.claim(ClaimJobsRequest(limit=4, lease=timedelta(minutes=5))),
         )
         claimed = [job for batch in claims for job in batch]
         if len({job.job_id for job in claimed}) != len(claimed) or len(claimed) != 4:
             raise SystemExit(f"duplicate or missing claims: {claims!r}")
         for job in claimed:
-            await first.complete(job.job_id, attempt=job.attempts)
+            await first.complete(CompleteJobRequest(job_id=job.job_id, attempt=job.attempts))
         counts = await second.counts()
         print(f"claimed {len(claimed)} jobs across two store instances; counts: {counts}")
     finally:

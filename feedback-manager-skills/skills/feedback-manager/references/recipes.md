@@ -119,6 +119,7 @@ from feedback_manager import (
     FeedbackTargetType,
     HumanInputRequest,
     HumanResponseRequest,
+    ResumeCommandRequest,
 )
 from feedback_manager.integrations.frameworks.langchain import (
     LangGraphHumanInTheLoopBridge,
@@ -155,12 +156,14 @@ await bridge.resolve(
         approved=True,
     )
 )
-result = await graph.ainvoke(bridge.resume_command("approved"), config)
+result = await graph.ainvoke(
+    bridge.resume_command(ResumeCommandRequest(response="approved")), config
+)
 ```
 
 Record the same `response` you resume with. `approved=False` rejects the
 request. For several pending interrupts, pass
-`resume_command(response, interrupt_id=pending.id)`.
+`resume_command(ResumeCommandRequest(response=..., interrupt_id=pending.id))`.
 
 ## Route evaluator scores to a review queue
 
@@ -233,14 +236,16 @@ extra dependency. Pass execution identifiers as a mapping keyed by
 from feedback_manager import (
     FeedbackTarget,
     FeedbackTargetType,
+    ExtractContextRequest,
     HumanInputRequest,
     HumanResponseRequest,
+    ResumeCommandRequest,
 )
 from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter, PendingInterrupt
 
 adapter = CustomAgentAdapter()
 context = adapter.context_extractor().extract(
-    {"thread_id": "conv-7", "run_id": run_id, "node_id": "planner"}
+    ExtractContextRequest(source={"thread_id": "conv-7", "run_id": run_id, "node_id": "planner"})
 )
 bridge = adapter.human_in_the_loop(manager)
 
@@ -255,7 +260,9 @@ request = await bridge.request(
 await bridge.resolve(
     HumanResponseRequest(feedback_id=request.feedback_id, response="yes", approved=True)
 )
-resume = bridge.resume_command("yes", interrupt_id=pending.id)  # ResumeValue for your loop
+resume = bridge.resume_command(  # ResumeValue for your loop
+    ResumeCommandRequest(response="yes", interrupt_id=pending.id)
+)
 ```
 
 For another framework, subclass `FrameworkAdapter` and implement
@@ -335,13 +342,16 @@ manager = FeedbackManager(redaction_policy=DropContactDetails())
 ## Enforce business rules on transitions
 
 ```python
-from feedback_manager import FeedbackEvent, FeedbackLifecycleError, FeedbackStatus
-from feedback_manager.contracts import FeedbackLifecyclePolicy
+from feedback_manager import FeedbackLifecycleError, FeedbackStatus
+from feedback_manager.contracts import AuthorizeTransitionRequest, FeedbackLifecyclePolicy
 
 
 class ReviewerResolves(FeedbackLifecyclePolicy):
-    def authorize_transition(self, feedback: FeedbackEvent, target: FeedbackStatus) -> None:
-        if target is FeedbackStatus.RESOLVED and "reviewer" not in feedback.metadata:
+    def authorize_transition(self, request: AuthorizeTransitionRequest) -> None:
+        if (
+            request.target is FeedbackStatus.RESOLVED
+            and "reviewer" not in request.feedback.metadata
+        ):
             raise FeedbackLifecycleError("assign a reviewer before resolving")
 ```
 

@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from feedback_manager.core.categories import FeedbackCategory
+from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.sources import FeedbackSource
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.learning.errors import LearningScopeError
@@ -24,7 +25,6 @@ from feedback_manager.learning.models import (
 
 if TYPE_CHECKING:
     from feedback_manager.core._types import JsonObject
-    from feedback_manager.core.events import FeedbackEvent
 
 
 class ExtractionDisposition(StrEnum):
@@ -68,11 +68,20 @@ def _signal_id(scope: ArtifactScope, source_id: str, kind: SignalType) -> str:
     )
 
 
+class ExtractSignalRequest(BaseModel):
+    """Feedback for `SignalExtractor.extract` and the host-established learning scope."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    feedback: FeedbackEvent
+    scope: ArtifactScope
+
+
 class SignalExtractor(ABC):
     """Application-replaceable extraction of feedback and outcome signals."""
 
     @abstractmethod
-    def extract(self, feedback: FeedbackEvent, *, scope: ArtifactScope) -> SignalExtraction:
+    def extract(self, request: ExtractSignalRequest) -> SignalExtraction:
         """Extract a provisional feedback signal."""
 
     @abstractmethod
@@ -88,13 +97,14 @@ class LearningSignalExtractor(SignalExtractor):
     independent evidence.
     """
 
-    def extract(self, feedback: FeedbackEvent, *, scope: ArtifactScope) -> SignalExtraction:
+    def extract(self, request: ExtractSignalRequest) -> SignalExtraction:
         """Extract a provisional signal, or explain why the event was ignored.
 
         ``scope`` must be established by the host. A tenant already recorded on
         the feedback cannot be overridden by a different scope.
         Feedback signals require a separately accepted assessment before learning.
         """
+        feedback, scope = request.feedback, request.scope
         context = feedback.execution_context
         if context is not None and context.tenant_id not in (None, scope.tenant_id):
             raise LearningScopeError("feedback tenant does not match the requested learning scope")

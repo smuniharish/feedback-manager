@@ -16,9 +16,25 @@ from pydantic import BaseModel, ConfigDict
 from feedback_manager._logging import get_logger
 from feedback_manager.learning.models import TenantScope
 from feedback_manager.learning.requests import InvalidateFeedbackRequest, PurgeExperienceRequest
-from feedback_manager.storage.assessment import AssessmentRepositoryABC
-from feedback_manager.storage.experience import ExperienceNotFoundError, ExperienceRepositoryABC
-from feedback_manager.storage.payload import PayloadScope, PayloadStoreABC, _check_scope
+from feedback_manager.storage.assessment import (
+    AssessmentRepositoryABC,
+    AssessmentsForExperienceRequest,
+    AssessmentVersionsRequest,
+    DeleteExperienceAssessmentsRequest,
+    GetDecisionRequest,
+)
+from feedback_manager.storage.experience import (
+    DeleteExperienceRequest,
+    ExperienceNotFoundError,
+    ExperienceRepositoryABC,
+    ExperienceVersionsRequest,
+)
+from feedback_manager.storage.payload import (
+    PayloadRequest,
+    PayloadScope,
+    PayloadStoreABC,
+    _check_scope,
+)
 
 if TYPE_CHECKING:
     from feedback_manager.assessment import FeedbackAssessment, LearningDecision
@@ -125,10 +141,14 @@ class ExperiencePurger:
             references.setdefault((reference.scope, reference.payload_id), reference)
         payloads_deleted = 0
         for reference_scope, payload_id in references:
-            payloads_deleted += await self.payloads.delete(reference_scope, payload_id)
+            payloads_deleted += await self.payloads.delete(
+                PayloadRequest(scope=reference_scope, payload_id=payload_id)
+            )
         assessments_deleted = decisions_deleted = 0
         if self.assessments is not None:
-            deletion = await self.assessments.delete_for_experience(scope, experience_id)
+            deletion = await self.assessments.delete_for_experience(
+                DeleteExperienceAssessmentsRequest(scope=scope, experience_id=experience_id)
+            )
             assessments_deleted = len(deletion.assessments)
             decisions_deleted = len(deletion.decisions)
         projections_removed = 0
@@ -143,7 +163,9 @@ class ExperiencePurger:
                 )
             )
             projections_removed = removal.removed
-        deleted = await self.experiences.delete(scope, experience_id)
+        deleted = await self.experiences.delete(
+            DeleteExperienceRequest(scope=scope, experience_id=experience_id)
+        )
         report = PurgeReport(
             experience_id=experience_id,
             experience_deleted=deleted,
@@ -173,7 +195,12 @@ class ExperiencePurger:
         try:
             while True:
                 page = await self.experiences.versions(
-                    scope, experience_id, after_version=len(found), limit=_PAGE
+                    ExperienceVersionsRequest(
+                        scope=scope,
+                        experience_id=experience_id,
+                        after_version=len(found),
+                        limit=_PAGE,
+                    )
                 )
                 found.extend(page)
                 if len(page) < _PAGE:
@@ -191,12 +218,21 @@ class ExperiencePurger:
         decisions: list[LearningDecision] = []
         cursor: UUID | None = None
         while True:
-            page = await repository.for_experience(scope, experience_id, limit=_PAGE, cursor=cursor)
+            page = await repository.for_experience(
+                AssessmentsForExperienceRequest(
+                    scope=scope, experience_id=experience_id, limit=_PAGE, cursor=cursor
+                )
+            )
             for current in page.assessments:
                 history: list[FeedbackAssessment] = []
                 while True:
                     batch = await repository.versions(
-                        scope, current.assessment_id, after_version=len(history), limit=_PAGE
+                        AssessmentVersionsRequest(
+                            scope=scope,
+                            assessment_id=current.assessment_id,
+                            after_version=len(history),
+                            limit=_PAGE,
+                        )
                     )
                     history.extend(batch)
                     if len(batch) < _PAGE:
@@ -204,7 +240,11 @@ class ExperiencePurger:
                 assessments.extend(history)
                 for item in history:
                     decision = await repository.decision(
-                        scope, item.assessment_id, assessment_version=item.version
+                        GetDecisionRequest(
+                            scope=scope,
+                            assessment_id=item.assessment_id,
+                            assessment_version=item.version,
+                        )
                     )
                     if decision is not None:
                         decisions.append(decision)

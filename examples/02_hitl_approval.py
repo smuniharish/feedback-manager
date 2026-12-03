@@ -23,6 +23,7 @@ from feedback_manager import (
     HumanInputRequest,
     HumanResponseRequest,
 )
+from feedback_manager.api.requests import ResumeCommandRequest
 from feedback_manager.integrations.frameworks.langchain import (
     LangGraphHumanInTheLoopBridge,
     execution_context_from_snapshot,
@@ -74,7 +75,9 @@ async def main() -> None:
     )
     print(f"Decision recorded: {decision.status}, resolution={decision.resolution}")
 
-    result = await graph.ainvoke(bridge.resume_command("approved"), config)
+    result = await graph.ainvoke(
+        bridge.resume_command(ResumeCommandRequest(response="approved")), config
+    )
     print(f"Graph resumed and finished: {result}")
 
 

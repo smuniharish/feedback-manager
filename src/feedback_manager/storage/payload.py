@@ -66,12 +66,42 @@ class PayloadCodec(ABC):
     """
 
     @abstractmethod
-    async def encode(self, scope: PayloadScope, data: bytes) -> bytes:
-        """Return the bytes to store."""
+    async def encode(self, request: PayloadCodecRequest) -> bytes:
+        """Return the bytes to store for ``request.data``."""
 
     @abstractmethod
-    async def decode(self, scope: PayloadScope, data: bytes) -> bytes:
-        """Return the original logical payload bytes."""
+    async def decode(self, request: PayloadCodecRequest) -> bytes:
+        """Return the original logical payload bytes of ``request.data``."""
+
+
+class PayloadCodecRequest(BaseModel):
+    """Bytes for `PayloadCodec.encode` or `PayloadCodec.decode`, and their scope."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: PayloadScope
+    data: bytes = Field(strict=True)
+
+
+class WritePayloadRequest(BaseModel):
+    """Store ``data`` in ``scope``; reusing ``payload_id`` with the same content is idempotent."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: PayloadScope
+    data: bytes = Field(strict=True)
+    content_type: str = Field(strict=True)
+    serialization_version: str = Field(strict=True)
+    payload_id: UUID | None = None
+
+
+class PayloadRequest(BaseModel):
+    """Identify one payload in an authenticated scope."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: PayloadScope
+    payload_id: UUID
 
 
 class PayloadStoreABC(ABC):
@@ -85,27 +115,19 @@ class PayloadStoreABC(ABC):
     durable: bool = False
 
     @abstractmethod
-    async def write(
-        self,
-        scope: PayloadScope,
-        data: bytes,
-        *,
-        content_type: str,
-        serialization_version: str,
-        payload_id: UUID | None = None,
-    ) -> PayloadMetadata:
+    async def write(self, request: WritePayloadRequest) -> PayloadMetadata:
         """Write bytes and return their metadata."""
 
     @abstractmethod
-    async def read(self, scope: PayloadScope, payload_id: UUID) -> bytes:
+    async def read(self, request: PayloadRequest) -> bytes:
         """Read and verify bytes, or raise `PayloadNotFoundError`."""
 
     @abstractmethod
-    async def metadata(self, scope: PayloadScope, payload_id: UUID) -> PayloadMetadata:
+    async def metadata(self, request: PayloadRequest) -> PayloadMetadata:
         """Return metadata, or raise `PayloadNotFoundError`."""
 
     @abstractmethod
-    async def delete(self, scope: PayloadScope, payload_id: UUID) -> bool:
+    async def delete(self, request: PayloadRequest) -> bool:
         """Delete a payload and return whether it existed in the scope."""
 
     @abstractmethod
@@ -123,16 +145,15 @@ class InMemoryPayloadStore(PayloadStoreABC):
         self._lock = threading.Lock()
         self._records: dict[tuple[PayloadScope, UUID], tuple[PayloadMetadata, bytes]] = {}
 
-    async def write(
-        self,
-        scope: PayloadScope,
-        data: bytes,
-        *,
-        content_type: str,
-        serialization_version: str,
-        payload_id: UUID | None = None,
-    ) -> PayloadMetadata:
+    async def write(self, request: WritePayloadRequest) -> PayloadMetadata:
         """Write one payload, deduplicating identical writes by scope and ID."""
+        scope, data, content_type, serialization_version, payload_id = (
+            request.scope,
+            request.data,
+            request.content_type,
+            request.serialization_version,
+            request.payload_id,
+        )
         record = await _prepare(
             scope,
             data,
@@ -154,18 +175,21 @@ class InMemoryPayloadStore(PayloadStoreABC):
             self._records[key] = (record, encoded)
         return record
 
-    async def read(self, scope: PayloadScope, payload_id: UUID) -> bytes:
+    async def read(self, request: PayloadRequest) -> bytes:
         """Read logical bytes and verify their size and digest."""
+        scope, payload_id = request.scope, request.payload_id
         record, encoded = self._get(scope, payload_id)
         return await _decode(self._codec, record, encoded)
 
-    async def metadata(self, scope: PayloadScope, payload_id: UUID) -> PayloadMetadata:
+    async def metadata(self, request: PayloadRequest) -> PayloadMetadata:
         """Return the scoped payload metadata."""
+        scope, payload_id = request.scope, request.payload_id
         return self._get(scope, payload_id)[0]
 
-    async def delete(self, scope: PayloadScope, payload_id: UUID) -> bool:
+    async def delete(self, request: PayloadRequest) -> bool:
         """Delete the payload only from the supplied scope."""
-        scope = _check_key(scope, payload_id)
+        scope, payload_id = request.scope, request.payload_id
+        scope = _check_scope(scope)
         with self._lock:
             return self._records.pop((scope, payload_id), None) is not None
 
@@ -173,7 +197,7 @@ class InMemoryPayloadStore(PayloadStoreABC):
         """The in-memory store has no external persistence dependency."""
 
     def _get(self, scope: PayloadScope, payload_id: UUID) -> tuple[PayloadMetadata, bytes]:
-        scope = _check_key(scope, payload_id)
+        scope = _check_scope(scope)
         with self._lock:
             record = self._records.get((scope, payload_id))
         if record is None:
@@ -217,16 +241,15 @@ class SQLitePayloadStore(PayloadStoreABC):
         """Open a local archive without blocking the event loop."""
         return await open_with_cleanup(lambda: cls(path, codec=codec), lambda store: store.close())
 
-    async def write(
-        self,
-        scope: PayloadScope,
-        data: bytes,
-        *,
-        content_type: str,
-        serialization_version: str,
-        payload_id: UUID | None = None,
-    ) -> PayloadMetadata:
+    async def write(self, request: WritePayloadRequest) -> PayloadMetadata:
         """Write one payload, deduplicating identical writes by scope and ID."""
+        scope, data, content_type, serialization_version, payload_id = (
+            request.scope,
+            request.data,
+            request.content_type,
+            request.serialization_version,
+            request.payload_id,
+        )
         record = await _prepare(
             scope,
             data,
@@ -253,18 +276,21 @@ class SQLitePayloadStore(PayloadStoreABC):
 
         return await self._handle.run(insert)
 
-    async def read(self, scope: PayloadScope, payload_id: UUID) -> bytes:
+    async def read(self, request: PayloadRequest) -> bytes:
         """Read logical bytes and verify their size and digest."""
+        scope, payload_id = request.scope, request.payload_id
         record, encoded = await self._get(scope, payload_id)
         return await _decode(self._codec, record, encoded)
 
-    async def metadata(self, scope: PayloadScope, payload_id: UUID) -> PayloadMetadata:
+    async def metadata(self, request: PayloadRequest) -> PayloadMetadata:
         """Return the scoped payload metadata."""
+        scope, payload_id = request.scope, request.payload_id
         return (await self._get(scope, payload_id))[0]
 
-    async def delete(self, scope: PayloadScope, payload_id: UUID) -> bool:
+    async def delete(self, request: PayloadRequest) -> bool:
         """Delete the payload only from the supplied scope."""
-        key = _row_key(_check_key(scope, payload_id), payload_id)
+        scope, payload_id = request.scope, request.payload_id
+        key = _row_key(_check_scope(scope), payload_id)
 
         def delete() -> bool:
             cursor = self._connection.execute(
@@ -283,7 +309,7 @@ class SQLitePayloadStore(PayloadStoreABC):
         await self._handle.close()
 
     async def _get(self, scope: PayloadScope, payload_id: UUID) -> tuple[PayloadMetadata, bytes]:
-        key = _row_key(_check_key(scope, payload_id), payload_id)
+        key = _row_key(_check_scope(scope), payload_id)
         record = await self._handle.run(lambda: self._fetch(key))
         if record is None:
             raise PayloadNotFoundError("payload not found in the requested scope")
@@ -326,10 +352,6 @@ async def _prepare(
     payload_id: UUID | None,
 ) -> PayloadMetadata:
     scope = _check_scope(scope)
-    if not isinstance(data, bytes):
-        raise TypeError("payload data must be bytes")
-    if payload_id is not None and not isinstance(payload_id, UUID):
-        raise TypeError("payload_id must be a UUID")
     return PayloadMetadata(
         payload_id=payload_id if payload_id is not None else uuid4(),
         scope=scope,
@@ -341,32 +363,39 @@ async def _prepare(
 
 
 async def _encode(codec: PayloadCodec | None, scope: PayloadScope, data: bytes) -> bytes:
-    encoded = data if codec is None else await codec.encode(scope, data)
+    encoded = (
+        data if codec is None else await codec.encode(PayloadCodecRequest(scope=scope, data=data))
+    )
     if not isinstance(encoded, bytes):
         raise PayloadIntegrityError("payload codec returned non-bytes")
     return encoded
 
 
 async def _decode(codec: PayloadCodec | None, record: PayloadMetadata, encoded: bytes) -> bytes:
-    data = encoded if codec is None else await codec.decode(record.scope, encoded)
+    data = (
+        encoded
+        if codec is None
+        else await codec.decode(PayloadCodecRequest(scope=record.scope, data=encoded))
+    )
+    return await verify_payload(record, data)
+
+
+async def verify_payload(metadata: PayloadMetadata, data: object) -> bytes:
+    """Return ``data`` if it is the exact logical content ``metadata`` describes.
+
+    Raises `PayloadIntegrityError` when the value is not bytes or its size or
+    SHA-256 digest differs. Stores call this on every read; consumers holding a
+    reference call it again on the bytes they received.
+    """
     if not isinstance(data, bytes):
         raise PayloadIntegrityError("payload codec returned non-bytes")
-    if len(data) != record.size or await asyncio.to_thread(_digest, data) != record.digest:
+    if len(data) != metadata.size or await asyncio.to_thread(_digest, data) != metadata.digest:
         raise PayloadIntegrityError("payload content failed integrity validation")
     return data
 
 
 def _check_scope(scope: PayloadScope) -> PayloadScope:
-    if not isinstance(scope, PayloadScope):
-        raise TypeError("scope must be a PayloadScope")
     return PayloadScope.model_validate(scope.model_dump())
-
-
-def _check_key(scope: PayloadScope, payload_id: UUID) -> PayloadScope:
-    scope = _check_scope(scope)
-    if not isinstance(payload_id, UUID):
-        raise TypeError("payload_id must be a UUID")
-    return scope
 
 
 def _identical(existing: PayloadMetadata, proposed: PayloadMetadata) -> PayloadMetadata:
@@ -386,9 +415,12 @@ __all__ = [
     "PayloadIntegrityError",
     "PayloadMetadata",
     "PayloadNotFoundError",
+    "PayloadRequest",
     "PayloadScope",
     "PayloadStoreABC",
     "PayloadStoreError",
     "SQLitePayloadStore",
+    "WritePayloadRequest",
     "payload_scope_key",
+    "verify_payload",
 ]

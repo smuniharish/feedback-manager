@@ -12,7 +12,11 @@ from feedback_manager.learning.errors import LearningValidationError
 from feedback_manager.storage.experience import (
     ExperienceConflictError,
     ExperienceStoreError,
+    ExperienceVersionsRequest,
+    GetExperienceRequest,
+    QueryExperiencesRequest,
     SQLiteExperienceRepository,
+    UpdateExperienceRequest,
 )
 from feedback_manager.storage.payload import PayloadScope
 
@@ -31,8 +35,8 @@ async def test_restart_and_competing_connections_preserve_history(tmp_path: Path
     try:
         await first.create(original)
         results = await asyncio.gather(
-            first.update(updated, expected_version=1),
-            other.update(updated, expected_version=1),
+            first.update(UpdateExperienceRequest(experience=updated, expected_version=1)),
+            other.update(UpdateExperienceRequest(experience=updated, expected_version=1)),
             return_exceptions=True,
         )
         assert sum(isinstance(result, ExperienceConflictError) for result in results) == 1
@@ -44,10 +48,24 @@ async def test_restart_and_competing_connections_preserve_history(tmp_path: Path
     restarted = await SQLiteExperienceRepository.open(path)
     try:
         assert restarted.durable
-        assert await restarted.get(SCOPE, original.experience_id) == updated
-        assert await restarted.versions(SCOPE, original.experience_id) == (original, updated)
+        assert (
+            await restarted.get(
+                GetExperienceRequest(scope=SCOPE, experience_id=original.experience_id)
+            )
+            == updated
+        )
+        assert await restarted.versions(
+            ExperienceVersionsRequest(scope=SCOPE, experience_id=original.experience_id)
+        ) == (original, updated)
         assert await restarted.create(original) == updated
-        assert await restarted.versions(SCOPE, original.experience_id, after_version=10**100) == ()
+        assert (
+            await restarted.versions(
+                ExperienceVersionsRequest(
+                    scope=SCOPE, experience_id=original.experience_id, after_version=10**100
+                )
+            )
+            == ()
+        )
     finally:
         await restarted.close()
         await restarted.close()
@@ -68,12 +86,22 @@ async def test_failed_version_insert_rolls_back_current_record(tmp_path: Path) -
                 "WHEN NEW.version=2 BEGIN SELECT RAISE(ABORT, 'injected'); END"
             )
         with pytest.raises(sqlite3.IntegrityError, match="injected"):
-            await repository.update(updated, expected_version=1)
-        assert await repository.get(SCOPE, original.experience_id) == original
-        assert await repository.versions(SCOPE, original.experience_id) == (original,)
+            await repository.update(UpdateExperienceRequest(experience=updated, expected_version=1))
+        assert (
+            await repository.get(
+                GetExperienceRequest(scope=SCOPE, experience_id=original.experience_id)
+            )
+            == original
+        )
+        assert await repository.versions(
+            ExperienceVersionsRequest(scope=SCOPE, experience_id=original.experience_id)
+        ) == (original,)
         with closing(sqlite3.connect(path)) as connection, connection:
             connection.execute("DROP TRIGGER fail_version")
-        assert await repository.update(updated, expected_version=1) == updated
+        assert (
+            await repository.update(UpdateExperienceRequest(experience=updated, expected_version=1))
+            == updated
+        )
     finally:
         await repository.close()
 
@@ -92,11 +120,15 @@ async def test_corrupt_rows_cannot_return_foreign_scoped_experiences(tmp_path: P
                 "UPDATE experience_records SET document=?", (foreign.model_dump_json(),)
             )
         with pytest.raises(ExperienceStoreError, match="identity"):
-            await repository.get(SCOPE, original.experience_id)
+            await repository.get(
+                GetExperienceRequest(scope=SCOPE, experience_id=original.experience_id)
+            )
         with pytest.raises(ExperienceStoreError, match="identity"):
-            await repository.query(SCOPE)
+            await repository.query(QueryExperiencesRequest(scope=SCOPE))
         with pytest.raises(ExperienceStoreError, match="identity"):
-            await repository.versions(SCOPE, original.experience_id)
+            await repository.versions(
+                ExperienceVersionsRequest(scope=SCOPE, experience_id=original.experience_id)
+            )
     finally:
         await repository.close()
 

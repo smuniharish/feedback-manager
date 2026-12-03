@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langgraph.types import Command, Interrupt
 
 from feedback_manager.integrations.base import HumanInTheLoopBridge
+
+if TYPE_CHECKING:
+    from feedback_manager.api.requests import ResumeCommandRequest
 
 
 class LangGraphHumanInTheLoopBridge(HumanInTheLoopBridge[Interrupt, Command[Any]]):
@@ -32,7 +35,7 @@ class LangGraphHumanInTheLoopBridge(HumanInTheLoopBridge[Interrupt, Command[Any]
     await bridge.resolve(
         HumanResponseRequest(feedback_id=feedback.feedback_id, response="approve", approved=True)
     )
-    await graph.ainvoke(bridge.resume_command("approve"), config)
+    await graph.ainvoke(bridge.resume_command(ResumeCommandRequest(response="approve")), config)
     ```
 
     Call `request` after the graph has paused, outside the graph. A node that
@@ -49,13 +52,15 @@ class LangGraphHumanInTheLoopBridge(HumanInTheLoopBridge[Interrupt, Command[Any]
         """Return the value passed to ``interrupt()``."""
         return interrupt.value
 
-    def resume_command(self, response: Any, *, interrupt_id: str | None = None) -> Command[Any]:
-        """Build the ``Command`` that resumes the paused graph with ``response``.
+    def resume_command(self, request: ResumeCommandRequest) -> Command[Any]:
+        """Build the ``Command`` that resumes the paused graph with ``request.response``.
 
         Args:
-            response: The value the pending ``interrupt()`` call returns.
-            interrupt_id: Resume only this interrupt, when several are pending.
+            request: ``response`` is the value the pending ``interrupt()`` call
+                returns; ``interrupt_id`` resumes only that interrupt, when
+                several are pending.
         """
+        response, interrupt_id = request.response, request.interrupt_id
         return Command(resume=response if interrupt_id is None else {interrupt_id: response})
 
 

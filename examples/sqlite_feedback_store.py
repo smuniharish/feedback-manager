@@ -41,7 +41,12 @@ from feedback_manager import (
     validate_transition,
 )
 from feedback_manager.contracts import FeedbackStore
-from feedback_manager.contracts.changes import FeedbackChangePage, FeedbackChangeSource
+from feedback_manager.contracts.changes import (
+    FeedbackChangePage,
+    FeedbackChangeSource,
+    ReadChangesRequest,
+)
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -92,15 +97,14 @@ class SQLiteFeedbackStore(FeedbackStore, FeedbackChangeSource):
         """Return the event with ``feedback_id``, or ``None``."""
         return await asyncio.to_thread(self._get, feedback_id)
 
-    async def transition(
-        self,
-        feedback_id: UUID,
-        status: FeedbackStatus,
-        *,
-        expected: FeedbackStatus,
-        resolution: JsonObject | None = None,
-    ) -> FeedbackEvent:
+    async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
         """Move an event from ``expected`` to ``status`` in one write transaction."""
+        feedback_id, status, expected, resolution = (
+            request.feedback_id,
+            request.status,
+            request.expected,
+            request.resolution,
+        )
         return await asyncio.to_thread(self._transition, feedback_id, status, expected, resolution)
 
     async def query(self, query: FeedbackQuery) -> Sequence[FeedbackEvent]:
@@ -219,8 +223,9 @@ class SQLiteFeedbackStore(FeedbackStore, FeedbackChangeSource):
                         break
         return matches
 
-    async def read_changes(self, *, after: str | None, limit: int) -> FeedbackChangePage:
+    async def read_changes(self, request: ReadChangesRequest) -> FeedbackChangePage:
         """Read the durable journal, including every committed lifecycle change."""
+        after, limit = request.after, request.limit
         if limit < 1 or limit > 1000:
             raise FeedbackStoreError("change-feed limit must be between 1 and 1000")
         if after is not None and (not after.isascii() or not after.isdecimal()):

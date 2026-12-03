@@ -11,6 +11,7 @@ from feedback_manager import (
     FeedbackManager,
     SubmitFeedbackRequest,
 )
+from feedback_manager.contracts.changes import ReadChangesRequest
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTarget, FeedbackTargetType
@@ -24,9 +25,12 @@ from feedback_manager.learning import (
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.jobs import (
+    ClaimJobsRequest,
+    CompleteJobRequest,
     InMemoryLearningJobStore,
     LearningJob,
     LearningJobStatus,
+    SaveCheckpointRequest,
 )
 from feedback_manager.learning.worker import BackgroundLearner, ContextScopeResolver, RetryPolicy
 from feedback_manager.storage.artifacts import InMemoryArtifactRepository
@@ -331,7 +335,7 @@ async def test_recovery_requires_source_and_bounded_valid_pages():
         events=(event,), cursor="page-1", has_more=True
     )
     assert await learner.recover(max_pages=1) == 1
-    await learner.store.save_checkpoint("default", "1")
+    await learner.store.save_checkpoint(SaveCheckpointRequest(source="default", cursor="1"))
     for page in (
         FeedbackChangePage(events=(event, event), cursor="1"),
         FeedbackChangePage(events=(event,), cursor=None),
@@ -345,7 +349,7 @@ async def test_recovery_requires_source_and_bounded_valid_pages():
         FeedbackChangePage(events=(event,), cursor="1", has_more=True),
         FeedbackChangePage(events=(), cursor="1"),
     ]
-    await learner.store.save_checkpoint("default", "initial")
+    await learner.store.save_checkpoint(SaveCheckpointRequest(source="default", cursor="initial"))
     assert await learner.recover() == 0
     source.read_changes.side_effect = None
     source.read_changes.return_value = FeedbackChangePage(events=(event,), cursor="1")
@@ -355,9 +359,9 @@ async def test_recovery_requires_source_and_bounded_valid_pages():
     read = asyncio.Event()
     original = source.read_changes
 
-    async def observed(**kwargs):
+    async def observed(request: ReadChangesRequest) -> FeedbackChangePage:
         read.set()
-        return await original(**kwargs)
+        return await original(request)
 
     with patch.object(source, "read_changes", side_effect=observed):
         await learner.start(LearnerStartRequest(subscribe=False))
@@ -420,7 +424,7 @@ async def test_assessment_recovery_skips_ineligible_and_replays_safely():
     assert (
         await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments)) == 0
     )
-    await learner.store.save_checkpoint(key, "0")
+    await learner.store.save_checkpoint(SaveCheckpointRequest(source=key, cursor="0"))
     assert (
         await learner.recover_assessments(
             RecoverAssessmentsRequest(assessments=assessments, max_pages=1)
@@ -431,7 +435,9 @@ async def test_assessment_recovery_skips_ineligible_and_replays_safely():
     feed = AsyncMock()
     for page in (
         DecisionChangePage(changes=(), has_more=True),
-        DecisionChangePage(changes=(await assessments.decision_changes(limit=1)).changes),
+        DecisionChangePage(
+            changes=(await assessments.decision_changes(ReadChangesRequest(limit=1))).changes
+        ),
     ):
         feed.decision_changes.return_value = page
         with pytest.raises(LearningValidationError, match="invalid page"):
@@ -468,7 +474,9 @@ async def test_stale_worker_success_is_fenced_and_the_worker_keeps_draining():
     async def expire_and_reclaim(_job):
         # Another worker reclaims the job after this worker's lease expires.
         later = datetime.now(UTC) + learner.lease * 2
-        reclaimed.extend(await learner.store.claim(limit=1, lease=learner.lease, now=later))
+        reclaimed.extend(
+            await learner.store.claim(ClaimJobsRequest(limit=1, lease=learner.lease, now=later))
+        )
 
     with patch.object(learner, "_learn", side_effect=expire_and_reclaim):
         assert await learner.drain() == 1
@@ -476,7 +484,7 @@ async def test_stale_worker_success_is_fenced_and_the_worker_keeps_draining():
     [current] = reclaimed
     assert (await learner.store.get(job.job_id)).attempts == current.attempts == 2
     assert (
-        await learner.store.complete(job.job_id, attempt=2)
+        await learner.store.complete(CompleteJobRequest(job_id=job.job_id, attempt=2))
     ).status is LearningJobStatus.SUCCEEDED
 
 

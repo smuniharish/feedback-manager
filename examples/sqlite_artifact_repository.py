@@ -20,7 +20,15 @@ from feedback_manager.learning import (
     LearningValidationError,
 )
 from feedback_manager.storage.artifacts import ArtifactPage, ArtifactQuery, ArtifactRepository
-from feedback_manager.storage.artifacts.base import ProjectionIntent
+from feedback_manager.storage.artifacts.base import (
+    AcknowledgeProjectionRequest,
+    ArtifactVersionsRequest,
+    GetArtifactRequest,
+    GetArtifactsRequest,
+    PendingProjectionsRequest,
+    ProjectionIntent,
+    UpdateArtifactRequest,
+)
 from feedback_manager.storage.artifacts.validation import validate_update
 
 if TYPE_CHECKING:
@@ -125,14 +133,14 @@ class SQLiteArtifactRepository(ArtifactRepository):
 
         return await self._run(create)
 
-    async def update(self, artifact: LearnedArtifact, *, expected_version: int) -> LearnedArtifact:
+    async def update(self, request: UpdateArtifactRequest) -> LearnedArtifact:
         """Atomically validate and append one version, rejecting concurrent changes."""
+        artifact, expected_version = request.artifact, request.expected_version
         return await self._update(artifact, expected_version=expected_version, project=False)
 
-    async def update_with_projection(
-        self, artifact: LearnedArtifact, *, expected_version: int
-    ) -> LearnedArtifact:
+    async def update_with_projection(self, request: UpdateArtifactRequest) -> LearnedArtifact:
         """Commit a version and its projection outbox intent in one transaction."""
+        artifact, expected_version = request.artifact, request.expected_version
         return await self._update(artifact, expected_version=expected_version, project=True)
 
     async def _update(
@@ -172,9 +180,10 @@ class SQLiteArtifactRepository(ArtifactRepository):
         return await self._run(update)
 
     async def pending_projections(
-        self, scope: TenantScope, *, limit: int = 100
+        self, request: PendingProjectionsRequest
     ) -> Sequence[ProjectionIntent]:
         """Read a bounded durable outbox page; use one projector for this scope."""
+        scope, limit = request.scope, request.limit
         if not 1 <= limit <= 1000:
             raise LearningValidationError("projection limit must be between 1 and 1000")
 
@@ -188,8 +197,9 @@ class SQLiteArtifactRepository(ArtifactRepository):
 
         return await self._run(read)
 
-    async def acknowledge_projection(self, scope: TenantScope, intent_id: UUID) -> None:
+    async def acknowledge_projection(self, request: AcknowledgeProjectionRequest) -> None:
         """Acknowledge one scope-qualified intent idempotently."""
+        scope, intent_id = request.scope, request.intent_id
         await self._run(
             lambda: self._connection.execute(
                 "DELETE FROM projection_intents WHERE tenant_id=? AND namespace=? AND intent_id=?",
@@ -197,10 +207,9 @@ class SQLiteArtifactRepository(ArtifactRepository):
             )
         )
 
-    async def get(
-        self, scope: TenantScope, artifact_id: UUID, *, version: int | None = None
-    ) -> LearnedArtifact:
+    async def get(self, request: GetArtifactRequest) -> LearnedArtifact:
         """Read a scoped version, raising for missing IDs or versions."""
+        scope, artifact_id, version = request.scope, request.artifact_id, request.version
         if version is not None and (isinstance(version, bool) or version < 1):
             raise LearningValidationError("version must be a positive integer")
 
@@ -222,14 +231,19 @@ class SQLiteArtifactRepository(ArtifactRepository):
 
         return await self._run(get)
 
-    async def get_many(
-        self, scope: TenantScope, artifact_ids: Sequence[UUID]
-    ) -> Sequence[LearnedArtifact]:
+    async def get_many(self, request: GetArtifactsRequest) -> Sequence[LearnedArtifact]:
         """Read current versions in request order, rejecting any missing ID."""
-        return tuple([await self.get(scope, identifier) for identifier in artifact_ids])
+        scope, artifact_ids = request.scope, request.artifact_ids
+        return tuple(
+            [
+                await self.get(GetArtifactRequest(scope=scope, artifact_id=identifier))
+                for identifier in artifact_ids
+            ]
+        )
 
-    async def versions(self, scope: TenantScope, artifact_id: UUID) -> Sequence[LearnedArtifact]:
+    async def versions(self, request: ArtifactVersionsRequest) -> Sequence[LearnedArtifact]:
         """Return the immutable history in version order."""
+        scope, artifact_id = request.scope, request.artifact_id
         history = await self._run(lambda: self._history(scope, artifact_id))
         if not history:
             raise ArtifactNotFoundError("artifact not found")

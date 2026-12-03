@@ -1,3 +1,5 @@
+import asyncio
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -5,6 +7,7 @@ from pydantic import ValidationError
 
 from feedback_manager import ExecutionContext, FeedbackEvent, FeedbackStatus, FeedbackTarget
 from feedback_manager.assessment import (
+    AssessFeedbackRequest,
     AssessmentEvidence,
     AssessmentStatus,
     ConservativeFeedbackCritic,
@@ -14,9 +17,21 @@ from feedback_manager.assessment import (
 )
 from feedback_manager.experience import ExecutionExperience
 from feedback_manager.learning.errors import LearningScopeError, LearningValidationError
-from feedback_manager.storage.payload import InMemoryPayloadStore, PayloadScope
+from feedback_manager.storage.payload import InMemoryPayloadStore, PayloadScope, WritePayloadRequest
 
 SCOPE = PayloadScope(tenant_id="tenant", namespace="app", agent_id="agent")
+
+
+async def after(moment: datetime) -> datetime:
+    """Return the current time once the clock has passed ``moment``.
+
+    A revised assessment must be newer than its predecessor, and its decision
+    must not precede it or lie in the future; a fixed offset can do either.
+    """
+    await asyncio.sleep(max(0.0, (moment - datetime.now(UTC)).total_seconds()) + 0.001)
+    now = datetime.now(UTC)
+    assert now > moment
+    return now
 
 
 def sources() -> tuple[FeedbackEvent, ExecutionExperience]:
@@ -42,7 +57,12 @@ async def test_default_critic_preserves_evidence_but_does_not_infer_truth() -> N
     contradictory = supporting.model_copy(update={"evidence_id": "contradiction"})
     critic: FeedbackCritic = ConservativeFeedbackCritic()
     result = await critic.assess(
-        feedback, experience, supporting=(supporting,), contradictory=(contradictory,)
+        AssessFeedbackRequest(
+            feedback=feedback,
+            experience=experience,
+            supporting=(supporting,),
+            contradictory=(contradictory,),
+        )
     )
     assert result.status is AssessmentStatus.REVIEW_REQUIRED
     assert result.supporting_evidence == (supporting,)
@@ -56,19 +76,32 @@ async def test_default_critic_preserves_evidence_but_does_not_infer_truth() -> N
 async def test_missing_correction_and_snapshot_changes_are_visible() -> None:
     feedback, experience = sources()
     critic = ConservativeFeedbackCritic()
-    original = await critic.assess(feedback, experience)
-    missing = await critic.assess(feedback.model_copy(update={"payload": {}}), experience)
+    original = await critic.assess(AssessFeedbackRequest(feedback=feedback, experience=experience))
+    missing = await critic.assess(
+        AssessFeedbackRequest(
+            feedback=feedback.model_copy(update={"payload": {}}), experience=experience
+        )
+    )
     assert missing.status is AssessmentStatus.INCOMPLETE
     assert "missing_correction" in missing.reasons
     assert original.feedback_digest != missing.feedback_digest
-    changed = await critic.assess(feedback, experience.model_copy(update={"status": "completed"}))
+    changed = await critic.assess(
+        AssessFeedbackRequest(
+            feedback=feedback, experience=experience.model_copy(update={"status": "completed"})
+        )
+    )
     assert original.experience_digest != changed.experience_digest
     empty = await critic.assess(
-        feedback.model_copy(update={"payload": {"correction": ""}}), experience
+        AssessFeedbackRequest(
+            feedback=feedback.model_copy(update={"payload": {"correction": ""}}),
+            experience=experience,
+        )
     )
     assert empty.status is AssessmentStatus.REVIEW_REQUIRED
     no_context = await critic.assess(
-        feedback.model_copy(update={"execution_context": None}), experience
+        AssessFeedbackRequest(
+            feedback=feedback.model_copy(update={"execution_context": None}), experience=experience
+        )
     )
     assert no_context.status is AssessmentStatus.REVIEW_REQUIRED
 
@@ -78,12 +111,19 @@ async def test_critic_rejects_mismatched_sources_and_invalid_feedback() -> None:
     critic = ConservativeFeedbackCritic()
     with pytest.raises(LearningValidationError, match="received"):
         await critic.assess(
-            feedback.model_copy(update={"status": FeedbackStatus.CREATED}), experience
+            AssessFeedbackRequest(
+                feedback=feedback.model_copy(update={"status": FeedbackStatus.CREATED}),
+                experience=experience,
+            )
         )
     with pytest.raises(LearningScopeError, match="target"):
         await critic.assess(
-            feedback.model_copy(update={"target": FeedbackTarget(type="run", id="other")}),
-            experience,
+            AssessFeedbackRequest(
+                feedback=feedback.model_copy(
+                    update={"target": FeedbackTarget(type="run", id="other")}
+                ),
+                experience=experience,
+            )
         )
     for update in (
         {"tenant_id": "other"},
@@ -95,11 +135,11 @@ async def test_critic_rejects_mismatched_sources_and_invalid_feedback() -> None:
             update={"execution_context": feedback.execution_context.model_copy(update=update)}
         )
         with pytest.raises(LearningScopeError):
-            await critic.assess(foreign, experience)
+            await critic.assess(AssessFeedbackRequest(feedback=foreign, experience=experience))
     invalid = feedback.model_copy(deep=True)
     invalid.payload["bad"] = {1, 2}  # type: ignore[assignment]
     with pytest.raises(LearningValidationError, match="snapshot is invalid"):
-        await critic.assess(invalid, experience)
+        await critic.assess(AssessFeedbackRequest(feedback=invalid, experience=experience))
 
 
 async def test_assessment_rejects_foreign_or_duplicate_evidence() -> None:
@@ -113,16 +153,31 @@ async def test_assessment_rejects_foreign_or_duplicate_evidence() -> None:
     )
     critic = ConservativeFeedbackCritic()
     with pytest.raises(ValidationError, match="evidence scope"):
-        await critic.assess(feedback, experience, supporting=(evidence,))
+        await critic.assess(
+            AssessFeedbackRequest(feedback=feedback, experience=experience, supporting=(evidence,))
+        )
     evidence = evidence.model_copy(update={"scope": SCOPE})
     with pytest.raises(ValidationError, match="unique"):
-        await critic.assess(feedback, experience, supporting=(evidence,), contradictory=(evidence,))
+        await critic.assess(
+            AssessFeedbackRequest(
+                feedback=feedback,
+                experience=experience,
+                supporting=(evidence,),
+                contradictory=(evidence,),
+            )
+        )
     with pytest.raises(LearningValidationError, match="bound"):
-        await critic.assess(feedback, experience, supporting=(evidence,) * 101)
+        await critic.assess(
+            AssessFeedbackRequest(
+                feedback=feedback, experience=experience, supporting=(evidence,) * 101
+            )
+        )
 
     payloads = InMemoryPayloadStore()
     reference = await payloads.write(
-        foreign, b"private", content_type="text/plain", serialization_version="1"
+        WritePayloadRequest(
+            scope=foreign, data=b"private", content_type="text/plain", serialization_version="1"
+        )
     )
     with pytest.raises(ValidationError, match="provenance scope"):
         AssessmentEvidence(
@@ -132,7 +187,9 @@ async def test_assessment_rejects_foreign_or_duplicate_evidence() -> None:
             experience_version=1,
             provenance=reference,
         )
-    assessment = await critic.assess(feedback, experience)
+    assessment = await critic.assess(
+        AssessFeedbackRequest(feedback=feedback, experience=experience)
+    )
     with pytest.raises(ValidationError, match="payload scope"):
         FeedbackAssessment.model_validate({**assessment.model_dump(), "critique": reference})
     with pytest.raises(ValidationError, match="reason scope"):

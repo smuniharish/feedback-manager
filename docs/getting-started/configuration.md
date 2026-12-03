@@ -33,7 +33,11 @@ raises `FeedbackConfigurationError` from the constructor.
 from agxai import XAIRuntime
 
 from feedback_manager import FeedbackEvent, FeedbackLifecycleError, FeedbackManager, FeedbackStatus
-from feedback_manager.contracts import FeedbackLifecyclePolicy, FeedbackRedactionPolicy
+from feedback_manager.contracts import (
+    AuthorizeTransitionRequest,
+    FeedbackLifecyclePolicy,
+    FeedbackRedactionPolicy,
+)
 from feedback_manager.handlers import AuditFeedbackHandler
 from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
 from feedback_manager.observability import LoggingObservabilitySink
@@ -49,8 +53,11 @@ class DropEmail(FeedbackRedactionPolicy):
 
 
 class ReviewerResolves(FeedbackLifecyclePolicy):
-    def authorize_transition(self, feedback: FeedbackEvent, target: FeedbackStatus) -> None:
-        if target is FeedbackStatus.RESOLVED and "reviewer" not in feedback.metadata:
+    def authorize_transition(self, request: AuthorizeTransitionRequest) -> None:
+        if (
+            request.target is FeedbackStatus.RESOLVED
+            and "reviewer" not in request.feedback.metadata
+        ):
             raise FeedbackLifecycleError("assign a reviewer before resolving")
 
 

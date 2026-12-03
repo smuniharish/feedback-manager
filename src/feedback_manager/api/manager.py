@@ -17,10 +17,14 @@ from feedback_manager.api.subscription import Subscription
 from feedback_manager.contracts.changes import FeedbackChangeSource
 from feedback_manager.contracts.correlator import FeedbackCorrelator
 from feedback_manager.contracts.handler import FeedbackHandler, FeedbackHandlerResult
-from feedback_manager.contracts.policy import FeedbackLifecyclePolicy, FeedbackRedactionPolicy
+from feedback_manager.contracts.policy import (
+    AuthorizeTransitionRequest,
+    FeedbackLifecyclePolicy,
+    FeedbackRedactionPolicy,
+)
 from feedback_manager.contracts.provenance import ProvenanceProvider
 from feedback_manager.contracts.router import FeedbackRouter
-from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore
+from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore, TransitionFeedbackRequest
 from feedback_manager.contracts.subscriber import FeedbackSubscriber, FunctionSubscriber
 from feedback_manager.core._types import JsonObject
 from feedback_manager.core.events import FeedbackEvent
@@ -572,10 +576,12 @@ class FeedbackManager:
                 updated = await self._call_store(
                     partial(
                         self._store.transition,
-                        feedback_id,
-                        status,
-                        expected=current.status,
-                        resolution=resolution,
+                        TransitionFeedbackRequest(
+                            feedback_id=feedback_id,
+                            status=status,
+                            expected=current.status,
+                            resolution=resolution,
+                        ),
                     ),
                     event=current,
                 )
@@ -594,7 +600,9 @@ class FeedbackManager:
         if self._lifecycle_policy is None:
             return
         try:
-            self._lifecycle_policy.authorize_transition(current, status)
+            self._lifecycle_policy.authorize_transition(
+                AuthorizeTransitionRequest(feedback=current, target=status)
+            )
         except FeedbackManagerError:
             raise
         except Exception as exc:

@@ -35,6 +35,7 @@ from feedback_manager import (
     HumanInputRequest,
     SubmitFeedbackRequest,
 )
+from feedback_manager.api.requests import ResumeCommandRequest
 from feedback_manager.errors import FeedbackCorrelationError
 from feedback_manager.integrations.frameworks.langchain import (
     LangGraphHumanInTheLoopBridge,
@@ -314,7 +315,9 @@ class TestHumanInTheLoop:
             )
         )
         with xai.collect_runs() as resumed:
-            await graph.ainvoke(bridge.resume_command("yes"), config=config)
+            await graph.ainvoke(
+                bridge.resume_command(ResumeCommandRequest(response="yes")), config=config
+            )
         followup = await _submit(
             manager, ExecutionContext(run_id=str(resumed[0].run_id), interrupt_id=pending.id)
         )

@@ -21,6 +21,7 @@ from feedback_manager.storage.experience import InMemoryExperienceRepository
 from feedback_manager.storage.payload import (
     InMemoryPayloadStore,
     PayloadMetadata,
+    PayloadRequest,
     PayloadScope,
 )
 
@@ -61,7 +62,9 @@ async def read(payloads: InMemoryPayloadStore, reference: PayloadMetadata | None
     """Load one recorded JSON value, or None when nothing was recorded."""
     if reference is None:
         return None
-    return json.loads(await payloads.read(SCOPE, reference.payload_id))
+    return json.loads(
+        await payloads.read(PayloadRequest(scope=SCOPE, payload_id=reference.payload_id))
+    )
 
 
 async def main() -> None:

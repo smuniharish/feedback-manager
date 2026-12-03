@@ -33,6 +33,7 @@ from feedback_manager import (
     HumanResponseRequest,
     SubmitFeedbackRequest,
 )
+from feedback_manager.api.requests import ResumeCommandRequest
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -282,7 +283,9 @@ async def check_human_in_the_loop() -> None:
     decision = await bridge.resolve(
         HumanResponseRequest(feedback_id=request.feedback_id, response="approved", approved=True)
     )
-    result = await graph.ainvoke(bridge.resume_command("approved"), config)
+    result = await graph.ainvoke(
+        bridge.resume_command(ResumeCommandRequest(response="approved")), config
+    )
     context = request.execution_context
     report(
         context is not None

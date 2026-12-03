@@ -1,5 +1,6 @@
 """ExperienceRecorder captures observable executions as versioned experiences."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
@@ -7,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pydantic import JsonValue, ValidationError
 
+from feedback_manager.experience import ExecutionExperience
 from feedback_manager.learning.errors import LearningValidationError
 from feedback_manager.learning.models import TenantScope
 from feedback_manager.recording import (
@@ -21,6 +23,7 @@ from feedback_manager.recording import (
     RecordDecisionRequest,
     RecordStateTransitionRequest,
     RecordToolInteractionRequest,
+    RedactValueRequest,
     StartExecutionRequest,
     experience_id_for,
 )
@@ -33,9 +36,17 @@ from feedback_manager.storage.artifacts import InMemoryArtifactRepository
 from feedback_manager.storage.experience import (
     ExperienceConflictError,
     ExperienceNotFoundError,
+    ExperienceVersionsRequest,
     InMemoryExperienceRepository,
+    SQLiteExperienceRepository,
+    UpdateExperienceRequest,
 )
-from feedback_manager.storage.payload import InMemoryPayloadStore, PayloadScope
+from feedback_manager.storage.payload import (
+    InMemoryPayloadStore,
+    PayloadRequest,
+    PayloadScope,
+    WritePayloadRequest,
+)
 
 SCOPE = PayloadScope(tenant_id="tenant", namespace="app", agent_id="agent")
 INPUT = {"question": "revenue?", "filters": [{"year": 2025}], "limit": 5}
@@ -46,7 +57,9 @@ def recorder(**options) -> ExperienceRecorder:
 
 
 async def read(recorder: ExperienceRecorder, reference) -> JsonValue:
-    return json.loads(await recorder.payloads.read(SCOPE, reference.payload_id))
+    return json.loads(
+        await recorder.payloads.read(PayloadRequest(scope=SCOPE, payload_id=reference.payload_id))
+    )
 
 
 async def test_full_lifecycle_preserves_structure_and_history() -> None:
@@ -129,7 +142,9 @@ async def test_full_lifecycle_preserves_structure_and_history() -> None:
     assert completed.completed_at is not None
     assert await read(subject, completed.structured_output) == [1, 3]
 
-    history = await subject.experiences.versions(SCOPE, started.experience_id, limit=50)
+    history = await subject.experiences.versions(
+        ExperienceVersionsRequest(scope=SCOPE, experience_id=started.experience_id, limit=50)
+    )
     assert [item.version for item in history] == list(range(1, completed.version + 1))
     assert history[0].original_input == completed.original_input
     assert await subject.get(GetExecutionRequest(scope=SCOPE, execution_id="run-1")) == completed
@@ -184,11 +199,11 @@ async def test_concurrent_start_and_optimistic_retry() -> None:
     real_update = subject.experiences.update
     calls = {"count": 0}
 
-    async def flaky(experience, *, expected_version):
+    async def flaky(request: UpdateExperienceRequest) -> ExecutionExperience:
         calls["count"] += 1
         if calls["count"] == 1:
             raise ExperienceConflictError("raced")
-        return await real_update(experience, expected_version=expected_version)
+        return await real_update(request)
 
     with patch.object(subject.experiences, "update", side_effect=flaky):
         done = await subject.complete(CompleteExecutionRequest(scope=SCOPE, execution_id="run"))
@@ -228,7 +243,8 @@ async def test_failure_is_structured_and_revisable() -> None:
 
 async def test_redaction_references_and_limits() -> None:
     class DropSecrets(ExperienceRedactor):
-        async def redact(self, scope, field, value):
+        async def redact(self, request: RedactValueRequest):
+            field, value = request.field, request.value
             if field == "tool.input":
                 return None
             if isinstance(value, dict):
@@ -237,7 +253,9 @@ async def test_redaction_references_and_limits() -> None:
 
     subject = recorder(redactor=DropSecrets(), max_payload_bytes=64)
     stored = await subject.payloads.write(
-        SCOPE, b"\x89PNG", content_type="image/png", serialization_version="1"
+        WritePayloadRequest(
+            scope=SCOPE, data=b"\x89PNG", content_type="image/png", serialization_version="1"
+        )
     )
     started = await subject.start(
         StartExecutionRequest(
@@ -334,3 +352,97 @@ async def test_clock_monotonicity_and_constructor_validation() -> None:
         ExperienceRecorder(experiences, payloads, max_payload_bytes=0)
     with pytest.raises(ValueError, match="max_attempts"):
         ExperienceRecorder(experiences, payloads, max_attempts=0)
+
+
+def tool(execution_id: str = "run", **fields) -> RecordToolInteractionRequest:
+    return RecordToolInteractionRequest(
+        scope=SCOPE, execution_id=execution_id, tool_name="search", **fields
+    )
+
+
+async def test_tool_calls_without_call_id_never_overwrite_each_other() -> None:
+    subject = recorder()
+    await subject.start(StartExecutionRequest(scope=SCOPE, execution_id="run"))
+    await subject.record_tool_interaction(tool(input={"q": "a"}))
+    second = await subject.record_tool_interaction(tool(input={"q": "a"}))
+    first, repeated = second.tool_interactions
+    assert first.interaction_id != repeated.interaction_id
+    assert [await read(subject, item.input) for item in second.tool_interactions] == [
+        {"q": "a"},
+        {"q": "a"},
+    ]
+    with pytest.raises(LearningValidationError, match="unknown tool call"):
+        await subject.record_decision(
+            RecordDecisionRequest(
+                scope=SCOPE, execution_id="run", decision_type="x", tool_call_ids=("search",)
+            )
+        )
+
+
+async def test_explicit_call_ids_and_attempts_define_interaction_identity() -> None:
+    subject = recorder()
+    await subject.start(StartExecutionRequest(scope=SCOPE, execution_id="run"))
+    await subject.record_tool_interaction(tool(call_id="a", input={"q": 1}))
+    await subject.record_tool_interaction(tool(call_id="a", status="ok", output={"rows": 1}))
+    await subject.record_tool_interaction(tool(call_id="a", attempt=2, status="failed"))
+    replayed = await subject.record_tool_interaction(tool(call_id="a", status="ok"))
+    final = await subject.record_tool_interaction(tool(call_id="b", status="ok"))
+    assert replayed.version == final.version - 1
+    first, retry, other = final.tool_interactions
+    assert (first.attempt, first.status, retry.attempt, retry.status) == (1, "ok", 2, "failed")
+    assert await read(subject, first.input) == {"q": 1}
+    assert await read(subject, first.output) == {"rows": 1}
+    assert len({first.interaction_id, retry.interaction_id, other.interaction_id}) == 3
+    decided = await subject.record_decision(
+        RecordDecisionRequest(
+            scope=SCOPE, execution_id="run", decision_type="x", tool_call_ids=("a",)
+        )
+    )
+    assert decided.decisions[0].tool_interaction_ids == (
+        first.interaction_id,
+        retry.interaction_id,
+    )
+
+
+async def test_concurrent_and_cross_experience_tool_calls_are_all_persisted(tmp_path) -> None:
+    path = tmp_path / "experiences.db"
+    experiences = await SQLiteExperienceRepository.open(path)
+    payloads = InMemoryPayloadStore()
+    subject = ExperienceRecorder(experiences, payloads, max_attempts=20)
+    try:
+        for run in ("one", "two"):
+            await subject.start(StartExecutionRequest(scope=SCOPE, execution_id=run))
+        await asyncio.gather(
+            *(
+                subject.record_tool_interaction(tool(run, input={"n": n}))
+                for run in ("one", "two")
+                for n in range(8)
+            ),
+            *(
+                subject.record_tool_interaction(tool("one", call_id="same", status="ok"))
+                for _ in range(4)
+            ),
+        )
+    finally:
+        await experiences.close()
+
+    reopened = await SQLiteExperienceRepository.open(path)
+    try:
+        restarted = ExperienceRecorder(reopened, payloads)
+        one, two = [
+            await restarted.get(GetExecutionRequest(scope=SCOPE, execution_id=run))
+            for run in ("one", "two")
+        ]
+    finally:
+        await reopened.close()
+    assert len(one.tool_interactions) == 9
+    assert len(two.tool_interactions) == 8
+    for experience in (one, two):
+        inputs = [
+            await read(restarted, item.input)
+            for item in experience.tool_interactions
+            if item.input is not None
+        ]
+        assert sorted(inputs, key=str) == [{"n": n} for n in range(8)]
+    ids = [item.interaction_id for item in (*one.tool_interactions, *two.tool_interactions)]
+    assert len(set(ids)) == len(ids)

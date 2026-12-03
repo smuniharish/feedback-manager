@@ -6,13 +6,18 @@ also accepts a plain ``async def`` function and wraps it in `FunctionSubscriber`
 
 from feedback_manager.contracts.correlator import FeedbackCorrelator
 from feedback_manager.contracts.handler import FeedbackHandler, FeedbackHandlerResult
-from feedback_manager.contracts.policy import FeedbackLifecyclePolicy, FeedbackRedactionPolicy
+from feedback_manager.contracts.policy import (
+    AuthorizeTransitionRequest,
+    FeedbackLifecyclePolicy,
+    FeedbackRedactionPolicy,
+)
 from feedback_manager.contracts.provenance import ProvenanceProvider
 from feedback_manager.contracts.router import FeedbackRouter
-from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore
+from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore, TransitionFeedbackRequest
 from feedback_manager.contracts.subscriber import FeedbackSubscriber, FunctionSubscriber
 
 __all__ = [
+    "AuthorizeTransitionRequest",
     "FeedbackCorrelator",
     "FeedbackHandler",
     "FeedbackHandlerResult",
@@ -24,4 +29,5 @@ __all__ = [
     "FeedbackSubscriber",
     "FunctionSubscriber",
     "ProvenanceProvider",
+    "TransitionFeedbackRequest",
 ]

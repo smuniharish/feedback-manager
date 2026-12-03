@@ -73,6 +73,53 @@ class ProjectionIntent(BaseModel):
         )
 
 
+class _Request(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class UpdateArtifactRequest(_Request):
+    """Append ``artifact`` if the current version is ``expected_version``."""
+
+    artifact: LearnedArtifact
+    expected_version: int = Field(strict=True)
+
+
+class GetArtifactRequest(_Request):
+    """Read one scoped artifact version, the current one when ``version`` is ``None``."""
+
+    scope: TenantScope
+    artifact_id: UUID
+    version: int | None = Field(default=None, strict=True)
+
+
+class GetArtifactsRequest(_Request):
+    """Read the current versions of several scoped artifacts, in the requested order."""
+
+    scope: TenantScope
+    artifact_ids: tuple[UUID, ...]
+
+
+class ArtifactVersionsRequest(_Request):
+    """Read the version history of one scoped artifact."""
+
+    scope: TenantScope
+    artifact_id: UUID
+
+
+class PendingProjectionsRequest(_Request):
+    """Read up to ``limit`` committed projection intents of one scope."""
+
+    scope: TenantScope
+    limit: int = Field(default=100, strict=True)
+
+
+class AcknowledgeProjectionRequest(_Request):
+    """Remove one projection intent after every projection succeeded."""
+
+    scope: TenantScope
+    intent_id: UUID
+
+
 class ArtifactRepository(ABC):
     """Store artifact snapshots and versions independently of projections.
 
@@ -86,28 +133,30 @@ class ArtifactRepository(ABC):
     atomic_projection_intents: bool = False
     """Whether a version and its projection intent can be committed atomically."""
 
-    async def update_with_projection(
-        self, artifact: LearnedArtifact, *, expected_version: int
-    ) -> LearnedArtifact:
+    async def update_with_projection(self, request: UpdateArtifactRequest) -> LearnedArtifact:
         """Atomically append a version and its projection intent, or fail explicitly."""
         raise UnsupportedCapabilityError(
             "atomic projection publication is unavailable",
-            artifact_id=artifact.artifact_id,
-            expected_version=expected_version,
+            artifact_id=request.artifact.artifact_id,
+            expected_version=request.expected_version,
         )
 
     async def pending_projections(
-        self, scope: TenantScope, *, limit: int = 100
+        self, request: PendingProjectionsRequest
     ) -> Sequence[ProjectionIntent]:
         """Return committed intents in order for one serialized projector per scope."""
         raise UnsupportedCapabilityError(
-            "atomic projection publication is unavailable", scope=scope, limit=limit
+            "atomic projection publication is unavailable",
+            scope=request.scope,
+            limit=request.limit,
         )
 
-    async def acknowledge_projection(self, scope: TenantScope, intent_id: UUID) -> None:
+    async def acknowledge_projection(self, request: AcknowledgeProjectionRequest) -> None:
         """Remove an intent after all configured projections succeeded."""
         raise UnsupportedCapabilityError(
-            "atomic projection publication is unavailable", scope=scope, intent_id=intent_id
+            "atomic projection publication is unavailable",
+            scope=request.scope,
+            intent_id=request.intent_id,
         )
 
     @abstractmethod
@@ -115,19 +164,15 @@ class ArtifactRepository(ABC):
         """Create an artifact, raising an error on conflicting IDs."""
 
     @abstractmethod
-    async def update(self, artifact: LearnedArtifact, *, expected_version: int) -> LearnedArtifact:
+    async def update(self, request: UpdateArtifactRequest) -> LearnedArtifact:
         """Append a version only when the current version equals ``expected_version``."""
 
     @abstractmethod
-    async def get(
-        self, scope: TenantScope, artifact_id: UUID, *, version: int | None = None
-    ) -> LearnedArtifact:
+    async def get(self, request: GetArtifactRequest) -> LearnedArtifact:
         """Return a version or raise an artifact-not-found error."""
 
     @abstractmethod
-    async def get_many(
-        self, scope: TenantScope, artifact_ids: Sequence[UUID]
-    ) -> Sequence[LearnedArtifact]:
+    async def get_many(self, request: GetArtifactsRequest) -> Sequence[LearnedArtifact]:
         """Return current artifacts in requested order, rejecting missing IDs."""
 
     @abstractmethod
@@ -135,7 +180,7 @@ class ArtifactRepository(ABC):
         """Return a bounded page of artifacts matching the filters."""
 
     @abstractmethod
-    async def versions(self, scope: TenantScope, artifact_id: UUID) -> Sequence[LearnedArtifact]:
+    async def versions(self, request: ArtifactVersionsRequest) -> Sequence[LearnedArtifact]:
         """Return the version history in ascending order."""
 
     @abstractmethod
@@ -143,4 +188,15 @@ class ArtifactRepository(ABC):
         """Check repository availability and raise an error if it is unavailable."""
 
 
-__all__ = ["ArtifactPage", "ArtifactQuery", "ArtifactRepository", "ProjectionIntent"]
+__all__ = [
+    "AcknowledgeProjectionRequest",
+    "ArtifactPage",
+    "ArtifactQuery",
+    "ArtifactRepository",
+    "ArtifactVersionsRequest",
+    "GetArtifactRequest",
+    "GetArtifactsRequest",
+    "PendingProjectionsRequest",
+    "ProjectionIntent",
+    "UpdateArtifactRequest",
+]

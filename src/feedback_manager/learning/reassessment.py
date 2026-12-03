@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from feedback_manager._logging import get_logger
 from feedback_manager.assessment import (
+    AssessFeedbackRequest,
     AssessmentEvidence,
     FeedbackAssessment,
     FeedbackCritic,
@@ -21,29 +22,39 @@ from feedback_manager.assessment import (
     _snapshot_feedback,
 )
 from feedback_manager.contracts.store import FeedbackQuery
+from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTargetType
+from feedback_manager.experience import ExecutionExperience
 from feedback_manager.learning.errors import (
     LearningError,
     LearningScopeError,
     LearningValidationError,
 )
-from feedback_manager.learning.jobs import LearningJobStatus
+from feedback_manager.learning.jobs import LearningJobStatus, SaveCheckpointRequest
 from feedback_manager.learning.models import TenantScope
 from feedback_manager.learning.requests import AssessmentJobRequest
 from feedback_manager.learning.worker import as_scope_resolver
 from feedback_manager.recording import experience_id_for
 from feedback_manager.retrieval.experiences import ExperienceRetrievalRequest
-from feedback_manager.storage.assessment import AssessmentConflictError, AssessmentNotFoundError
-from feedback_manager.storage.experience import ExperienceConflictError, ExperienceNotFoundError
+from feedback_manager.storage.assessment import (
+    AssessmentConflictError,
+    AssessmentNotFoundError,
+    GetAssessmentRequest,
+    GetDecisionRequest,
+    UpdateAssessmentRequest,
+)
+from feedback_manager.storage.experience import (
+    ExperienceConflictError,
+    ExperienceNotFoundError,
+    GetExperienceRequest,
+)
 from feedback_manager.storage.payload import PayloadScope
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from feedback_manager.api.manager import FeedbackManager
-    from feedback_manager.core.events import FeedbackEvent
-    from feedback_manager.experience import ExecutionExperience
     from feedback_manager.learning.jobs import LearningJobStore
     from feedback_manager.learning.models import ArtifactScope
     from feedback_manager.learning.requests import ReassessLegacyRequest
@@ -56,6 +67,25 @@ _logger = get_logger(__name__)
 _EVIDENCE_LIMIT = 100
 
 
+class LocateExperienceRequest(BaseModel):
+    """Legacy feedback and the execution `ExperienceSource.locate` should find."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    feedback: FeedbackEvent
+    scope: PayloadScope
+    execution_id: str
+
+
+class FindEvidenceRequest(BaseModel):
+    """The assessment inputs `EvidenceFinder.find` searches history for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    feedback: FeedbackEvent
+    experience: ExecutionExperience
+
+
 class ExperienceSource(ABC):
     """Find the authoritative experience for one piece of legacy feedback.
 
@@ -65,10 +95,8 @@ class ExperienceSource(ABC):
     """
 
     @abstractmethod
-    async def locate(
-        self, feedback: FeedbackEvent, scope: PayloadScope, execution_id: str
-    ) -> ExecutionExperience | None:
-        """Return the experience of ``execution_id`` in ``scope``, or ``None``."""
+    async def locate(self, request: LocateExperienceRequest) -> ExecutionExperience | None:
+        """Return the experience of ``request.execution_id`` in its scope, or ``None``."""
 
 
 class RecordedExperienceSource(ExperienceSource):
@@ -77,15 +105,15 @@ class RecordedExperienceSource(ExperienceSource):
     def __init__(self, experiences: ExperienceRepositoryABC) -> None:
         self.experiences = experiences
 
-    async def locate(
-        self,
-        feedback: FeedbackEvent,  # noqa: ARG002 - part of the ExperienceSource contract
-        scope: PayloadScope,
-        execution_id: str,
-    ) -> ExecutionExperience | None:
+    async def locate(self, request: LocateExperienceRequest) -> ExecutionExperience | None:
         """Read the recorder's deterministic experience ID for the execution."""
+        scope, execution_id = request.scope, request.execution_id
         try:
-            return await self.experiences.get(scope, experience_id_for(scope, execution_id))
+            return await self.experiences.get(
+                GetExperienceRequest(
+                    scope=scope, experience_id=experience_id_for(scope, execution_id)
+                )
+            )
         except ExperienceNotFoundError:
             return None
 
@@ -102,7 +130,7 @@ class EvidenceFinder(ABC):
     """Find historical experiences a critic should weigh for one assessment."""
 
     @abstractmethod
-    async def find(self, feedback: FeedbackEvent, experience: ExecutionExperience) -> FoundEvidence:
+    async def find(self, request: FindEvidenceRequest) -> FoundEvidence:
         """Return candidate supporting and contradictory evidence in the experience's scope."""
 
 
@@ -122,12 +150,9 @@ class RetrievalLoomEvidenceFinder(EvidenceFinder):
         self.retriever = retriever
         self.limit = limit
 
-    async def find(
-        self,
-        feedback: FeedbackEvent,  # noqa: ARG002 - part of the EvidenceFinder contract
-        experience: ExecutionExperience,
-    ) -> FoundEvidence:
+    async def find(self, request: FindEvidenceRequest) -> FoundEvidence:
         """Retrieve current, scope-checked experiences similar to ``experience``."""
+        experience = request.experience
         document = await self.retriever.mapper.map(experience)
         scope = experience.scope
         result = await self.retriever.retrieve(
@@ -312,13 +337,17 @@ class LegacyReassessment:
     async def _experience(
         self, feedback: FeedbackEvent, scope: PayloadScope, execution_id: str
     ) -> ExecutionExperience | None:
-        experience = await self.source.locate(feedback, scope, execution_id)
+        experience = await self.source.locate(
+            LocateExperienceRequest(feedback=feedback, scope=scope, execution_id=execution_id)
+        )
         if experience is None:
             return None
         if experience.scope != scope or experience.execution_id != execution_id:
             raise LearningScopeError("experience source returned an unrequested experience")
         try:
-            stored = await self.experiences.get(scope, experience.experience_id)
+            stored = await self.experiences.get(
+                GetExperienceRequest(scope=scope, experience_id=experience.experience_id)
+            )
         except ExperienceNotFoundError:
             if experience.version != 1:
                 raise LearningValidationError(
@@ -327,7 +356,9 @@ class LegacyReassessment:
             try:
                 stored = await self.experiences.create(experience)
             except ExperienceConflictError:
-                stored = await self.experiences.get(scope, experience.experience_id)
+                stored = await self.experiences.get(
+                    GetExperienceRequest(scope=scope, experience_id=experience.experience_id)
+                )
         return stored
 
     async def _assessment(
@@ -366,7 +397,10 @@ class LegacyReassessment:
         )
         try:
             stored = await self.assessments.update(
-                FeedbackAssessment.model_validate(revised), expected_version=current.version
+                UpdateAssessmentRequest(
+                    assessment=FeedbackAssessment.model_validate(revised),
+                    expected_version=current.version,
+                )
             )
         except AssessmentConflictError:
             counts.add("skipped", "assessment_conflict")
@@ -378,7 +412,9 @@ class LegacyReassessment:
         self, scope: PayloadScope, assessment_id: UUID
     ) -> FeedbackAssessment | None:
         try:
-            return await self.assessments.get(scope, assessment_id)
+            return await self.assessments.get(
+                GetAssessmentRequest(scope=scope, assessment_id=assessment_id)
+            )
         except AssessmentNotFoundError:
             return None
 
@@ -387,7 +423,9 @@ class LegacyReassessment:
     ) -> FeedbackAssessment | None:
         found = FoundEvidence()
         if self.evidence is not None:
-            found = await self.evidence.find(feedback, experience)
+            found = await self.evidence.find(
+                FindEvidenceRequest(feedback=feedback, experience=experience)
+            )
             if (
                 len(found.supporting) > _EVIDENCE_LIMIT
                 or len(found.contradictory) > _EVIDENCE_LIMIT
@@ -399,10 +437,12 @@ class LegacyReassessment:
                 raise LearningScopeError("evidence finder returned unrequested evidence")
         try:
             produced = await self.critic.assess(
-                feedback,
-                experience,
-                supporting=found.supporting,
-                contradictory=found.contradictory,
+                AssessFeedbackRequest(
+                    feedback=feedback,
+                    experience=experience,
+                    supporting=found.supporting,
+                    contradictory=found.contradictory,
+                )
             )
         except LearningError as error:
             counts.add("assessment_failed", f"critic_{type(error).__name__}")
@@ -442,7 +482,9 @@ class LegacyReassessment:
             return True
         for item in (*assessment.supporting_evidence, *assessment.contradictory_evidence):
             try:
-                cited = await self.experiences.get(assessment.scope, item.experience_id)
+                cited = await self.experiences.get(
+                    GetExperienceRequest(scope=assessment.scope, experience_id=item.experience_id)
+                )
             except ExperienceNotFoundError:
                 return True
             if cited.version != item.experience_version:
@@ -451,7 +493,11 @@ class LegacyReassessment:
 
     async def _decide(self, assessment: FeedbackAssessment, counts: _Counts) -> None:
         decision = await self.assessments.decision(
-            assessment.scope, assessment.assessment_id, assessment_version=assessment.version
+            GetDecisionRequest(
+                scope=assessment.scope,
+                assessment_id=assessment.assessment_id,
+                assessment_version=assessment.version,
+            )
         )
         if decision is None:
             counts.add("awaiting_decision")
@@ -496,7 +542,9 @@ class LegacyReassessment:
 
     async def _save_checkpoint(self, after: datetime | None, seen: set[str]) -> None:
         value = {"after": None if after is None else after.isoformat(), "seen": sorted(seen)}
-        await self.checkpoints.save_checkpoint(self.checkpoint_key, json.dumps(value))
+        await self.checkpoints.save_checkpoint(
+            SaveCheckpointRequest(source=self.checkpoint_key, cursor=json.dumps(value))
+        )
 
 
 def _execution_id(feedback: FeedbackEvent) -> str | None:

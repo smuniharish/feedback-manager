@@ -6,18 +6,26 @@ import pytest
 
 from feedback_manager import FeedbackStatus, FeedbackTarget
 from feedback_manager.assessment import (
+    AssessFeedbackRequest,
     AssessmentEvidence,
     AssessmentStatus,
     ConservativeFeedbackCritic,
     LearningDecision,
 )
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 from feedback_manager.learning import VerifyAssessmentRequest
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.errors import LearningScopeError, LearningValidationError
 from feedback_manager.storage import InMemoryFeedbackStore
-from feedback_manager.storage.assessment import InMemoryAssessmentRepository
-from feedback_manager.storage.experience import InMemoryExperienceRepository
-from tests.learning.test_assessment import SCOPE, sources
+from feedback_manager.storage.assessment import (
+    InMemoryAssessmentRepository,
+    UpdateAssessmentRequest,
+)
+from feedback_manager.storage.experience import (
+    InMemoryExperienceRepository,
+    UpdateExperienceRequest,
+)
+from tests.learning.test_assessment import SCOPE, after, sources
 
 
 async def verified_setup(*, text_correction: bool = False):
@@ -34,7 +42,9 @@ async def verified_setup(*, text_correction: bool = False):
         experience_version=1,
     )
     assessment = (
-        await ConservativeFeedbackCritic().assess(event, experience, supporting=(evidence,))
+        await ConservativeFeedbackCritic().assess(
+            AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
+        )
     ).model_copy(update={"status": AssessmentStatus.SUPPORTED})
     feedback, experiences, assessments = (
         InMemoryFeedbackStore(),
@@ -79,7 +89,9 @@ async def test_verifier_requires_support_separate_decision_and_current_sources()
         experience_id=supporting.experience_id,
         experience_version=1,
     )
-    assessment = await critic.assess(event, experience, supporting=(evidence,))
+    assessment = await critic.assess(
+        AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
+    )
     assessment = assessment.model_copy(
         update={"assessed_at": assessment.assessed_at - timedelta(seconds=1)}
     )
@@ -112,10 +124,10 @@ async def test_verifier_requires_support_separate_decision_and_current_sources()
         update={
             "status": AssessmentStatus.SUPPORTED,
             "version": 2,
-            "assessed_at": assessment.assessed_at + timedelta(microseconds=1),
+            "assessed_at": await after(assessment.assessed_at),
         }
     )
-    await assessments.update(supported, expected_version=1)
+    await assessments.update(UpdateAssessmentRequest(assessment=supported, expected_version=1))
     assert (
         await verifier.verify(
             VerifyAssessmentRequest(
@@ -139,7 +151,11 @@ async def test_verifier_requires_support_separate_decision_and_current_sources()
     )
     assert result.eligible
     await feedback.transition(
-        event.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        TransitionFeedbackRequest(
+            feedback_id=event.feedback_id,
+            status=FeedbackStatus.ACKNOWLEDGED,
+            expected=FeedbackStatus.RECEIVED,
+        )
     )
     assert (
         await verifier.verify(
@@ -151,7 +167,7 @@ async def test_verifier_requires_support_separate_decision_and_current_sources()
     updated = experience.model_copy(
         update={"version": 2, "updated_at": experience.updated_at + timedelta(microseconds=1)}
     )
-    await experiences.update(updated, expected_version=1)
+    await experiences.update(UpdateExperienceRequest(experience=updated, expected_version=1))
     assert (
         await verifier.verify(
             VerifyAssessmentRequest(
@@ -180,7 +196,9 @@ async def test_verifier_requires_explicit_feedback_experience_link() -> None:
         experience_version=1,
     )
     assessment = (
-        await ConservativeFeedbackCritic().assess(event, experience, supporting=(evidence,))
+        await ConservativeFeedbackCritic().assess(
+            AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
+        )
     ).model_copy(update={"status": AssessmentStatus.SUPPORTED})
     await feedback.create(event)
     await experiences.create(experience)
@@ -216,7 +234,9 @@ async def test_verifier_reports_missing_or_rejected_inputs(accepted: bool, reaso
         evidence_id="independent", scope=SCOPE, experience_id=uuid4(), experience_version=1
     )
     assessment = (
-        await ConservativeFeedbackCritic().assess(event, experience, supporting=(evidence,))
+        await ConservativeFeedbackCritic().assess(
+            AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
+        )
     ).model_copy(update={"status": AssessmentStatus.SUPPORTED})
     await assessments.create(assessment)
     await assessments.decide(
@@ -275,7 +295,7 @@ async def test_verifier_rejects_missing_stale_and_nonindependent_support() -> No
     revised = supporting.model_copy(
         update={"version": 2, "updated_at": supporting.updated_at + timedelta(microseconds=1)}
     )
-    await empty.update(revised, expected_version=1)
+    await empty.update(UpdateExperienceRequest(experience=revised, expected_version=1))
     result = await verifier.verify(
         VerifyAssessmentRequest(
             scope=SCOPE, assessment_id=assessment.assessment_id, feedback_id=event.feedback_id

@@ -21,15 +21,25 @@ from feedback_manager.retrieval import (
     RetrievalLoomRetriever,
 )
 from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
-from feedback_manager.storage.assessment import AssessmentNotFoundError
+from feedback_manager.storage.artifacts.base import GetArtifactRequest
+from feedback_manager.storage.assessment import (
+    AssessmentNotFoundError,
+    AssessmentsForExperienceRequest,
+    GetAssessmentRequest,
+    GetDecisionRequest,
+)
 from feedback_manager.storage.experience import (
     ExperienceNotFoundError,
+    GetExperienceRequest,
     InMemoryExperienceRepository,
+    UpdateExperienceRequest,
 )
 from feedback_manager.storage.payload import (
     InMemoryPayloadStore,
     PayloadNotFoundError,
+    PayloadRequest,
     PayloadScope,
+    WritePayloadRequest,
 )
 from feedback_manager.storage.purge import ExperiencePurger
 from tests.learning.test_recovery import accepted_assessment
@@ -40,7 +50,9 @@ PAYLOAD_SCOPE = PayloadScope.model_validate(SCOPE.model_dump())
 
 async def payload(store, data):
     return await store.write(
-        PAYLOAD_SCOPE, data, content_type="text/plain", serialization_version="1"
+        WritePayloadRequest(
+            scope=PAYLOAD_SCOPE, data=data, content_type="text/plain", serialization_version="1"
+        )
     )
 
 
@@ -61,18 +73,22 @@ async def learned_experience():
     )
     assert await learner.drain() == 1
     (artifact,) = (await engine.repository.query(ArtifactQuery(scope=SCOPE))).artifacts
-    current = await experiences.get(PAYLOAD_SCOPE, accepted.experience_id)
+    current = await experiences.get(
+        GetExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+    )
     await experiences.update(
-        current.model_copy(
-            update={
-                "version": 2,
-                "updated_at": datetime.now(UTC) + timedelta(seconds=1),
-                "original_input": await payload(payloads, b"input"),
-                "final_output": await payload(payloads, b"output"),
-                "feedback_ids": (event.feedback_id,),
-            }
-        ),
-        expected_version=1,
+        UpdateExperienceRequest(
+            experience=current.model_copy(
+                update={
+                    "version": 2,
+                    "updated_at": datetime.now(UTC) + timedelta(seconds=1),
+                    "original_input": await payload(payloads, b"input"),
+                    "final_output": await payload(payloads, b"output"),
+                    "feedback_ids": (event.feedback_id,),
+                }
+            ),
+            expected_version=1,
+        )
     )
     critique = await payload(payloads, b"critique")
     reviewed = accepted.model_copy(
@@ -115,7 +131,9 @@ async def test_purge_removes_records_and_invalidates_learning_with_safe_retry():
     )
     assert not isolated.experience_deleted
     assert (isolated.payloads_deleted, isolated.assessments_deleted) == (0, 0)
-    assert await purger.experiences.get(PAYLOAD_SCOPE, accepted.experience_id)
+    assert await purger.experiences.get(
+        GetExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+    )
 
     assessments = purger.assessments
     assert assessments is not None
@@ -126,8 +144,12 @@ async def test_purge_removes_records_and_invalidates_learning_with_safe_retry():
         await purger.purge(
             PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
         )
-    assert await purger.experiences.get(PAYLOAD_SCOPE, accepted.experience_id)
-    current = await engine.repository.get(SCOPE, artifact.artifact_id)
+    assert await purger.experiences.get(
+        GetExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+    )
+    current = await engine.repository.get(
+        GetArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id)
+    )
     assert current.evidence_count == 0
 
     with patch("feedback_manager.storage.purge._PAGE", 1):
@@ -140,12 +162,23 @@ async def test_purge_removes_records_and_invalidates_learning_with_safe_retry():
     assert report.feedback_ids == (accepted.feedback_id,)
     assert report.artifact_ids == (artifact.artifact_id,)
     with pytest.raises(ExperienceNotFoundError):
-        await purger.experiences.get(PAYLOAD_SCOPE, accepted.experience_id)
+        await purger.experiences.get(
+            GetExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+        )
     with pytest.raises(AssessmentNotFoundError):
-        await assessments.get(PAYLOAD_SCOPE, accepted.assessment_id)
+        await assessments.get(
+            GetAssessmentRequest(scope=PAYLOAD_SCOPE, assessment_id=accepted.assessment_id)
+        )
     (kept,) = unrelated.payload_references()
-    assert await purger.payloads.read(PAYLOAD_SCOPE, kept.payload_id) == b"kept"
-    assert (await engine.repository.get(SCOPE, artifact.artifact_id)).version == current.version
+    assert (
+        await purger.payloads.read(PayloadRequest(scope=PAYLOAD_SCOPE, payload_id=kept.payload_id))
+        == b"kept"
+    )
+    assert (
+        await engine.repository.get(
+            GetArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id)
+        )
+    ).version == current.version
 
     repeated = await purger.purge(
         PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
@@ -156,16 +189,24 @@ async def test_purge_removes_records_and_invalidates_learning_with_safe_retry():
 
 async def test_purge_deletes_every_referenced_payload():
     purger, _, accepted, _, _ = await learned_experience()
-    experience = await purger.experiences.get(PAYLOAD_SCOPE, accepted.experience_id)
+    experience = await purger.experiences.get(
+        GetExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+    )
     assessments = purger.assessments
     assert assessments is not None
     references = list(experience.payload_references())
     for item in (
-        await assessments.for_experience(PAYLOAD_SCOPE, accepted.experience_id)
+        await assessments.for_experience(
+            AssessmentsForExperienceRequest(
+                scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id
+            )
+        )
     ).assessments:
         references.extend(item.payload_references())
         decision = await assessments.decision(
-            PAYLOAD_SCOPE, item.assessment_id, assessment_version=1
+            GetDecisionRequest(
+                scope=PAYLOAD_SCOPE, assessment_id=item.assessment_id, assessment_version=1
+            )
         )
         if decision is not None and decision.reason is not None:
             references.append(decision.reason)
@@ -176,7 +217,9 @@ async def test_purge_deletes_every_referenced_payload():
     assert report.payloads_deleted == 4
     for reference in references:
         with pytest.raises(PayloadNotFoundError):
-            await purger.payloads.read(PAYLOAD_SCOPE, reference.payload_id)
+            await purger.payloads.read(
+                PayloadRequest(scope=PAYLOAD_SCOPE, payload_id=reference.payload_id)
+            )
 
 
 async def test_purge_without_optional_components_and_input_validation():
@@ -190,7 +233,9 @@ async def test_purge_without_optional_components_and_input_validation():
     assert report.artifact_ids == ()
     assert report.assessments_deleted == 0
     assert purger.assessments is not None
-    assert await purger.assessments.get(PAYLOAD_SCOPE, accepted.assessment_id)
+    assert await purger.assessments.get(
+        GetAssessmentRequest(scope=PAYLOAD_SCOPE, assessment_id=accepted.assessment_id)
+    )
     with pytest.raises(TypeError, match="experience_id"):
         await minimal.purge(
             PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id="id")  # type: ignore[arg-type]

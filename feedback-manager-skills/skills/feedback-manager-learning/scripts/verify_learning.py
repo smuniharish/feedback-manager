@@ -20,6 +20,7 @@ import traceback
 from typing import Any
 
 from feedback_manager import SubmitFeedbackRequest
+from feedback_manager.assessment import AssessFeedbackRequest
 from feedback_manager.learning import ArtifactRequest, AssessmentJobRequest, ReviewRequest
 
 LESSON = "Validate tool results before acting."
@@ -102,7 +103,9 @@ async def checks() -> list[dict[str, Any]]:
                 experience_version=supporting.version,
             )
             finding = await ConservativeFeedbackCritic().assess(
-                event, experiences[index], supporting=(evidence,)
+                AssessFeedbackRequest(
+                    feedback=event, experience=experiences[index], supporting=(evidence,)
+                )
             )
             # The synthetic demo simulates an independent human assessment.
             assessment = await verifier.assessments.create(

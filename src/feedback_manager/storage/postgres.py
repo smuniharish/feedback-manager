@@ -18,6 +18,24 @@ default.
 
 from __future__ import annotations
 
+from feedback_manager.storage.assessment import (
+    AssessmentsForExperienceRequest,
+    AssessmentsForFeedbackRequest,
+    AssessmentVersionsRequest,
+    DeleteExperienceAssessmentsRequest,
+    GetAssessmentRequest,
+    GetDecisionRequest,
+    UpdateAssessmentRequest,
+)
+from feedback_manager.storage.experience import (
+    DeleteExperienceRequest,
+    ExperienceVersionsRequest,
+    GetExperienceRequest,
+    QueryExperiencesRequest,
+    UpdateExperienceRequest,
+)
+from feedback_manager.storage.payload import PayloadRequest, WritePayloadRequest
+
 try:
     from psycopg import errors, sql
     from psycopg_pool import AsyncConnectionPool
@@ -70,7 +88,6 @@ from feedback_manager.storage.payload import (
     PayloadScope,
     PayloadStoreABC,
     PayloadStoreError,
-    _check_key,
     _check_scope,
     _decode,
     _encode,
@@ -85,6 +102,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from psycopg import AsyncConnection
+
+    from feedback_manager.contracts.changes import ReadChangesRequest
 
 _PREFIX = re.compile(r"[a-z_][a-z0-9_]{0,39}")
 
@@ -249,16 +268,15 @@ class PostgresPayloadStore(_PostgresStore, PayloadStoreABC):
         super().__init__(pool, table_prefix=table_prefix)
         self._codec = codec
 
-    async def write(
-        self,
-        scope: PayloadScope,
-        data: bytes,
-        *,
-        content_type: str,
-        serialization_version: str,
-        payload_id: UUID | None = None,
-    ) -> PayloadMetadata:
+    async def write(self, request: WritePayloadRequest) -> PayloadMetadata:
         """Write one payload, deduplicating identical writes by scope and ID."""
+        scope, data, content_type, serialization_version, payload_id = (
+            request.scope,
+            request.data,
+            request.content_type,
+            request.serialization_version,
+            request.payload_id,
+        )
         record = await _prepare(
             scope,
             data,
@@ -287,18 +305,21 @@ class PostgresPayloadStore(_PostgresStore, PayloadStoreABC):
 
         return await self._transaction(insert)
 
-    async def read(self, scope: PayloadScope, payload_id: UUID) -> bytes:
+    async def read(self, request: PayloadRequest) -> bytes:
         """Read logical bytes and verify their size and digest."""
+        scope, payload_id = request.scope, request.payload_id
         record, encoded = await self._get(scope, payload_id)
         return await _decode(self._codec, record, encoded)
 
-    async def metadata(self, scope: PayloadScope, payload_id: UUID) -> PayloadMetadata:
+    async def metadata(self, request: PayloadRequest) -> PayloadMetadata:
         """Return the scoped payload metadata."""
+        scope, payload_id = request.scope, request.payload_id
         return (await self._get(scope, payload_id))[0]
 
-    async def delete(self, scope: PayloadScope, payload_id: UUID) -> bool:
+    async def delete(self, request: PayloadRequest) -> bool:
         """Delete the payload only from the supplied scope."""
-        key = _row_key(_check_key(scope, payload_id), payload_id)
+        scope, payload_id = request.scope, request.payload_id
+        key = _row_key(_check_scope(scope), payload_id)
 
         async def delete(connection: AsyncConnection[Any]) -> bool:
             cursor = await connection.execute(
@@ -310,7 +331,7 @@ class PostgresPayloadStore(_PostgresStore, PayloadStoreABC):
         return await self._transaction(delete)
 
     async def _get(self, scope: PayloadScope, payload_id: UUID) -> tuple[PayloadMetadata, bytes]:
-        key = _row_key(_check_key(scope, payload_id), payload_id)
+        key = _row_key(_check_scope(scope), payload_id)
         record = await self._transaction(lambda connection: self._fetch(connection, key))
         if record is None:
             raise PayloadNotFoundError("payload not found in the requested scope")
@@ -382,10 +403,9 @@ class PostgresExperienceRepository(_PostgresStore, ExperienceRepositoryABC):
 
         return await self._transaction(create)
 
-    async def update(
-        self, experience: ExecutionExperience, *, expected_version: int
-    ) -> ExecutionExperience:
+    async def update(self, request: UpdateExperienceRequest) -> ExecutionExperience:
         """Atomically append the next version if the expected version is current."""
+        experience, expected_version = request.experience, request.expected_version
         _positive_integer(expected_version, "expected_version")
         snapshot = _copy_experience(experience)
         scope = payload_scope_key(snapshot.scope)
@@ -410,27 +430,25 @@ class PostgresExperienceRepository(_PostgresStore, ExperienceRepositoryABC):
 
         return await self._transaction(update)
 
-    async def get(
-        self, scope: PayloadScope, experience_id: UUID, *, version: int | None = None
-    ) -> ExecutionExperience:
+    async def get(self, request: GetExperienceRequest) -> ExecutionExperience:
         """Read a scoped version."""
-        key = _scope_key(scope, experience_id)
+        scope, experience_id, version = request.scope, request.experience_id, request.version
+        key = _scope_key(scope)
         if version is not None:
             _positive_integer(version, "version")
         return await self._transaction(
             lambda connection: self._version(connection, key, experience_id, version)
         )
 
-    async def versions(
-        self,
-        scope: PayloadScope,
-        experience_id: UUID,
-        *,
-        after_version: int = 0,
-        limit: int = 50,
-    ) -> Sequence[ExecutionExperience]:
+    async def versions(self, request: ExperienceVersionsRequest) -> Sequence[ExecutionExperience]:
         """Read a bounded page of the scoped version history."""
-        key = _scope_key(scope, experience_id)
+        scope, experience_id, after_version, limit = (
+            request.scope,
+            request.experience_id,
+            request.after_version,
+            request.limit,
+        )
+        key = _scope_key(scope)
         _check_after_version(after_version)
         _page_limit(limit)
 
@@ -449,14 +467,11 @@ class PostgresExperienceRepository(_PostgresStore, ExperienceRepositoryABC):
 
         return await self._transaction(versions)
 
-    async def query(
-        self, scope: PayloadScope, *, limit: int = 50, cursor: UUID | None = None
-    ) -> ExperiencePage:
+    async def query(self, request: QueryExperiencesRequest) -> ExperiencePage:
         """Read a bounded insertion-order page of current versions."""
+        scope, limit, cursor = request.scope, request.limit, request.cursor
         key = payload_scope_key(_check_scope(scope))
         _page_limit(limit)
-        if cursor is not None and not isinstance(cursor, UUID):
-            raise LearningValidationError("experience cursor must be a UUID")
 
         async def query(connection: AsyncConnection[Any]) -> ExperiencePage:
             position = 0
@@ -487,9 +502,10 @@ class PostgresExperienceRepository(_PostgresStore, ExperienceRepositoryABC):
 
         return await self._transaction(query)
 
-    async def delete(self, scope: PayloadScope, experience_id: UUID) -> bool:
+    async def delete(self, request: DeleteExperienceRequest) -> bool:
         """Atomically delete every scoped version of the experience."""
-        key = _scope_key(scope, experience_id)
+        scope, experience_id = request.scope, request.experience_id
+        key = _scope_key(scope)
 
         async def delete(connection: AsyncConnection[Any]) -> bool:
             # Deleting the current row first waits for a concurrent update, so the
@@ -609,10 +625,9 @@ class PostgresAssessmentRepository(_PostgresStore, AssessmentRepositoryABC):
 
         return await self._transaction(create)
 
-    async def update(
-        self, assessment: FeedbackAssessment, *, expected_version: int
-    ) -> FeedbackAssessment:
+    async def update(self, request: UpdateAssessmentRequest) -> FeedbackAssessment:
         """Atomically append the next version if the expected version is current."""
+        assessment, expected_version = request.assessment, request.expected_version
         _positive_integer(expected_version, "expected_version")
         snapshot = _copy_assessment(assessment)
         scope = payload_scope_key(snapshot.scope)
@@ -637,27 +652,25 @@ class PostgresAssessmentRepository(_PostgresStore, AssessmentRepositoryABC):
 
         return await self._transaction(update)
 
-    async def get(
-        self, scope: PayloadScope, assessment_id: UUID, *, version: int | None = None
-    ) -> FeedbackAssessment:
+    async def get(self, request: GetAssessmentRequest) -> FeedbackAssessment:
         """Read a scoped version."""
-        key = _scope_key(scope, assessment_id)
+        scope, assessment_id, version = request.scope, request.assessment_id, request.version
+        key = _scope_key(scope)
         if version is not None:
             _positive_integer(version, "version")
         return await self._transaction(
             lambda connection: self._version(connection, key, assessment_id, version)
         )
 
-    async def versions(
-        self,
-        scope: PayloadScope,
-        assessment_id: UUID,
-        *,
-        after_version: int = 0,
-        limit: int = 50,
-    ) -> Sequence[FeedbackAssessment]:
+    async def versions(self, request: AssessmentVersionsRequest) -> Sequence[FeedbackAssessment]:
         """Read a bounded page of the scoped version history."""
-        key = _scope_key(scope, assessment_id)
+        scope, assessment_id, after_version, limit = (
+            request.scope,
+            request.assessment_id,
+            request.after_version,
+            request.limit,
+        )
+        key = _scope_key(scope)
         _check_after_version(after_version)
         _page_limit(limit)
 
@@ -676,21 +689,24 @@ class PostgresAssessmentRepository(_PostgresStore, AssessmentRepositoryABC):
 
         return await self._transaction(versions)
 
-    async def for_feedback(
-        self, scope: PayloadScope, feedback_id: UUID, *, limit: int = 50, cursor: UUID | None = None
-    ) -> AssessmentPage:
+    async def for_feedback(self, request: AssessmentsForFeedbackRequest) -> AssessmentPage:
         """Read a scoped insertion-order page for one feedback."""
+        scope, feedback_id, limit, cursor = (
+            request.scope,
+            request.feedback_id,
+            request.limit,
+            request.cursor,
+        )
         return await self._page(scope, "feedback_id", feedback_id, limit, cursor)
 
-    async def for_experience(
-        self,
-        scope: PayloadScope,
-        experience_id: UUID,
-        *,
-        limit: int = 50,
-        cursor: UUID | None = None,
-    ) -> AssessmentPage:
+    async def for_experience(self, request: AssessmentsForExperienceRequest) -> AssessmentPage:
         """Read a scoped insertion-order page for one experience."""
+        scope, experience_id, limit, cursor = (
+            request.scope,
+            request.experience_id,
+            request.limit,
+            request.cursor,
+        )
         return await self._page(scope, "experience_id", experience_id, limit, cursor)
 
     async def decide(self, decision: LearningDecision) -> LearningDecision:
@@ -739,11 +755,14 @@ class PostgresAssessmentRepository(_PostgresStore, AssessmentRepositoryABC):
 
         return await self._transaction(decide)
 
-    async def decision(
-        self, scope: PayloadScope, assessment_id: UUID, *, assessment_version: int
-    ) -> LearningDecision | None:
+    async def decision(self, request: GetDecisionRequest) -> LearningDecision | None:
         """Read a decision for a scoped assessment version."""
-        key = _scope_key(scope, assessment_id)
+        scope, assessment_id, assessment_version = (
+            request.scope,
+            request.assessment_id,
+            request.assessment_version,
+        )
+        key = _scope_key(scope)
         _positive_integer(assessment_version, "assessment_version")
 
         async def decision(connection: AsyncConnection[Any]) -> LearningDecision | None:
@@ -760,10 +779,9 @@ class PostgresAssessmentRepository(_PostgresStore, AssessmentRepositoryABC):
 
         return await self._transaction(decision)
 
-    async def decision_changes(
-        self, *, after: str | None = None, limit: int = 100
-    ) -> DecisionChangePage:
+    async def decision_changes(self, request: ReadChangesRequest) -> DecisionChangePage:
         """Read decisions in commit order across all scopes."""
+        after, limit = request.after, request.limit
         position = _feed_position(after)
         _page_limit(limit)
 
@@ -790,10 +808,11 @@ class PostgresAssessmentRepository(_PostgresStore, AssessmentRepositoryABC):
         return await self._transaction(changes)
 
     async def delete_for_experience(
-        self, scope: PayloadScope, experience_id: UUID
+        self, request: DeleteExperienceAssessmentsRequest
     ) -> AssessmentDeletion:
         """Atomically delete the experience's scoped assessments and decisions."""
-        key = _scope_key(scope, experience_id)
+        scope, experience_id = request.scope, request.experience_id
+        key = _scope_key(scope)
 
         async def delete(connection: AsyncConnection[Any]) -> AssessmentDeletion:
             identifiers = [
@@ -845,10 +864,8 @@ class PostgresAssessmentRepository(_PostgresStore, AssessmentRepositoryABC):
     async def _page(
         self, scope: PayloadScope, column: str, value: UUID, limit: int, cursor: UUID | None
     ) -> AssessmentPage:
-        key = _scope_key(scope, value)
+        key = _scope_key(scope)
         _page_limit(limit)
-        if cursor is not None and not isinstance(cursor, UUID):
-            raise LearningValidationError("assessment cursor must be a UUID")
         field = sql.Identifier(column)
 
         async def query(connection: AsyncConnection[Any]) -> AssessmentPage:
@@ -915,11 +932,8 @@ class PostgresAssessmentRepository(_PostgresStore, AssessmentRepositoryABC):
         return _assessment(scope, identifier, *row)
 
 
-def _scope_key(scope: PayloadScope, identifier: UUID) -> str:
-    scope = _check_scope(scope)
-    if not isinstance(identifier, UUID):
-        raise TypeError("identifier must be a UUID")
-    return payload_scope_key(scope)
+def _scope_key(scope: PayloadScope) -> str:
+    return payload_scope_key(_check_scope(scope))
 
 
 def _experience(scope: str, identifier: UUID, version: int, document: str) -> ExecutionExperience:

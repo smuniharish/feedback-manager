@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from feedback_manager._logging import get_logger
 from feedback_manager.api.requests import FeedbackIdRequest
+from feedback_manager.contracts.changes import ReadChangesRequest
 from feedback_manager.contracts.subscriber import FeedbackSubscriber
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.learning.errors import (
@@ -28,7 +29,17 @@ from feedback_manager.learning.errors import (
     LearningValidationError,
     UnsupportedCapabilityError,
 )
-from feedback_manager.learning.jobs import LearningJob, LearningJobStatus, LearningLeaseLostError
+from feedback_manager.learning.jobs import (
+    ClaimJobsRequest,
+    CompleteJobRequest,
+    DeadLetterJobRequest,
+    LearningJob,
+    LearningJobStatus,
+    LearningLeaseLostError,
+    ListJobsRequest,
+    RetryJobRequest,
+    SaveCheckpointRequest,
+)
 from feedback_manager.learning.models import ArtifactScope, ScopeVisibility
 from feedback_manager.learning.requests import (
     AssessmentJobRequest,
@@ -36,7 +47,11 @@ from feedback_manager.learning.requests import (
     LearnerStartRequest,
     VerifyAssessmentRequest,
 )
-from feedback_manager.learning.signals import ExtractionDisposition, LearningSignalExtractor
+from feedback_manager.learning.signals import (
+    ExtractionDisposition,
+    ExtractSignalRequest,
+    LearningSignalExtractor,
+)
 from feedback_manager.observability.operations import operation
 from feedback_manager.storage.payload import PayloadScope
 
@@ -374,7 +389,9 @@ class BackgroundLearner(FeedbackSubscriber):
 
     async def replay_dead_letters(self, *, limit: int = 100) -> int:
         """Return up to ``limit`` dead-lettered jobs to the queue; return how many."""
-        jobs = await self.store.list(status=LearningJobStatus.DEAD_LETTERED, limit=limit)
+        jobs = await self.store.list(
+            ListJobsRequest(status=LearningJobStatus.DEAD_LETTERED, limit=limit)
+        )
         for job in jobs:
             await self.store.requeue(job.job_id)
         if jobs:
@@ -397,7 +414,9 @@ class BackgroundLearner(FeedbackSubscriber):
             cursor = await self.store.checkpoint(self.checkpoint_key)
             before = self.stats.enqueued
             for _ in range(max_pages):
-                page = await self.change_source.read_changes(after=cursor, limit=self.batch_size)
+                page = await self.change_source.read_changes(
+                    ReadChangesRequest(after=cursor, limit=self.batch_size)
+                )
                 if (
                     len(page.events) > self.batch_size
                     or (page.events and (page.cursor is None or page.cursor == cursor))
@@ -408,7 +427,9 @@ class BackgroundLearner(FeedbackSubscriber):
                 for event in page.events:
                     await self.enqueue(event)
                 if page.cursor is not None:
-                    await self.store.save_checkpoint(self.checkpoint_key, page.cursor)
+                    await self.store.save_checkpoint(
+                        SaveCheckpointRequest(source=self.checkpoint_key, cursor=page.cursor)
+                    )
                 cursor = page.cursor
                 if not page.has_more:
                     break
@@ -431,7 +452,9 @@ class BackgroundLearner(FeedbackSubscriber):
             cursor = await self.store.checkpoint(key)
             before = self.stats.enqueued
             for _ in range(max_pages):
-                page = await assessments.decision_changes(after=cursor, limit=self.batch_size)
+                page = await assessments.decision_changes(
+                    ReadChangesRequest(after=cursor, limit=self.batch_size)
+                )
                 if (
                     len(page.changes) > self.batch_size
                     or (page.changes and page.cursor in (None, cursor))
@@ -458,7 +481,9 @@ class BackgroundLearner(FeedbackSubscriber):
                             error_type=type(error).__name__,
                         )
                 if page.changes and page.cursor is not None:
-                    await self.store.save_checkpoint(key, page.cursor)
+                    await self.store.save_checkpoint(
+                        SaveCheckpointRequest(source=key, cursor=page.cursor)
+                    )
                     cursor = page.cursor
                 if not page.has_more:
                     break
@@ -469,7 +494,9 @@ class BackgroundLearner(FeedbackSubscriber):
         async with self._processing:
             count = 0
             for _ in range(self.batch_size):
-                jobs = await self.store.claim(limit=1, lease=self.lease, now=self._clock())
+                jobs = await self.store.claim(
+                    ClaimJobsRequest(limit=1, lease=self.lease, now=self._clock())
+                )
                 if not jobs:
                     break
                 await self._process(jobs[0])
@@ -501,7 +528,9 @@ class BackgroundLearner(FeedbackSubscriber):
                 self._lease_lost(job)
         else:
             try:
-                await self.store.complete(job.job_id, attempt=job.attempts)
+                await self.store.complete(
+                    CompleteJobRequest(job_id=job.job_id, attempt=job.attempts)
+                )
             except LearningLeaseLostError:
                 self._lease_lost(job)
             else:
@@ -527,7 +556,9 @@ class BackgroundLearner(FeedbackSubscriber):
         if job.assessment_id is None or job.assessment_version is None:
             self.stats.ignored += 1
             return
-        extraction = self.extractor.extract(feedback, scope=job.scope)
+        extraction = self.extractor.extract(
+            ExtractSignalRequest(feedback=feedback, scope=job.scope)
+        )
         if extraction.disposition is ExtractionDisposition.EXTRACTED:
             assert extraction.signal is not None
             signal = extraction.signal
@@ -547,7 +578,9 @@ class BackgroundLearner(FeedbackSubscriber):
         self.stats.errors[name] = self.stats.errors.get(name, 0) + 1
         error = name
         if isinstance(exc, _PERMANENT_ERRORS) or job.retry_attempt >= self.retry.max_attempts:
-            await self.store.dead_letter(job.job_id, attempt=job.attempts, error=error)
+            await self.store.dead_letter(
+                DeadLetterJobRequest(job_id=job.job_id, attempt=job.attempts, error=error)
+            )
             self.stats.dead_lettered += 1
             _logger.warning(
                 "learning job dead-lettered",
@@ -559,7 +592,9 @@ class BackgroundLearner(FeedbackSubscriber):
             return
         available_at = self._clock() + self.retry.delay(job.retry_attempt)
         await self.store.retry(
-            job.job_id, attempt=job.attempts, error=error, available_at=available_at
+            RetryJobRequest(
+                job_id=job.job_id, attempt=job.attempts, error=error, available_at=available_at
+            )
         )
         self.stats.retried += 1
         _logger.info(

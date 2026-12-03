@@ -21,6 +21,7 @@ from feedback_manager import (
     SubmitFeedbackRequest,
 )
 from feedback_manager.assessment import (
+    AssessFeedbackRequest,
     AssessmentEvidence,
     AssessmentStatus,
     ConservativeFeedbackCritic,
@@ -125,7 +126,7 @@ async def correct(manager: FeedbackManager, *run_ids: str) -> None:
             experience_version=support.version,
         )
         finding = await ConservativeFeedbackCritic().assess(
-            event, experience, supporting=(evidence,)
+            AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
         )
         # This synthetic fixture stands in for independent human assessment.
         assessment = await verifier.assessments.create(

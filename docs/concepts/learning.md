@@ -79,10 +79,27 @@ RetrievalLoom's NLI features are not an assessment.
 
 `AssessmentVerifier` checks supporting and contradictory evidence alike: each
 cited experience must exist in the authenticated scope at the exact version
-and content digest, keep its feedback link, and, when a payload store is
-configured, keep every referenced payload. If any of these change, the
+and content digest and keep its feedback link. If any of these change, the
 assessment stops authorizing learning until it is reassessed and decided
-again. Feedback recorded before assessments existed goes through
+again.
+
+Payloads referenced by the experience or the assessment are verified byte for
+byte: the verifier reads each payload and checks its size and SHA-256 digest
+against the reference with `verify_payload`, and the stored metadata must equal
+the reference. Matching metadata alone is never enough. Verification fails
+closed:
+
+| Situation | Result |
+|---|---|
+| No payload references | Nothing to verify; the other checks decide. |
+| Every referenced payload reads back and matches | Eligible, if the other checks pass. |
+| A payload no longer exists | Ineligible: `experience_payload_missing` or `assessment_payload_missing`. |
+| Changed bytes, wrong size or digest, or changed metadata | Ineligible: `..._payload_corrupted`. |
+| References exist but no payload store is configured | Ineligible: `..._payload_unverifiable`. |
+| The store raises any other error | The error propagates and nothing is marked verified, so the check can be retried. |
+
+One invalid reference among several is enough to make the evidence ineligible.
+Reasons never include payload contents. Feedback recorded before assessments existed goes through
 [legacy reassessment](../how-to/legacy-reassessment.md); it is never learned
 from implicitly. See [execution experiences](../how-to/experiences.md).
 
@@ -117,6 +134,12 @@ storage pass RetrievalLoom's native `EngineSetup` (components and resources) to
 `RetrievalLoomRetriever(repository, setup=...)`, or inject an engine they own
 with `engine=`. LanceDB vectors and LadybugDB graphs plug in as RetrievalLoom
 components.
+
+`RetrievalLoomRetriever` is the only owner of the RetrievalLoom engine.
+`RetrievalLoomExperienceRetriever(experiences, retriever=loom)` takes that
+retriever, not an engine, and opens the same engine through
+`loom.open_engine()`; experiences live in their own collection. There is no
+second, fallback or independently created engine.
 
 See [background learning](../how-to/background-learning.md),
 [RetrievalLoom retrieval](../how-to/hybrid-retrieval.md) and

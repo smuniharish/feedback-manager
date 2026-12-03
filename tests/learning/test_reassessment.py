@@ -10,6 +10,7 @@ import pytest
 
 from feedback_manager import FeedbackManager, FeedbackStatus
 from feedback_manager.assessment import (
+    AssessFeedbackRequest,
     AssessmentEvidence,
     AssessmentStatus,
     ConservativeFeedbackCritic,
@@ -17,6 +18,7 @@ from feedback_manager.assessment import (
     FeedbackCritic,
     LearningDecision,
 )
+from feedback_manager.contracts.store import TransitionFeedbackRequest
 from feedback_manager.core.context import ExecutionContext
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.targets import FeedbackTarget
@@ -35,7 +37,12 @@ from feedback_manager.learning import (
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.errors import LearningScopeError, LearningValidationError
-from feedback_manager.learning.reassessment import EvidenceFinder
+from feedback_manager.learning.jobs import SaveCheckpointRequest
+from feedback_manager.learning.reassessment import (
+    EvidenceFinder,
+    FindEvidenceRequest,
+    LocateExperienceRequest,
+)
 from feedback_manager.learning.worker import BackgroundLearner
 from feedback_manager.recording import (
     CompleteExecutionRequest,
@@ -50,11 +57,15 @@ from feedback_manager.storage import InMemoryFeedbackStore
 from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
 from feedback_manager.storage.assessment import (
     AssessmentConflictError,
+    AssessmentsForFeedbackRequest,
     InMemoryAssessmentRepository,
 )
 from feedback_manager.storage.experience import (
+    DeleteExperienceRequest,
     ExperienceConflictError,
+    GetExperienceRequest,
     InMemoryExperienceRepository,
+    QueryExperiencesRequest,
 )
 from feedback_manager.storage.payload import InMemoryPayloadStore, PayloadScope
 
@@ -66,9 +77,20 @@ _DEFAULT: Any = object()
 class EvidenceCritic(FeedbackCritic):
     """A domain critic that finds feedback supported when similar runs agree."""
 
-    async def assess(self, feedback, experience, *, supporting=(), contradictory=()):
+    async def assess(self, request: AssessFeedbackRequest):
+        feedback, experience, supporting, contradictory = (
+            request.feedback,
+            request.experience,
+            request.supporting,
+            request.contradictory,
+        )
         result = await ConservativeFeedbackCritic().assess(
-            feedback, experience, supporting=supporting, contradictory=contradictory
+            AssessFeedbackRequest(
+                feedback=feedback,
+                experience=experience,
+                supporting=supporting,
+                contradictory=contradictory,
+            )
         )
         status = AssessmentStatus.SUPPORTED if supporting else AssessmentStatus.REVIEW_REQUIRED
         return result.model_copy(update={"status": status})
@@ -186,7 +208,11 @@ class World:
         )
 
     async def only_assessment(self, event: FeedbackEvent) -> FeedbackAssessment:
-        (assessment,) = (await self.assessments.for_feedback(SCOPE, event.feedback_id)).assessments
+        (assessment,) = (
+            await self.assessments.for_feedback(
+                AssessmentsForFeedbackRequest(scope=SCOPE, feedback_id=event.feedback_id)
+            )
+        ).assessments
         return assessment
 
 
@@ -236,7 +262,12 @@ async def test_legacy_feedback_is_assessed_with_retrieved_evidence_not_auto_acce
         "experience_not_found": 1,
     }
     assessment = await world.only_assessment(event)
-    peers = {item.execution_id: item for item in (await world.experiences.query(SCOPE)).experiences}
+    peers = {
+        item.execution_id: item
+        for item in (
+            await world.experiences.query(QueryExperiencesRequest(scope=SCOPE))
+        ).experiences
+    }
     assert [item.experience_id for item in assessment.supporting_evidence] == [
         peers["peer-bad"].experience_id
     ]
@@ -270,7 +301,11 @@ async def test_rejected_and_unlearnable_accepted_assessments_are_reported() -> N
     accepted = await other.only_assessment(second)
     await other.decide(accepted)
     await other.store.transition(
-        second.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        TransitionFeedbackRequest(
+            feedback_id=second.feedback_id,
+            status=FeedbackStatus.ACKNOWLEDGED,
+            expected=FeedbackStatus.RECEIVED,
+        )
     )
     report = await other.workflow(learner=other.learner).run(
         ReassessLegacyRequest(restart=True, reassess_stale=False)
@@ -312,7 +347,9 @@ async def test_changed_sources_are_reassessed_and_stale_acceptance_stops_authori
 
     await world.decide(current)
     (cited,) = current.contradictory_evidence
-    await world.experiences.delete(SCOPE, cited.experience_id)
+    await world.experiences.delete(
+        DeleteExperienceRequest(scope=SCOPE, experience_id=cited.experience_id)
+    )
     assert (await world.workflow().run(ReassessLegacyRequest(restart=True))).reassessed == 1
     revised = await world.only_assessment(event)
     peer = next(iter(revised.supporting_evidence))
@@ -328,7 +365,11 @@ async def test_feedback_snapshot_changes_trigger_reassessment() -> None:
     world, event = await populated()
     await world.workflow().run(ReassessLegacyRequest())
     await world.store.transition(
-        event.feedback_id, FeedbackStatus.ACKNOWLEDGED, expected=FeedbackStatus.RECEIVED
+        TransitionFeedbackRequest(
+            feedback_id=event.feedback_id,
+            status=FeedbackStatus.ACKNOWLEDGED,
+            expected=FeedbackStatus.RECEIVED,
+        )
     )
     assert (await world.workflow().run(ReassessLegacyRequest(restart=True))).reassessed == 1
     with patch(
@@ -368,11 +409,15 @@ async def test_checkpoint_resumes_after_restart_without_skipping_equal_timestamp
     second = await workflow(jobs).run(ReassessLegacyRequest(batch_size=2, max_batches=10))
     assert (second.discovered, second.quarantined, second.finished) == (3, 3, True)
     assert (await workflow(jobs).run(ReassessLegacyRequest())).discovered == 0
-    await jobs.save_checkpoint("legacy-reassessment", "not json")
+    await jobs.save_checkpoint(
+        SaveCheckpointRequest(source="legacy-reassessment", cursor="not json")
+    )
     with pytest.raises(LearningValidationError, match="checkpoint"):
         await workflow(jobs).run(ReassessLegacyRequest())
     await jobs.save_checkpoint(
-        "legacy-reassessment", '{"after": "2025-01-01T00:00:00", "seen": []}'
+        SaveCheckpointRequest(
+            source="legacy-reassessment", cursor='{"after": "2025-01-01T00:00:00", "seen": []}'
+        )
     )
     with pytest.raises(LearningValidationError, match="checkpoint"):
         await workflow(jobs).run(ReassessLegacyRequest())
@@ -381,12 +426,15 @@ async def test_checkpoint_resumes_after_restart_without_skipping_equal_timestamp
 
 async def test_critic_failures_and_invalid_output_are_counted_not_stored() -> None:
     class Failing(FeedbackCritic):
-        async def assess(self, feedback, experience, *, supporting=(), contradictory=()):
+        async def assess(self, request: AssessFeedbackRequest):
             raise LearningValidationError("cannot assess")
 
     class Wrong(FeedbackCritic):
-        async def assess(self, feedback, experience, *, supporting=(), contradictory=()):
-            result = await EvidenceCritic().assess(feedback, experience)
+        async def assess(self, request: AssessFeedbackRequest):
+            feedback, experience = request.feedback, request.experience
+            result = await EvidenceCritic().assess(
+                AssessFeedbackRequest(feedback=feedback, experience=experience)
+            )
             return result.model_copy(update={"experience_version": experience.version + 1})
 
     world, event = await populated()
@@ -397,7 +445,11 @@ async def test_critic_failures_and_invalid_output_are_counted_not_stored() -> No
     )
     wrong = await world.workflow(critic=Wrong()).run(ReassessLegacyRequest(restart=True))
     assert wrong.reasons == {"critic_output_invalid": 1}
-    assert not (await world.assessments.for_feedback(SCOPE, event.feedback_id)).assessments
+    assert not (
+        await world.assessments.for_feedback(
+            AssessmentsForFeedbackRequest(scope=SCOPE, feedback_id=event.feedback_id)
+        )
+    ).assessments
     with pytest.raises(TypeError):
         world.workflow(critic=cast("Any", object()))
 
@@ -410,10 +462,12 @@ async def test_sources_and_evidence_finders_are_scope_checked() -> None:
         def __init__(self, experience) -> None:
             self.experience = experience
 
-        async def locate(self, feedback, scope, execution_id):
+        async def locate(self, request: LocateExperienceRequest):
             return self.experience
 
-    archived = (await reconstructed.experiences.query(SCOPE)).experiences[0]
+    archived = (
+        await reconstructed.experiences.query(QueryExperiencesRequest(scope=SCOPE))
+    ).experiences[0]
     archived = archived.model_copy(
         update={"experience_id": uuid4(), "execution_id": "run", "version": 1}
     )
@@ -425,7 +479,12 @@ async def test_sources_and_evidence_finders_are_scope_checked() -> None:
         ReassessLegacyRequest()
     )
     assert report.assessed == 1
-    assert await world.experiences.get(SCOPE, archived.experience_id) == archived
+    assert (
+        await world.experiences.get(
+            GetExperienceRequest(scope=SCOPE, experience_id=archived.experience_id)
+        )
+        == archived
+    )
 
     with patch.object(world.experiences, "create", side_effect=ExperienceConflictError("raced")):
         racing = archived.model_copy(update={"experience_id": uuid4()})
@@ -441,7 +500,8 @@ async def test_sources_and_evidence_finders_are_scope_checked() -> None:
         )
 
     class Foreign(EvidenceFinder):
-        async def find(self, feedback, experience):
+        async def find(self, request: FindEvidenceRequest):
+            experience = request.experience
             other = PayloadScope(tenant_id="other", namespace="app", agent_id="agent")
             cited = AssessmentEvidence.from_experience(experience)
             return FoundEvidence(contradictory=(cited.model_copy(update={"scope": other}),))
@@ -486,7 +546,7 @@ async def test_request_and_finder_bounds_are_validated() -> None:
         RetrievalLoomEvidenceFinder(world.retriever, limit=0)
 
     class Flooding(EvidenceFinder):
-        async def find(self, feedback, experience):
+        async def find(self, request: FindEvidenceRequest):
             item = FoundEvidence().supporting
             return FoundEvidence(supporting=item * 0 + tuple([None] * 101))  # type: ignore[list-item]
 
@@ -514,12 +574,15 @@ async def test_run_targets_identify_executions_and_foreign_hits_are_ignored() ->
 
     run = experience_for(world, "run")
     with patch.object(world.retriever, "retrieve", side_effect=foreign_hits):
-        assert await finder.find(event, await run) == FoundEvidence()
+        assert (
+            await finder.find(FindEvidenceRequest(feedback=event, experience=await run))
+            == FoundEvidence()
+        )
     await world.store.create(event)
     report = await world.workflow().run(ReassessLegacyRequest())
     assert report.assessed == 2
 
 
 async def experience_for(world: World, execution_id: str):
-    page = await world.experiences.query(SCOPE)
+    page = await world.experiences.query(QueryExperiencesRequest(scope=SCOPE))
     return next(item for item in page.experiences if item.execution_id == execution_id)

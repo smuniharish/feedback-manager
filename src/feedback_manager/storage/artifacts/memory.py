@@ -13,13 +13,20 @@ from feedback_manager.learning.errors import (
 )
 from feedback_manager.learning.models import ArtifactStatus, LearnedArtifact
 from feedback_manager.learning.scope import is_applicable
-from feedback_manager.storage.artifacts.base import ArtifactPage, ArtifactQuery, ArtifactRepository
+from feedback_manager.storage.artifacts.base import (
+    ArtifactPage,
+    ArtifactQuery,
+    ArtifactRepository,
+    ArtifactVersionsRequest,
+    GetArtifactRequest,
+    GetArtifactsRequest,
+    UpdateArtifactRequest,
+)
 from feedback_manager.storage.artifacts.validation import validate_update
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from feedback_manager.learning.models import TenantScope
 
 type _ScopeKey = tuple[str, str]
 
@@ -64,8 +71,9 @@ class InMemoryArtifactRepository(ArtifactRepository):
             artifacts[snapshot.artifact_id] = [snapshot]
             return _copy(snapshot)
 
-    async def update(self, artifact: LearnedArtifact, *, expected_version: int) -> LearnedArtifact:
+    async def update(self, request: UpdateArtifactRequest) -> LearnedArtifact:
         """Append a validated snapshot using optimistic concurrency control."""
+        artifact, expected_version = request.artifact, request.expected_version
         if (
             isinstance(expected_version, bool)
             or not isinstance(expected_version, int)
@@ -90,10 +98,9 @@ class InMemoryArtifactRepository(ArtifactRepository):
             history.append(snapshot)
             return _copy(snapshot)
 
-    async def get(
-        self, scope: TenantScope, artifact_id: UUID, *, version: int | None = None
-    ) -> LearnedArtifact:
+    async def get(self, request: GetArtifactRequest) -> LearnedArtifact:
         """Return a scoped version, raising if it does not exist."""
+        scope, artifact_id, version = request.scope, request.artifact_id, request.version
         if version is not None and (
             isinstance(version, bool) or not isinstance(version, int) or version < 1
         ):
@@ -104,10 +111,9 @@ class InMemoryArtifactRepository(ArtifactRepository):
                 raise _not_found(artifact_id)
             return _copy(history[-1] if version is None else history[version - 1])
 
-    async def get_many(
-        self, scope: TenantScope, artifact_ids: Sequence[UUID]
-    ) -> Sequence[LearnedArtifact]:
+    async def get_many(self, request: GetArtifactsRequest) -> Sequence[LearnedArtifact]:
         """Return current artifacts in input order, rejecting any missing ID."""
+        scope, artifact_ids = request.scope, request.artifact_ids
         with self._lock:
             artifacts = self._scopes.get((scope.tenant_id, scope.namespace), {})
             results: list[LearnedArtifact] = []
@@ -166,8 +172,9 @@ class InMemoryArtifactRepository(ArtifactRepository):
                 artifacts=page, next_cursor=str(page[-1].artifact_id) if has_more else None
             )
 
-    async def versions(self, scope: TenantScope, artifact_id: UUID) -> Sequence[LearnedArtifact]:
+    async def versions(self, request: ArtifactVersionsRequest) -> Sequence[LearnedArtifact]:
         """Return all scoped versions in ascending order."""
+        scope, artifact_id = request.scope, request.artifact_id
         with self._lock:
             history = self._scopes.get((scope.tenant_id, scope.namespace), {}).get(artifact_id)
             if history is None:

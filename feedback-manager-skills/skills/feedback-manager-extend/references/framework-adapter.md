@@ -25,8 +25,8 @@ control flow, and it holds no state: every method returns a new object.
 
 | Method | Returns | Implement |
 |---|---|---|
-| `context_extractor()` | `ExecutionContextExtractor[Source]` | `extract(source, *, node_id=None, tool_call_id=None, generation_id=None, message_id=None, interrupt_id=None)`: map the framework's run, session, agent, and step identifiers onto `ExecutionContext` (`thread_id`, `run_id`, `agent_id`, `node_id`, ...). Explicit keyword arguments win. |
-| `human_in_the_loop(manager)` | `HumanInTheLoopBridge[Interrupt, Resume]` | `interrupt_id(interrupt)`, `interrupt_value(interrupt)`, `resume_command(response, *, interrupt_id=None)`. The base class implements `request` and `resolve`. |
+| `context_extractor()` | `ExecutionContextExtractor[Source]` | `extract(ExtractContextRequest[Source])`: map `request.source`'s run, session, agent, and step identifiers onto `ExecutionContext` (`thread_id`, `run_id`, `agent_id`, `node_id`, ...). The request's explicit IDs (`node_id`, `tool_call_id`, `generation_id`, `message_id`, `interrupt_id`) win. |
+| `human_in_the_loop(manager)` | `HumanInTheLoopBridge[Interrupt, Resume]` | `interrupt_id(interrupt)`, `interrupt_value(interrupt)`, `resume_command(ResumeCommandRequest)` (`response`, `interrupt_id`). The base class implements `request` and `resolve`. |
 | `context_injector(retriever)` | `LearnedContextInjector[Rendered]` | `render(result)`: wrap `render_learned_context(result)` in the framework's message type. Or return `TextContextInjector(retriever)` for plain text. |
 
 Also set the class attribute `name`, and override `failure_classifier()` when

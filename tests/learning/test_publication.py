@@ -23,6 +23,13 @@ from feedback_manager.learning.assessment_verification import (
 from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.retrieval import DrainIntentsRequest, RetrievalLoomRetriever, RetrievalRequest
 from feedback_manager.storage.artifacts import InMemoryArtifactRepository, ProjectionIntent
+from feedback_manager.storage.artifacts.base import (
+    AcknowledgeProjectionRequest,
+    ArtifactVersionsRequest,
+    GetArtifactRequest,
+    PendingProjectionsRequest,
+    UpdateArtifactRequest,
+)
 from tests.learning._artifacts import active_artifact, next_version
 
 SCOPE = ArtifactScope(tenant_id="tenant", agent_id="alice")
@@ -49,11 +56,13 @@ async def test_atomic_publication_crash_partial_projection_and_reopen(tmp_path):
         )
     )
     artifact = await engine.activate(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
-    intents = await repo.pending_projections(SCOPE)
+    intents = await repo.pending_projections(PendingProjectionsRequest(scope=SCOPE))
     assert len(intents) == 3
     assert [intent.artifact_version for intent in intents] == [5, 6, 7]
-    await repo.acknowledge_projection(FOREIGN, intents[0].intent_id)
-    assert not await repo.pending_projections(FOREIGN)
+    await repo.acknowledge_projection(
+        AcknowledgeProjectionRequest(scope=FOREIGN, intent_id=intents[0].intent_id)
+    )
+    assert not await repo.pending_projections(PendingProjectionsRequest(scope=FOREIGN))
     await repo.close()
 
     # Publication committed, but no projection happened before restart.
@@ -66,7 +75,7 @@ async def test_atomic_publication_crash_partial_projection_and_reopen(tmp_path):
             pytest.raises(OSError, match="interrupted"),
         ):
             await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE))
-        assert len(await repo.pending_projections(SCOPE)) == 3
+        assert len(await repo.pending_projections(PendingProjectionsRequest(scope=SCOPE))) == 3
         assert await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE, limit=1)) == 1
         assert await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE)) == 2
         assert await retriever.drain_intents(DrainIntentsRequest(scope=SCOPE)) == 0
@@ -90,12 +99,24 @@ async def test_atomic_publication_rolls_back_both_history_and_intent(tmp_path):
             patch.object(ProjectionIntent, "for_artifact", side_effect=OSError("interrupted")),
             pytest.raises(OSError, match="interrupted"),
         ):
-            await repo.update_with_projection(updated, expected_version=artifact.version)
-        assert await repo.get(SCOPE, artifact.artifact_id) == artifact
-        assert len(await repo.versions(SCOPE, artifact.artifact_id)) == artifact.version
-        assert not await repo.pending_projections(SCOPE)
+            await repo.update_with_projection(
+                UpdateArtifactRequest(artifact=updated, expected_version=artifact.version)
+            )
+        assert (
+            await repo.get(GetArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
+            == artifact
+        )
+        assert (
+            len(
+                await repo.versions(
+                    ArtifactVersionsRequest(scope=SCOPE, artifact_id=artifact.artifact_id)
+                )
+            )
+            == artifact.version
+        )
+        assert not await repo.pending_projections(PendingProjectionsRequest(scope=SCOPE))
         with pytest.raises(LearningValidationError, match="projection limit"):
-            await repo.pending_projections(SCOPE, limit=0)
+            await repo.pending_projections(PendingProjectionsRequest(scope=SCOPE, limit=0))
     finally:
         await repo.close()
 
@@ -106,9 +127,11 @@ async def test_explicit_capability_and_untrusted_outbox_guards():
         LearningEngine(repo, atomic_publication=True)
     artifact = await active_artifact(repo, SCOPE)
     for operation in (
-        repo.update_with_projection(artifact, expected_version=artifact.version),
-        repo.pending_projections(SCOPE),
-        repo.acknowledge_projection(SCOPE, uuid4()),
+        repo.update_with_projection(
+            UpdateArtifactRequest(artifact=artifact, expected_version=artifact.version)
+        ),
+        repo.pending_projections(PendingProjectionsRequest(scope=SCOPE)),
+        repo.acknowledge_projection(AcknowledgeProjectionRequest(scope=SCOPE, intent_id=uuid4())),
     ):
         with pytest.raises(UnsupportedCapabilityError, match="unavailable"):
             await operation

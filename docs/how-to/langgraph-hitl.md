@@ -46,6 +46,7 @@ from feedback_manager import (
     FeedbackTarget,
     FeedbackTargetType,
     HumanInputRequest,
+    ResumeCommandRequest,
 )
 from feedback_manager.integrations.frameworks.langchain import (
     LangGraphHumanInTheLoopBridge,
@@ -105,12 +106,14 @@ decision.resolution  # {'response': 'approved', 'approved': True}
 ## 4. Resume the graph
 
 ```python
-result = await graph.ainvoke(bridge.resume_command("approved"), config)
+result = await graph.ainvoke(
+    bridge.resume_command(ResumeCommandRequest(response="approved")), config
+)
 ```
 
-`resume_command(response)` builds `Command(resume=response)`. When several
-interrupts are pending at once, resume one with
-`resume_command(response, interrupt_id=pending.id)`.
+`resume_command(ResumeCommandRequest(response=...))` builds
+`Command(resume=response)`. When several interrupts are pending at once, resume
+one with `ResumeCommandRequest(response=..., interrupt_id=pending.id)`.
 
 [Example 02](../examples/basics.md#02-human-in-the-loop-approval) runs these
 steps end to end:

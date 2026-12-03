@@ -26,6 +26,7 @@ from feedback_manager import (
     ProvenanceProvider,
     SubmitFeedbackRequest,
 )
+from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
 from feedback_manager.integrations import (
     LEARNED_CONTEXT_HEADER,
     ExecutionContextExtractor,
@@ -151,7 +152,9 @@ class TestEveryAdapter:
         adapter, _ = adapter_case
 
         context = adapter.context_extractor().extract(
-            None, node_id="node", tool_call_id="call", interrupt_id="int"
+            ExtractContextRequest(
+                source=None, node_id="node", tool_call_id="call", interrupt_id="int"
+            )
         )
 
         assert (context.node_id, context.tool_call_id, context.interrupt_id) == (
@@ -177,7 +180,10 @@ class TestEveryAdapter:
         assert request.execution_context.interrupt_id == "int-1"
         assert resolved.status is FeedbackStatus.RESOLVED
         assert resolved.resolution == {"response": "yes", "approved": True}
-        assert bridge.resume_command("yes", interrupt_id="int-1") is not None
+        assert (
+            bridge.resume_command(ResumeCommandRequest(response="yes", interrupt_id="int-1"))
+            is not None
+        )
 
     async def test_injects_nothing_without_learned_artifacts(
         self, adapter_case: tuple[FrameworkAdapter, Any]
@@ -294,14 +300,16 @@ class TestHumanInTheLoopBridge:
 class TestCustomAdapter:
     def test_reads_execution_context_field_names_from_a_mapping(self) -> None:
         context = CustomContextExtractor().extract(
-            {
-                "tenant_id": "acme",
-                "thread_id": "conv-7",
-                "run_id": uuid4(),
-                "node_id": " ",
-                "unrelated": "ignored",
-            },
-            node_id="planner",
+            ExtractContextRequest(
+                source={
+                    "tenant_id": "acme",
+                    "thread_id": "conv-7",
+                    "run_id": uuid4(),
+                    "node_id": " ",
+                    "unrelated": "ignored",
+                },
+                node_id="planner",
+            )
         )
 
         assert context.tenant_id == "acme"
@@ -310,13 +318,20 @@ class TestCustomAdapter:
         assert context.node_id == "planner"
 
     def test_a_missing_source_gives_an_empty_context(self) -> None:
-        assert CustomContextExtractor().extract(None) == ExecutionContext()
+        assert (
+            CustomContextExtractor().extract(ExtractContextRequest(source=None))
+            == ExecutionContext()
+        )
 
     def test_agents_of_a_multi_agent_system_are_told_apart(self) -> None:
         extractor = CustomContextExtractor()
 
-        planner = extractor.extract({"run_id": "run-7", "agent_id": "planner"})
-        executor = extractor.extract({"run_id": "run-7", "agent_id": "executor"})
+        planner = extractor.extract(
+            ExtractContextRequest(source={"run_id": "run-7", "agent_id": "planner"})
+        )
+        executor = extractor.extract(
+            ExtractContextRequest(source={"run_id": "run-7", "agent_id": "executor"})
+        )
 
         assert (planner.run_id, planner.agent_id) == ("run-7", "planner")
         assert (executor.run_id, executor.agent_id) == ("run-7", "executor")
@@ -324,7 +339,9 @@ class TestCustomAdapter:
     def test_resumes_with_a_plain_value(self) -> None:
         bridge = CustomAgentAdapter().human_in_the_loop(FeedbackManager())
 
-        assert bridge.resume_command("yes", interrupt_id="a") == ResumeValue("yes", "a")
+        assert bridge.resume_command(
+            ResumeCommandRequest(response="yes", interrupt_id="a")
+        ) == ResumeValue("yes", "a")
 
     def test_renders_learned_context_as_text(self) -> None:
         injector = CustomAgentAdapter().context_injector(FixedRetriever(_result()))
@@ -358,8 +375,10 @@ class TestLangChainAdapter:
     def test_resumes_with_a_langgraph_command(self) -> None:
         bridge = LangChainAdapter().human_in_the_loop(FeedbackManager())
 
-        assert bridge.resume_command("yes") == Command(resume="yes")
-        assert bridge.resume_command("yes", interrupt_id="a") == Command(resume={"a": "yes"})
+        assert bridge.resume_command(ResumeCommandRequest(response="yes")) == Command(resume="yes")
+        assert bridge.resume_command(
+            ResumeCommandRequest(response="yes", interrupt_id="a")
+        ) == Command(resume={"a": "yes"})
 
     def test_recognizes_langgraph_control_flow_and_node_errors(self) -> None:
         classifier = LangChainAdapter().failure_classifier()
@@ -372,7 +391,9 @@ class TestLangChainAdapter:
     def test_reads_a_runnable_config(self) -> None:
         config = {"configurable": {"thread_id": "t-1"}, "metadata": {"langgraph_node": "plan"}}
 
-        context = LangChainAdapter().context_extractor().extract(config)
+        context = (
+            LangChainAdapter().context_extractor().extract(ExtractContextRequest(source=config))
+        )
 
         assert (context.thread_id, context.node_id) == ("t-1", "plan")
 
