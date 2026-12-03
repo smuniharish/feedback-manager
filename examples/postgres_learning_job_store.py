@@ -38,12 +38,15 @@ from feedback_manager.learning.jobs import (
     ClaimJobsRequest,
     CompleteJobRequest,
     DeadLetterJobRequest,
+    GetCheckpointRequest,
+    GetLearningJobRequest,
     LearningJob,
     LearningJobNotFoundError,
     LearningJobStatus,
     LearningJobStore,
     LearningLeaseLostError,
     ListJobsRequest,
+    RequeueJobRequest,
     RetryJobRequest,
     SaveCheckpointRequest,
 )
@@ -241,12 +244,12 @@ class PostgresLearningJobStore(LearningJobStore):
         async with self._pool.connection() as connection, connection.transaction():
             return await work(connection)
 
-    async def checkpoint(self, source: str) -> str | None:
+    async def checkpoint(self, request: GetCheckpointRequest) -> str | None:
         """Read the durable position of a change-feed consumer."""
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
                 sql.SQL("SELECT cursor FROM {} WHERE source = %s").format(self._checkpoints),
-                (source,),
+                (request.source,),
             )
             row = await cursor.fetchone()
         return None if row is None else row[0]
@@ -362,20 +365,20 @@ class PostgresLearningJobStore(LearningJobStore):
         job_id, attempt, error = request.job_id, request.attempt, request.error
         return await self._replace(job_id, lambda job: _dead(job, attempt, error))
 
-    async def requeue(self, job_id: UUID) -> LearningJob:
+    async def requeue(self, request: RequeueJobRequest) -> LearningJob:
         """Requeue a dead letter while preserving its fencing counter."""
-        return await self._replace(job_id, _requeued)
+        return await self._replace(request.job_id, _requeued)
 
-    async def get(self, job_id: UUID) -> LearningJob:
+    async def get(self, request: GetLearningJobRequest) -> LearningJob:
         """Read a durable job by ID."""
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
                 sql.SQL("SELECT document FROM {} WHERE job_id = %s").format(self._table),
-                (job_id,),
+                (request.job_id,),
             )
             row = await cursor.fetchone()
         if row is None:
-            raise LearningJobNotFoundError(f"learning job {job_id} not found")
+            raise LearningJobNotFoundError(f"learning job {request.job_id} not found")
         return LearningJob.model_validate(row[0])
 
     async def list(self, request: ListJobsRequest) -> tuple[LearningJob, ...]:

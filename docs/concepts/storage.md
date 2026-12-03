@@ -54,8 +54,8 @@ one event, or `None`.
 | Method | Must |
 |---|---|
 | `create(feedback)` | Store a new event. If an event with the same `idempotency_key` exists, return that event unchanged instead. Raise `FeedbackStoreError` if the `feedback_id` already exists. |
-| `get(feedback_id)` | Return the event, or `None`. |
-| `transition(feedback_id, status, *, expected, resolution=None)` | Atomically move the event from `expected` to `status`: validate the move with `validate_transition`, apply it only if the stored status still equals `expected`, and build the updated event with `FeedbackEvent.with_status`. Return the stored event unchanged when `status == expected`. Raise `FeedbackNotFoundError`, `FeedbackConflictError` if the stored status differs, or `FeedbackLifecycleError` for an illegal move. |
+| `get(GetFeedbackRequest)` | Return the event, or `None`. |
+| `transition(TransitionFeedbackRequest)` | Atomically move the event from `expected` to `status`: validate the move with `validate_transition`, apply it only if the stored status still equals `expected`, and build the updated event with `FeedbackEvent.with_status`. Return the stored event unchanged when `status == expected`. Raise `FeedbackNotFoundError`, `FeedbackConflictError` if the stored status differs, or `FeedbackLifecycleError` for an illegal move. |
 | `query(query)` | Return the matching events in creation order, newest first when `query.newest_first` is set, and at most `query.limit` of them. `query.matches(event)` implements the filters. Make the `idempotency_key` lookup fast: `submit` runs it before processing every submission that has a key. |
 
 Implementations must be safe to call concurrently. The compare-and-set in

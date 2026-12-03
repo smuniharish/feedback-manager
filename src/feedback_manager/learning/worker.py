@@ -33,10 +33,12 @@ from feedback_manager.learning.jobs import (
     ClaimJobsRequest,
     CompleteJobRequest,
     DeadLetterJobRequest,
+    GetCheckpointRequest,
     LearningJob,
     LearningJobStatus,
     LearningLeaseLostError,
     ListJobsRequest,
+    RequeueJobRequest,
     RetryJobRequest,
     SaveCheckpointRequest,
 )
@@ -393,7 +395,7 @@ class BackgroundLearner(FeedbackSubscriber):
             ListJobsRequest(status=LearningJobStatus.DEAD_LETTERED, limit=limit)
         )
         for job in jobs:
-            await self.store.requeue(job.job_id)
+            await self.store.requeue(RequeueJobRequest(job_id=job.job_id))
         if jobs:
             self._wake.set()
         return len(jobs)
@@ -411,7 +413,7 @@ class BackgroundLearner(FeedbackSubscriber):
         if max_pages < 1:
             raise ValueError("max_pages must be positive")
         async with self._recovery:
-            cursor = await self.store.checkpoint(self.checkpoint_key)
+            cursor = await self.store.checkpoint(GetCheckpointRequest(source=self.checkpoint_key))
             before = self.stats.enqueued
             for _ in range(max_pages):
                 page = await self.change_source.read_changes(
@@ -449,7 +451,7 @@ class BackgroundLearner(FeedbackSubscriber):
             raise ValueError("max_pages must be positive")
         key = f"{self.checkpoint_key}:assessment-decisions"
         async with self._recovery:
-            cursor = await self.store.checkpoint(key)
+            cursor = await self.store.checkpoint(GetCheckpointRequest(source=key))
             before = self.stats.enqueued
             for _ in range(max_pages):
                 page = await assessments.decision_changes(

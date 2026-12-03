@@ -11,7 +11,7 @@ from opentelemetry.trace import StatusCode
 from feedback_manager import SubmitFeedbackRequest
 from feedback_manager.learning import ArtifactRequest, ReviewRequest
 from feedback_manager.observability.hooks import ObservabilityEvent
-from feedback_manager.observability.operations import OperationObserver
+from feedback_manager.observability.operations import ObserveOperationRequest, OperationObserver
 from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
 
 
@@ -23,7 +23,7 @@ def test_telemetry_excludes_sensitive_contents_and_cardinality():
     meter = MeterProvider(metric_readers=[reader])
     try:
         sink = OpenTelemetryObservabilitySink(tracer_provider=tracer, meter_provider=meter)
-        assert OperationObserver.observe(sink, "test") is None
+        assert OperationObserver.observe(sink, ObserveOperationRequest(name="test")) is None
         event = ObservabilityEvent(
             name="feedback.failed",
             feedback_id=uuid4(),
@@ -122,7 +122,7 @@ async def test_learning_operation_traces_and_safe_failure_timing():
         assert result.artifacts == (artifact,)
         with (
             pytest.raises(RuntimeError, match="sensitive exception"),
-            sink.observe("unbounded-secret"),
+            sink.observe(ObserveOperationRequest(name="unbounded-secret")),
         ):
             raise RuntimeError("sensitive exception")
         spans = exporter.get_finished_spans()

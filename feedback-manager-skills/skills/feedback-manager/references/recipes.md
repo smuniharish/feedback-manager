@@ -282,24 +282,29 @@ from feedback_manager import (
     FeedbackNotFoundError,
     validate_transition,
 )
-from feedback_manager.contracts import FeedbackStore
+from feedback_manager.contracts import (
+    FeedbackStore,
+    GetFeedbackRequest,
+    TransitionFeedbackRequest,
+)
 
 
 class MyStore(FeedbackStore):
-    async def transition(self, feedback_id, status, *, expected, resolution=None):
-        current = await self.get(feedback_id)  # inside one transaction or row lock
+    async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
+        feedback_id, status, expected = request.feedback_id, request.status, request.expected
+        current = await self.get(GetFeedbackRequest(feedback_id=feedback_id))  # in one transaction
         if current is None:
             raise FeedbackNotFoundError("unknown feedback event", feedback_id=feedback_id)
         if current.status != expected:
             raise FeedbackConflictError("status changed", feedback_id=feedback_id)
         if validate_transition(feedback_id, expected, status).idempotent:
             return current
-        updated = current.with_status(status, resolution=resolution)
+        updated = current.with_status(status, resolution=request.resolution)
         ...  # UPDATE ... WHERE feedback_id = ? AND status = expected
         return updated
 
     # create: INSERT ... ON CONFLICT (idempotency_key) DO NOTHING, then return the stored event
-    # get: SELECT by feedback_id
+    # get: SELECT by request.feedback_id
     # query: WHERE filters, ORDER BY sequence (DESC when newest_first), LIMIT;
     #   index idempotency_key: submit looks it up before processing
 ```

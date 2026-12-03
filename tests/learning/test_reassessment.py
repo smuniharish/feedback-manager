@@ -18,7 +18,7 @@ from feedback_manager.assessment import (
     FeedbackCritic,
     LearningDecision,
 )
-from feedback_manager.contracts.store import TransitionFeedbackRequest
+from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 from feedback_manager.core.context import ExecutionContext
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.targets import FeedbackTarget
@@ -274,7 +274,7 @@ async def test_legacy_feedback_is_assessed_with_retrieved_evidence_not_auto_acce
     assert [item.experience_id for item in assessment.contradictory_evidence] == [
         peers["peer-ok"].experience_id
     ]
-    assert await world.store.get(event.feedback_id) == event
+    assert await world.store.get(GetFeedbackRequest(feedback_id=event.feedback_id)) == event
     assert (await world.workflow().run(ReassessLegacyRequest())).discovered == 0
 
     await world.decide(assessment)

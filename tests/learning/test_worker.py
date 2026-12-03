@@ -27,6 +27,8 @@ from feedback_manager.learning.engine import LearningEngine
 from feedback_manager.learning.jobs import (
     ClaimJobsRequest,
     CompleteJobRequest,
+    GetCheckpointRequest,
+    GetLearningJobRequest,
     InMemoryLearningJobStore,
     LearningJob,
     LearningJobStatus,
@@ -150,7 +152,7 @@ async def test_manual_drain_reconciliation_and_duplicate_jobs():
     assert await learner.reconcile() == 0
     assert await learner.drain() == 1
     assert learner.stats.ignored == learner.stats.succeeded == 1
-    stored = await learner.store.get(job.job_id)
+    stored = await learner.store.get(GetLearningJobRequest(job_id=job.job_id))
     assert stored.status is LearningJobStatus.SUCCEEDED
     await enqueue_accepted(engine, learner, event)
     assert await learner.drain() == 1
@@ -206,7 +208,7 @@ async def test_retry_exhaustion_and_replay():
     with patch.object(engine, "process", side_effect=OSError("sensitive content")):
         assert await learner.drain() == 2
     assert learner.stats.retried == learner.stats.dead_lettered == 1
-    dead = await learner.store.get(job.job_id)
+    dead = await learner.store.get(GetLearningJobRequest(job_id=job.job_id))
     assert dead.last_error == "OSError"
     assert await learner.replay_dead_letters() == 1
     assert await learner.drain() == 1
@@ -219,11 +221,15 @@ async def test_permanent_failure_and_missing_feedback():
     job = await enqueue_accepted(engine, learner, event)
     with patch.object(engine, "process", side_effect=LearningScopeError("wrong scope")):
         assert await learner.drain() == 1
-    assert (await learner.store.get(job.job_id)).status is LearningJobStatus.DEAD_LETTERED
+    assert (
+        await learner.store.get(GetLearningJobRequest(job_id=job.job_id))
+    ).status is LearningJobStatus.DEAD_LETTERED
     missing = LearningJob.for_feedback(uuid4(), "received", SCOPE)
     await learner.store.enqueue(missing)
     await learner.drain()
-    assert (await learner.store.get(missing.job_id)).status is LearningJobStatus.DEAD_LETTERED
+    assert (
+        await learner.store.get(GetLearningJobRequest(job_id=missing.job_id))
+    ).status is LearningJobStatus.DEAD_LETTERED
 
 
 async def test_background_subscription_and_shutdown():
@@ -271,13 +277,15 @@ async def test_interrupted_job_recovers_after_lease():
         await learner.start(LearnerStartRequest(subscribe=False))
         await entered.wait()
         await learner.stop(cancel=True)
-    running = await learner.store.get(job.job_id)
+    running = await learner.store.get(GetLearningJobRequest(job_id=job.job_id))
     assert running.status is LearningJobStatus.RUNNING
     expiry = running.lease_expires_at
     assert expiry is not None
     learner._clock = lambda: expiry + timedelta(seconds=1)
     assert await learner.drain() == 1
-    assert (await learner.store.get(job.job_id)).status is LearningJobStatus.SUCCEEDED
+    assert (
+        await learner.store.get(GetLearningJobRequest(job_id=job.job_id))
+    ).status is LearningJobStatus.SUCCEEDED
 
 
 async def test_draining_is_bounded():
@@ -412,13 +420,13 @@ async def test_assessment_recovery_skips_ineligible_and_replays_safely():
         pytest.raises(OSError, match="interrupted"),
     ):
         await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))
-    assert await learner.store.checkpoint(key) is None
+    assert await learner.store.checkpoint(GetCheckpointRequest(source=key)) is None
     assert (
         await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments)) == 0
     )
     assert learner.stats.duplicates == 1
     assert learner.stats.skipped == 1
-    assert await learner.store.checkpoint(key) == "3"
+    assert await learner.store.checkpoint(GetCheckpointRequest(source=key)) == "3"
     assert await learner.drain() == 1
     assert len((await engine.repository.query(_query())).artifacts) == 1
     assert (
@@ -431,7 +439,7 @@ async def test_assessment_recovery_skips_ineligible_and_replays_safely():
         )
         == 0
     )
-    assert await learner.store.checkpoint(key) == "1"
+    assert await learner.store.checkpoint(GetCheckpointRequest(source=key)) == "1"
     feed = AsyncMock()
     for page in (
         DecisionChangePage(changes=(), has_more=True),
@@ -482,7 +490,11 @@ async def test_stale_worker_success_is_fenced_and_the_worker_keeps_draining():
         assert await learner.drain() == 1
     assert (learner.stats.lease_lost, learner.stats.succeeded) == (1, 0)
     [current] = reclaimed
-    assert (await learner.store.get(job.job_id)).attempts == current.attempts == 2
+    assert (
+        (await learner.store.get(GetLearningJobRequest(job_id=job.job_id))).attempts
+        == current.attempts
+        == 2
+    )
     assert (
         await learner.store.complete(CompleteJobRequest(job_id=job.job_id, attempt=2))
     ).status is LearningJobStatus.SUCCEEDED

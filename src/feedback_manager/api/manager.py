@@ -24,7 +24,12 @@ from feedback_manager.contracts.policy import (
 )
 from feedback_manager.contracts.provenance import ProvenanceProvider
 from feedback_manager.contracts.router import FeedbackRouter
-from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore, TransitionFeedbackRequest
+from feedback_manager.contracts.store import (
+    FeedbackQuery,
+    FeedbackStore,
+    GetFeedbackRequest,
+    TransitionFeedbackRequest,
+)
 from feedback_manager.contracts.subscriber import FeedbackSubscriber, FunctionSubscriber
 from feedback_manager.core._types import JsonObject
 from feedback_manager.core.events import FeedbackEvent
@@ -420,7 +425,9 @@ class FeedbackManager:
         Raises:
             FeedbackStoreError: If the store fails.
         """
-        return await self._call_store(partial(self._store.get, request.feedback_id))
+        return await self._call_store(
+            partial(self._store.get, GetFeedbackRequest(feedback_id=request.feedback_id))
+        )
 
     async def query(self, query: FeedbackQuery | None = None) -> Sequence[FeedbackEvent]:
         """Return the feedback matching ``query``; every event when it is omitted.
@@ -566,7 +573,9 @@ class FeedbackManager:
     ) -> tuple[FeedbackEvent, bool]:
         """Move feedback to ``status``; also return whether this call changed it."""
         for _ in range(_TRANSITION_ATTEMPTS):
-            current = await self._call_store(partial(self._store.get, feedback_id))
+            current = await self._call_store(
+                partial(self._store.get, GetFeedbackRequest(feedback_id=feedback_id))
+            )
             if current is None:
                 raise FeedbackNotFoundError("unknown feedback event", feedback_id=feedback_id)
             if validate_transition(feedback_id, current.status, status).idempotent:

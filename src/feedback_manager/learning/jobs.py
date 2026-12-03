@@ -135,6 +135,12 @@ class _Request(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class GetCheckpointRequest(_Request):
+    """Read the change-feed checkpoint of ``source``."""
+
+    source: str = Field(strict=True)
+
+
 class SaveCheckpointRequest(_Request):
     """Advance the change-feed checkpoint of ``source`` to ``cursor``."""
 
@@ -174,6 +180,18 @@ class DeadLetterJobRequest(_Request):
     error: str = Field(strict=True)
 
 
+class RequeueJobRequest(_Request):
+    """Make the dead-lettered job ``job_id`` pending again."""
+
+    job_id: UUID
+
+
+class GetLearningJobRequest(_Request):
+    """Read the job ``job_id``."""
+
+    job_id: UUID
+
+
 class ListJobsRequest(_Request):
     """List up to ``limit`` jobs, oldest first, optionally only those in ``status``."""
 
@@ -192,7 +210,7 @@ class LearningJobStore(ABC):
     """Whether jobs and change-feed checkpoints survive restart."""
 
     @abstractmethod
-    async def checkpoint(self, source: str) -> str | None:
+    async def checkpoint(self, request: GetCheckpointRequest) -> str | None:
         """Return the last durably enqueued change position for a source."""
 
     @abstractmethod
@@ -220,11 +238,11 @@ class LearningJobStore(ABC):
         """Park a job that must not be retried automatically."""
 
     @abstractmethod
-    async def requeue(self, job_id: UUID) -> LearningJob:
+    async def requeue(self, request: RequeueJobRequest) -> LearningJob:
         """Make a dead-lettered job pending again with its attempt count reset."""
 
     @abstractmethod
-    async def get(self, job_id: UUID) -> LearningJob:
+    async def get(self, request: GetLearningJobRequest) -> LearningJob:
         """Return a job or raise `LearningJobNotFoundError`."""
 
     @abstractmethod
@@ -339,9 +357,9 @@ class InMemoryLearningJobStore(LearningJobStore):
         self._lock = asyncio.Lock()
         self._checkpoints: dict[str, str] = {}
 
-    async def checkpoint(self, source: str) -> str | None:
+    async def checkpoint(self, request: GetCheckpointRequest) -> str | None:
         """Read a process-local change-feed checkpoint."""
-        return self._checkpoints.get(source)
+        return self._checkpoints.get(request.source)
 
     async def save_checkpoint(self, request: SaveCheckpointRequest) -> None:
         """Save a process-local change-feed checkpoint."""
@@ -403,15 +421,15 @@ class InMemoryLearningJobStore(LearningJobStore):
         job_id, attempt, error = request.job_id, request.attempt, request.error
         return await self._replace(job_id, lambda job: _dead(job, attempt, error))
 
-    async def requeue(self, job_id: UUID) -> LearningJob:
+    async def requeue(self, request: RequeueJobRequest) -> LearningJob:
         """Requeue a dead letter while preserving its fencing counter."""
-        return await self._replace(job_id, _requeued)
+        return await self._replace(request.job_id, _requeued)
 
-    async def get(self, job_id: UUID) -> LearningJob:
+    async def get(self, request: GetLearningJobRequest) -> LearningJob:
         """Return one job or raise if absent."""
-        job = self._jobs.get(job_id)
+        job = self._jobs.get(request.job_id)
         if job is None:
-            raise LearningJobNotFoundError(f"learning job {job_id} not found")
+            raise LearningJobNotFoundError(f"learning job {request.job_id} not found")
         return job
 
     async def list(self, request: ListJobsRequest) -> tuple[LearningJob, ...]:
@@ -473,9 +491,9 @@ class SQLiteLearningJobStore(LearningJobStore):
             ).fetchone()
         return None if row is None else row[0]
 
-    async def checkpoint(self, source: str) -> str | None:
+    async def checkpoint(self, request: GetCheckpointRequest) -> str | None:
         """Read the durable position of a change-feed consumer."""
-        return await asyncio.to_thread(self._checkpoint, source)
+        return await asyncio.to_thread(self._checkpoint, request.source)
 
     def _save_checkpoint(self, source: str, cursor: str) -> None:
         with self._lock, self._connection:
@@ -587,17 +605,17 @@ class SQLiteLearningJobStore(LearningJobStore):
         job_id, attempt, error = request.job_id, request.attempt, request.error
         return await self._replace(job_id, lambda job: _dead(job, attempt, error))
 
-    async def requeue(self, job_id: UUID) -> LearningJob:
+    async def requeue(self, request: RequeueJobRequest) -> LearningJob:
         """Requeue a dead letter while preserving its fencing counter."""
-        return await self._replace(job_id, _requeued)
+        return await self._replace(request.job_id, _requeued)
 
     def _get(self, job_id: UUID) -> LearningJob:
         with self._lock:
             return self._read(job_id)
 
-    async def get(self, job_id: UUID) -> LearningJob:
+    async def get(self, request: GetLearningJobRequest) -> LearningJob:
         """Read a durable job by ID."""
-        return await asyncio.to_thread(self._get, job_id)
+        return await asyncio.to_thread(self._get, request.job_id)
 
     def _list(self, status: LearningJobStatus | None, limit: int) -> Sequence[LearningJob]:
         with self._lock:
@@ -643,6 +661,8 @@ __all__ = [
     "ClaimJobsRequest",
     "CompleteJobRequest",
     "DeadLetterJobRequest",
+    "GetCheckpointRequest",
+    "GetLearningJobRequest",
     "InMemoryLearningJobStore",
     "LearningJob",
     "LearningJobNotFoundError",
@@ -650,6 +670,7 @@ __all__ = [
     "LearningJobStore",
     "LearningLeaseLostError",
     "ListJobsRequest",
+    "RequeueJobRequest",
     "RetryJobRequest",
     "SQLiteLearningJobStore",
     "SaveCheckpointRequest",

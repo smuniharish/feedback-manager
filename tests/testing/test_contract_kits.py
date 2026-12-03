@@ -20,9 +20,8 @@ from feedback_manager.testing import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from uuid import UUID
 
-    from feedback_manager.contracts import FeedbackStore
+    from feedback_manager.contracts import FeedbackStore, GetFeedbackRequest
     from feedback_manager.core.events import FeedbackEvent
     from feedback_manager.learning import LearningJobStore
     from feedback_manager.storage.artifacts import ArtifactRepository
@@ -145,7 +144,7 @@ async def test_release_calls_sync_or_async_close_when_present() -> None:
 
 def test_a_broken_component_fails_with_a_descriptive_message() -> None:
     class Forgetful(InMemoryFeedbackStore):
-        async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
+        async def get(self, request: GetFeedbackRequest) -> FeedbackEvent | None:
             return None
 
     class Kit(FeedbackStoreContract):

@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from uuid import UUID
 
-    from feedback_manager.contracts.store import TransitionFeedbackRequest
+    from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 
 
 @dataclass(slots=True)
@@ -89,10 +89,10 @@ class TableFeedbackStore(FeedbackStore):
             )
         return feedback
 
-    async def get(self, feedback_id: UUID) -> FeedbackEvent | None:
+    async def get(self, request: GetFeedbackRequest) -> FeedbackEvent | None:
         # SELECT event FROM feedback_events WHERE feedback_id = :feedback_id
         with self._lock:
-            row = self._rows.get(feedback_id)
+            row = self._rows.get(request.feedback_id)
         return None if row is None else FeedbackEvent.model_validate_json(row.event)
 
     async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:

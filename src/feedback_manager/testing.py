@@ -48,7 +48,12 @@ from feedback_manager.assessment import (
     LearningDecision,
 )
 from feedback_manager.contracts.changes import ReadChangesRequest
-from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore, TransitionFeedbackRequest
+from feedback_manager.contracts.store import (
+    FeedbackQuery,
+    FeedbackStore,
+    GetFeedbackRequest,
+    TransitionFeedbackRequest,
+)
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTarget
@@ -62,18 +67,22 @@ from feedback_manager.experience import ExecutionExperience
 from feedback_manager.learning.errors import (
     ArtifactConflictError,
     ArtifactNotFoundError,
+    LearningError,
     LearningValidationError,
 )
 from feedback_manager.learning.jobs import (
     ClaimJobsRequest,
     CompleteJobRequest,
     DeadLetterJobRequest,
+    GetCheckpointRequest,
+    GetLearningJobRequest,
     LearningJob,
     LearningJobNotFoundError,
     LearningJobStatus,
     LearningJobStore,
     LearningLeaseLostError,
     ListJobsRequest,
+    RequeueJobRequest,
     RetryJobRequest,
     SaveCheckpointRequest,
 )
@@ -217,9 +226,12 @@ class FeedbackStoreContract(_Contract[FeedbackStore]):
             event = _feedback(payload={"nested": {"score": 0.5, "tags": ["a"]}})
             created = await store.create(event)
             _check(created == event, f"create returned {created!r}, expected the event")
-            fetched = await store.get(event.feedback_id)
+            fetched = await store.get(GetFeedbackRequest(feedback_id=event.feedback_id))
             _check(fetched == event, f"get returned {fetched!r} for a created event")
-            _check(await store.get(uuid4()) is None, "get must return None for an unknown ID")
+            _check(
+                await store.get(GetFeedbackRequest(feedback_id=uuid4())) is None,
+                "get must return None for an unknown ID",
+            )
 
         self._run(scenario)
 
@@ -266,7 +278,10 @@ class FeedbackStoreContract(_Contract[FeedbackStore]):
             )
             _check(moved.status is FeedbackStatus.ACKNOWLEDGED, f"status is {moved.status!r}")
             _check(moved.updated_at > event.updated_at, "updated_at must move forward")
-            _check(await store.get(event.feedback_id) == moved, "the transition was not stored")
+            _check(
+                await store.get(GetFeedbackRequest(feedback_id=event.feedback_id)) == moved,
+                "the transition was not stored",
+            )
             await _raises(
                 FeedbackConflictError,
                 store.transition(
@@ -1386,11 +1401,11 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
             job = _job(0)
             _check(await store.enqueue(job), "the first enqueue must return True")
             _check(not await store.enqueue(job), "a duplicate enqueue must return False")
-            fetched = await store.get(job.job_id)
+            fetched = await store.get(GetLearningJobRequest(job_id=job.job_id))
             _check(fetched == job, f"get returned {fetched!r}")
             await _raises(
                 LearningJobNotFoundError,
-                store.get(uuid4()),
+                store.get(GetLearningJobRequest(job_id=uuid4())),
                 "get must raise LearningJobNotFoundError for an unknown job",
             )
 
@@ -1493,8 +1508,29 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
             _check(counts[LearningJobStatus.DEAD_LETTERED] == 1, f"counts were {counts!r}")
             listed = await store.list(ListJobsRequest(status=LearningJobStatus.DEAD_LETTERED))
             _check([item.job_id for item in listed] == [job.job_id], f"list returned {listed!r}")
-            requeued = await store.requeue(job.job_id)
+            requeued = await store.requeue(RequeueJobRequest(job_id=job.job_id))
             _check(requeued.status is LearningJobStatus.PENDING, f"requeue returned {requeued!r}")
+
+        self._run(scenario)
+
+    def test_requeue_requires_a_dead_lettered_job(self) -> None:
+        """Requeue rejects unknown jobs and jobs that are not dead-lettered."""
+
+        async def scenario(store: LearningJobStore) -> None:
+            await _raises(
+                LearningJobNotFoundError,
+                store.requeue(RequeueJobRequest(job_id=uuid4())),
+                "requeue must raise LearningJobNotFoundError for an unknown job",
+            )
+            job = _job(0)
+            await store.enqueue(job)
+            await _raises(
+                LearningError,
+                store.requeue(RequeueJobRequest(job_id=job.job_id)),
+                "requeue must refuse a job that is not dead-lettered",
+            )
+            stored = await store.get(GetLearningJobRequest(job_id=job.job_id))
+            _check(stored == job, f"a refused requeue changed the job: {stored!r}")
 
         self._run(scenario)
 
@@ -1502,11 +1538,20 @@ class LearningJobStoreContract(_Contract[LearningJobStore]):
         """Checkpoints are stored per source and start empty."""
 
         async def scenario(store: LearningJobStore) -> None:
-            _check(await store.checkpoint("feed") is None, "a new checkpoint must be None")
+            _check(
+                await store.checkpoint(GetCheckpointRequest(source="feed")) is None,
+                "a new checkpoint must be None",
+            )
             await store.save_checkpoint(SaveCheckpointRequest(source="feed", cursor="cursor-1"))
             await store.save_checkpoint(SaveCheckpointRequest(source="feed", cursor="cursor-2"))
             await store.save_checkpoint(SaveCheckpointRequest(source="other", cursor="cursor-x"))
-            _check(await store.checkpoint("feed") == "cursor-2", "the latest checkpoint was lost")
-            _check(await store.checkpoint("other") == "cursor-x", "checkpoints were shared")
+            _check(
+                await store.checkpoint(GetCheckpointRequest(source="feed")) == "cursor-2",
+                "the latest checkpoint was lost",
+            )
+            _check(
+                await store.checkpoint(GetCheckpointRequest(source="other")) == "cursor-x",
+                "checkpoints were shared",
+            )
 
         self._run(scenario)

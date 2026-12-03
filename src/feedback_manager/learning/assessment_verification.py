@@ -14,6 +14,7 @@ from feedback_manager.assessment import (
     _snapshot_feedback,
     _validate_sources,
 )
+from feedback_manager.contracts.store import GetFeedbackRequest
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTargetType
 from feedback_manager.learning.errors import LearningScopeError, LearningValidationError
@@ -134,7 +135,7 @@ class AssessmentVerifier:
             return _denied("decision_rejected")
         if decision.decided_at > datetime.now(UTC):
             return _denied("decision_in_future")
-        feedback = await self.feedback.get(feedback_id)
+        feedback = await self.feedback.get(GetFeedbackRequest(feedback_id=feedback_id))
         if feedback is None:
             return _denied("feedback_not_found")
         if feedback.feedback_id != feedback_id:
@@ -291,7 +292,7 @@ class AssessmentVerifier:
         result = await self.verify(request)
         if not result.eligible:
             return result
-        feedback = await self.feedback.get(evidence.feedback_id)
+        feedback = await self.feedback.get(GetFeedbackRequest(feedback_id=evidence.feedback_id))
         if feedback is None:
             return _denied("feedback_not_found")
         extraction = self.extractor.extract(
@@ -330,7 +331,7 @@ class AssessmentVerifier:
             result = await self.verify(request)
             if not result.eligible:
                 return result
-            feedback = await self.feedback.get(evidence.feedback_id)
+            feedback = await self.feedback.get(GetFeedbackRequest(feedback_id=evidence.feedback_id))
             if feedback is None:
                 return _denied("feedback_not_found")
             extraction = self.extractor.extract(

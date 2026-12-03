@@ -33,7 +33,7 @@ from feedback_manager.learning import (
 )
 from feedback_manager.learning.assessment_verification import AssessmentVerifier
 from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.learning.jobs import SQLiteLearningJobStore
+from feedback_manager.learning.jobs import GetCheckpointRequest, SQLiteLearningJobStore
 from feedback_manager.storage.artifacts import ArtifactQuery
 from feedback_manager.storage.artifacts.base import (
     ArtifactVersionsRequest,
@@ -177,7 +177,7 @@ async def test_crash_between_feedback_commit_and_notification_recovers(tmp_path)
         require_durable_learning=True,
     )
     assert again.background_learner is not None
-    assert await jobs.checkpoint("default") == "1"
+    assert await jobs.checkpoint(GetCheckpointRequest(source="default")) == "1"
     try:
         assert await again.background_learner.recover() == 1
         assert await again.background_learner.drain() == 1
@@ -249,7 +249,10 @@ async def test_accepted_decision_without_job_recovers_after_restart(tmp_path):
             await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))
             == 1
         )
-        assert await jobs.checkpoint("default:assessment-decisions") == "1"
+        assert (
+            await jobs.checkpoint(GetCheckpointRequest(source="default:assessment-decisions"))
+            == "1"
+        )
         assert (
             await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))
             == 0
@@ -301,7 +304,7 @@ async def test_checkpoint_gap_replays_without_duplicate_learning(tmp_path):
             pytest.raises(OSError, match="interrupted"),
         ):
             await learner.recover()
-        assert await jobs.checkpoint("default") is None
+        assert await jobs.checkpoint(GetCheckpointRequest(source="default")) is None
         assert await learner.recover() == 0
         assert await learner.drain() == 1
         assert not (await artifacts.query(ArtifactQuery(scope=SCOPE))).artifacts
