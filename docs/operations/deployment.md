@@ -10,7 +10,7 @@ real tenants.
 From the repository root:
 
 ```bash
-podman build -f deploy/Containerfile -t localhost/feedback-manager-learning:0.2.0 .
+podman build -f deploy/Containerfile -t localhost/feedback-manager-learning:0.3.0 .
 podman compose -f deploy/compose.yaml up --build --abort-on-container-exit --exit-code-from learning-smoke
 ```
 

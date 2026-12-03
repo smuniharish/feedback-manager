@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "feedback-manager"
-version = "0.2.0"
+version = "0.3.0"
 description = "Framework-independent feedback management and agent learning: capture, correlate, persist, route, and resolve feedback, and learn validated knowledge from it."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"

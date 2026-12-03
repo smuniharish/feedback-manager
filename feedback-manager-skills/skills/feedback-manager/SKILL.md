@@ -15,7 +15,7 @@ description: >-
 license: Apache-2.0
 compatibility: Python 3.12–3.14. Installs feedback-manager 0.2.x from PyPI, which brings agxai 2.x and RetrievalLoom 1.x; the LangChain and LangGraph adapter needs the feedback-manager[langchain] extra. scripts/verify_setup.py runs offline in the project's Python environment.
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
   documentation: "https://feedback-manager.readthedocs.io"
 ---
 

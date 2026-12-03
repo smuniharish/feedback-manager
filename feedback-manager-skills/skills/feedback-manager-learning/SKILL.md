@@ -19,7 +19,7 @@ compatibility: >-
   the local BGE-M3 example needs the source-repository models group and local
   checkpoint. scripts/verify_learning.py runs offline and needs no extra.
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
   documentation: "https://feedback-manager.readthedocs.io/en/latest/how-to/basic-learning/"
 ---
 
