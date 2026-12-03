@@ -44,9 +44,10 @@ Custom Python agents need no extra: use
 
 | Package | Version | Why |
 |---|---|---|
-| [`agxai`](https://pypi.org/project/agxai/) | `>=1.0.3,<2` | Provenance records that feedback can link to. |
-| [`pydantic`](https://pypi.org/project/pydantic/) | `>=2.14.3,<3` | Validated, immutable domain models. |
-| [`retrievalloom`](https://pypi.org/project/retrievalloom/) | `>=0.2.0,<0.3` | The package's retrieval engine; installed automatically with the core package. |
+| [`agxai`](https://pypi.org/project/agxai/) | `>=2.0.1,<3` | Provenance records that feedback can link to. |
+| [`pydantic`](https://pypi.org/project/pydantic/) | `>=2.14.4,<3` | Validated, immutable domain models. |
+| [`resourcera`](https://pypi.org/project/resourcera/) | `>=0.5.0,<0.6` | Lifecycle ownership for injected resources. |
+| [`retrievalloom`](https://pypi.org/project/retrievalloom/) | `>=1.0.0,<2` | The package's retrieval engine; installed automatically with the core package. |
 | [`structlog`](https://pypi.org/project/structlog/) | `>=26.1.0,<27` | Structured log records for the default observability sink. |
 
 Importing `feedback_manager` loads no agent framework. An adapter imports its
@@ -60,7 +61,7 @@ python -c "import feedback_manager; print(feedback_manager.__version__)"
 ```
 
 ```text
-0.2.0
+0.3.0
 ```
 
 ## Running the examples

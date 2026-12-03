@@ -17,7 +17,7 @@ compatibility: >-
   Python 3.12 or newer with feedback-manager 0.2.x. The templates need no
   agent framework or database; scripts/check_component.py runs offline.
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
   documentation: "https://feedback-manager.readthedocs.io/en/latest/how-to/customize-components/"
 ---
 
