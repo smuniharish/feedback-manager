@@ -85,15 +85,15 @@ The site is built with [Zensical](https://zensical.org/) from `zensical.toml`.
 
 Releases follow [semantic versioning](https://semver.org/). To publish one:
 
-1. Set the version in `pyproject.toml` and the Agent Skill's
-   `metadata.version` in
-   `feedback-manager-skills/skills/feedback-manager/SKILL.md`, then run
-   `uv lock`. A test fails until the two versions match.
+1. Set the version in `pyproject.toml` and the `metadata.version` in all three
+   Agent Skills under `feedback-manager-skills/skills/`, update their
+   compatibility and API reference versions, then run `uv lock`. A test
+   fails until the skill metadata versions match the package.
 2. Move the changelog entries under a heading with the version and date.
 3. Build the distributions locally with `uv build` and check them with
    `uvx twine check --strict dist/*`.
 4. Publish the verified distributions to PyPI manually, then publish the
-   matching GitHub release with a `v`-prefixed tag, such as `v0.2.0`.
+   matching GitHub release with a `v`-prefixed tag, such as `v0.3.1`.
 
 Releases are performed manually by a maintainer. GitHub Actions does not
 publish to PyPI, and PyPI Trusted Publishing is not configured.

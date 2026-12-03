@@ -61,7 +61,7 @@ python -c "import feedback_manager; print(feedback_manager.__version__)"
 ```
 
 ```text
-0.3.0
+0.3.1
 ```
 
 ## Running the examples

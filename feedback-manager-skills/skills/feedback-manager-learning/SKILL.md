@@ -14,12 +14,12 @@ description: >-
   new store or adapter (use feedback-manager-extend).
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer with feedback-manager 0.2.x. RetrievalLoom is included
+  Python 3.12–3.14 with feedback-manager 0.3.x. RetrievalLoom is included
   with the core package. LanceDB and LadybugDB components are optional extras;
   the local BGE-M3 example needs the source-repository models group and local
   checkpoint. scripts/verify_learning.py runs offline and needs no extra.
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
   documentation: "https://feedback-manager.readthedocs.io/en/latest/how-to/basic-learning/"
 ---
 
