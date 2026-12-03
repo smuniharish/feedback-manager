@@ -13,14 +13,18 @@ from feedback_manager.learning import (
     Evidence,
     LearnedArtifact,
     LearningValidationError,
+    ScopeVisibility,
     TenantScope,
     ValidationRecord,
 )
+from feedback_manager.learning.scope import is_applicable
+from feedback_manager.retrieval._guard import ArtifactGuard
 from feedback_manager.storage.artifacts import (
     ArtifactQuery,
     ArtifactRepository,
     InMemoryArtifactRepository,
 )
+from tests.learning._artifacts import active_artifact
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -264,3 +268,51 @@ async def test_scoped_pagination_filters_and_cursor_validation(
         await repository.query(ArtifactQuery(scope=scope, cursor="bad"))
     with pytest.raises(LearningValidationError, match="cursor"):
         await repository.query(ArtifactQuery(scope=scope, cursor=str(uuid4())))
+
+
+async def test_visibility_query_skips_artifacts_outside_the_requester(repository) -> None:
+    shared = await active_artifact(
+        repository,
+        ArtifactScope(
+            tenant_id="tenant", visibility=ScopeVisibility.AGENT_TYPE, agent_type="planner"
+        ),
+    )
+    await active_artifact(repository, ArtifactScope(tenant_id="tenant", agent_id="other"))
+    page = await repository.query(
+        ArtifactQuery(
+            scope=TenantScope(tenant_id="tenant"),
+            enforce_visibility=True,
+            agent_id="agent",
+            agent_type="planner",
+        )
+    )
+    assert page.artifacts == (shared,)
+    assert not (
+        await repository.query(
+            ArtifactQuery(
+                scope=TenantScope(tenant_id="tenant"),
+                enforce_visibility=True,
+                agent_id="agent",
+                agent_type="reviewer",
+            )
+        )
+    ).artifacts
+
+
+def test_applicability_requires_the_same_tenant_and_namespace() -> None:
+    artifact = ArtifactScope(tenant_id="tenant", agent_id="agent")
+    assert is_applicable(artifact, TenantScope(tenant_id="tenant"), agent_id="agent")
+    assert not is_applicable(artifact, TenantScope(tenant_id="other"), agent_id="agent")
+    assert not is_applicable(
+        artifact, TenantScope(tenant_id="tenant", namespace="other"), agent_id="agent"
+    )
+
+
+async def test_guard_rejects_an_artifact_deleted_from_the_repository() -> None:
+    repository = InMemoryArtifactRepository()
+    artifact = await active_artifact(repository, ArtifactScope(tenant_id="tenant", agent_id="a"))
+    guard = ArtifactGuard(repository)
+    assert await guard.current_and_assessed(artifact)
+    assert not await guard.current_and_assessed(
+        artifact.model_copy(update={"artifact_id": uuid4()})
+    )
