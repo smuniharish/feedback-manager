@@ -191,7 +191,7 @@ jobs:
         env:
           FEEDBACK_MANAGER_EXTRA: ${{ matrix.extra }}
         run: |
-          uv run --no-sync python -c "import importlib, os; names = {'langchain': 'feedback_manager.integrations.frameworks.langchain', 'lancedb': 'feedback_manager.storage.vector.lancedb', 'ladybugdb': 'feedback_manager.storage.graph.ladybug', 'otel': 'feedback_manager.observability.otel', 'postgres': 'feedback_manager.storage.postgres'}; importlib.import_module(names[os.environ['FEEDBACK_MANAGER_EXTRA']])"
+          uv run --no-sync python -c "import importlib, os; names = {'langchain': 'feedback_manager.integrations.frameworks.langchain', 'lancedb': 'feedback_manager.storage.vector.lancedb', 'ladybugdb': 'retrievalloom.graph.ladybug_store', 'otel': 'feedback_manager.observability.otel', 'postgres': 'feedback_manager.storage.postgres'}; importlib.import_module(names[os.environ['FEEDBACK_MANAGER_EXTRA']])"
 
   deployment:
     name: Container and persistent restart smoke

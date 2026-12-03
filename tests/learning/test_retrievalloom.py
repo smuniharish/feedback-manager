@@ -3,7 +3,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from retrievalloom import (
@@ -444,6 +444,45 @@ async def test_retrievalloom_retrieval_rejects_invalid_engine_evidence() -> None
             pytest.raises(LearningScopeError, match="invalid artifact source"),
         ):
             await retriever.retrieve(request)
+    finally:
+        await engine.close()
+
+
+async def test_retrievalloom_skips_stale_versions_and_deleted_artifacts() -> None:
+    repository = InMemoryArtifactRepository()
+    scope_model = ArtifactScope(tenant_id="tenant", agent_id="agent")
+    artifact = await active_artifact(repository, scope_model)
+    deleted = await active_artifact(repository, scope_model, content="Removed lesson")
+    request = RetrievalRequest(
+        scope=TenantScope(tenant_id="tenant"), agent_id="agent", task="validate"
+    )
+    scope = _retrieval_scope(request.scope)
+    stale = FakeEvidence(scope, _document_id(artifact.artifact_id, artifact.version - 1))
+    current = FakeEvidence(scope, _document_id(artifact.artifact_id, artifact.version))
+    removed = FakeEvidence(scope, _document_id(deleted.artifact_id, deleted.version))
+    engine = RetrievalEngine(
+        EngineSetup(config=EngineConfig(lifecycle=LifecycleConfig(background=False)))
+    )
+    retriever = RetrievalLoomRetriever(repository, engine=engine)
+
+    async def get_live(artifact_scope: ArtifactScope, artifact_id: UUID) -> LearnedArtifact:
+        if artifact_id != artifact.artifact_id:
+            raise ArtifactNotFoundError(str(artifact_id))
+        return artifact
+
+    await engine.initialize()
+    retriever._indexed_scopes.add(scope.key)
+    try:
+        with (
+            patch.object(
+                engine,
+                "retrieve",
+                AsyncMock(return_value=fake_response((stale, stale, current, stale, removed))),
+            ),
+            patch.object(repository, "get", AsyncMock(side_effect=get_live)),
+        ):
+            result = await retriever.retrieve(request)
+        assert result.artifacts == (artifact,)
     finally:
         await engine.close()
 
