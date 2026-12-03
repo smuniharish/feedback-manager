@@ -30,6 +30,7 @@ from postgres_feedback_store import DSN_VARIABLE, PostgresFeedbackStore, run
 from feedback_manager import (
     CloseFeedbackRequest,
     FeedbackCategory,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackSource,
     FeedbackTarget,
@@ -269,8 +270,8 @@ async def record_lifecycle(dsn: str, sink: GrafanaAnnotationSink) -> None:
                 payload={"score": 0.4, "critique": "Misses the refund deadline."},
             )
         )
-        await manager.acknowledge(feedback.feedback_id)
-        await manager.mark_handled(feedback.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=feedback.feedback_id))
+        await manager.mark_handled(FeedbackIdRequest(feedback_id=feedback.feedback_id))
         await manager.resolve(
             CloseFeedbackRequest(
                 feedback_id=feedback.feedback_id, resolution={"fixed_in": "prompt-v12"}

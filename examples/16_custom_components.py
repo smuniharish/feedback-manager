@@ -21,7 +21,13 @@ from agxai import InMemoryProvenanceStore
 from retrievalloom import Components, EngineSetup
 from retrievalloom.graph.ladybug_store import LadybugGraphStore
 
-from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackTarget, SubmitFeedbackRequest
+from feedback_manager import (
+    FeedbackEvent,
+    FeedbackIdRequest,
+    FeedbackManager,
+    FeedbackTarget,
+    SubmitFeedbackRequest,
+)
 from feedback_manager.integrations.provenance import (
     AgxaiProvenanceProvider,
     create_agxai_runtime,
@@ -95,7 +101,7 @@ async def run(directory: Path) -> None:
                 payload={"corrected_text": "Canberra"},
             )
         )
-        await manager.acknowledge(feedback.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=feedback.feedback_id))
     print(f"Feedback writes: {store.writes}; subscriber saw: {seen}")
 
     connection = await lancedb.connect_async(str(directory / "vectors"))

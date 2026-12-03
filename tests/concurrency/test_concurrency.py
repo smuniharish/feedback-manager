@@ -12,6 +12,7 @@ import pytest
 from feedback_manager import (
     CloseFeedbackRequest,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackStatus,
@@ -115,7 +116,9 @@ async def test_identical_concurrent_transitions_publish_exactly_once() -> None:
     event = await _submit(manager)
     manager.subscribe(subscriber)
 
-    errors = _in_threads(10, lambda: manager.acknowledge(event.feedback_id))
+    errors = _in_threads(
+        10, lambda: manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
+    )
 
     assert errors == []
     assert notifications == [FeedbackStatus.ACKNOWLEDGED]
@@ -135,7 +138,10 @@ async def test_competing_transitions_apply_in_some_serial_order() -> None:
     def cancel(feedback_id: UUID) -> Coroutine[Any, Any, FeedbackEvent]:
         return manager.cancel(CloseFeedbackRequest(feedback_id=feedback_id))
 
-    calls = iter([cancel, manager.acknowledge] * 5)
+    def acknowledge(feedback_id: UUID) -> Coroutine[Any, Any, FeedbackEvent]:
+        return manager.acknowledge(FeedbackIdRequest(feedback_id=feedback_id))
+
+    calls = iter([cancel, acknowledge] * 5)
     lock = threading.Lock()
 
     def next_call() -> Coroutine[Any, Any, FeedbackEvent]:
@@ -145,7 +151,7 @@ async def test_competing_transitions_apply_in_some_serial_order() -> None:
 
     errors = _in_threads(10, next_call)
 
-    final = await manager.get(event.feedback_id)
+    final = await manager.get(FeedbackIdRequest(feedback_id=event.feedback_id))
     assert final is not None
     assert final.status is FeedbackStatus.CANCELLED
     assert all(isinstance(error, FeedbackLifecycleError) for error in errors)

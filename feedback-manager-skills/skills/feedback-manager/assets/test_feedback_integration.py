@@ -23,6 +23,7 @@ from feedback_manager import (
     CloseFeedbackRequest,
     FeedbackEvent,
     FeedbackHandlerError,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackQuery,
@@ -96,8 +97,8 @@ async def test_feedback_is_stored_once_and_resolved(
         await manager.resolve(
             CloseFeedbackRequest(feedback_id=feedback.feedback_id)
         )  # must be handled first
-    await manager.acknowledge(feedback.feedback_id)
-    await manager.mark_handled(feedback.feedback_id)
+    await manager.acknowledge(FeedbackIdRequest(feedback_id=feedback.feedback_id))
+    await manager.mark_handled(FeedbackIdRequest(feedback_id=feedback.feedback_id))
     await manager.resolve(
         CloseFeedbackRequest(feedback_id=feedback.feedback_id, resolution={"applied_to": "faq"})
     )
@@ -190,7 +191,7 @@ async def test_human_decisions_are_recorded(
     )
     result = await graph.ainvoke(bridge.resume_command(response), config)
 
-    stored = await manager.get(request.feedback_id)
+    stored = await manager.get(FeedbackIdRequest(feedback_id=request.feedback_id))
     assert stored is not None
     assert stored.status is status
     assert stored.resolution == {"response": response, "approved": approved}

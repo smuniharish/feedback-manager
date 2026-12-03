@@ -13,6 +13,7 @@ import asyncio
 
 from feedback_manager import (
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackQuery,
     FeedbackStream,
@@ -45,7 +46,7 @@ async def main() -> None:
             await manager.submit(
                 SubmitFeedbackRequest(source="human", category="rating", target=target)
             )
-            await manager.acknowledge(correction.feedback_id)
+            await manager.acknowledge(FeedbackIdRequest(feedback_id=correction.feedback_id))
         await watcher  # the stream ends after the events delivered before it closed
 
 
@@ -107,7 +108,7 @@ change, can be delivered in a different order than the store applied them.
 Every change sets a later `updated_at` than the change before it, even when the
 clock has not advanced. To keep the latest state of an event from
 notifications, keep the one with the latest `updated_at`, or read the current
-state with `await manager.get(feedback_id)`.
+state with `await manager.get(FeedbackIdRequest(feedback_id=feedback_id))`.
 
 Subscribers and streams deliver within one process and are not durable: the
 store is the system of record. To share feedback across processes, publish

@@ -17,14 +17,13 @@ from feedback_manager.assessment import (
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.core.targets import FeedbackTargetType
 from feedback_manager.learning.errors import LearningScopeError, LearningValidationError
+from feedback_manager.learning.requests import VerifyAssessmentRequest
 from feedback_manager.learning.signals import ExtractionDisposition, LearningSignalExtractor
 from feedback_manager.storage.assessment import AssessmentNotFoundError, _validate_decision
 from feedback_manager.storage.experience import ExperienceNotFoundError
 from feedback_manager.storage.payload import PayloadScope
 
 if TYPE_CHECKING:
-    from uuid import UUID
-
     from feedback_manager.contracts.store import FeedbackStore
     from feedback_manager.core.events import FeedbackEvent
     from feedback_manager.experience import ExecutionExperience
@@ -64,15 +63,12 @@ class AssessmentVerifier:
         self.assessments = assessments
         self.extractor = extractor if extractor is not None else LearningSignalExtractor()
 
-    async def verify(
-        self,
-        scope: PayloadScope,
-        assessment_id: UUID,
-        *,
-        feedback_id: UUID,
-        assessment_version: int | None = None,
-    ) -> AssessmentVerification:
+    async def verify(self, request: VerifyAssessmentRequest) -> AssessmentVerification:
         """Verify the current decision and exact feedback and experience versions."""
+        scope = request.scope
+        assessment_id = request.assessment_id
+        feedback_id = request.feedback_id
+        assessment_version = request.assessment_version
         try:
             assessment = await self.assessments.get(scope, assessment_id)
         except AssessmentNotFoundError:
@@ -155,12 +151,13 @@ class AssessmentVerifier:
         ):
             return _denied("assessment_reference_missing")
         scope = PayloadScope.model_validate(signal.scope.model_dump())
-        result = await self.verify(
-            scope,
-            evidence.assessment_id,
+        request = VerifyAssessmentRequest(
+            scope=scope,
+            assessment_id=evidence.assessment_id,
             feedback_id=evidence.feedback_id,
             assessment_version=evidence.assessment_version,
         )
+        result = await self.verify(request)
         if not result.eligible:
             return result
         feedback = await self.feedback.get(evidence.feedback_id)
@@ -181,12 +178,7 @@ class AssessmentVerifier:
         )
         if signal != expected.model_copy(update={"evidence": expected_evidence}):
             return _denied("signal_mismatch")
-        return await self.verify(
-            scope,
-            evidence.assessment_id,
-            feedback_id=evidence.feedback_id,
-            assessment_version=evidence.assessment_version,
-        )
+        return await self.verify(request)
 
     async def verify_artifact(self, artifact: LearnedArtifact) -> AssessmentVerification:
         """Recheck every feedback assessment referenced by an artifact."""
@@ -196,12 +188,13 @@ class AssessmentVerifier:
                 continue
             if evidence.assessment_id is None or evidence.assessment_version is None:
                 return _denied("assessment_reference_missing")
-            result = await self.verify(
-                scope,
-                evidence.assessment_id,
+            request = VerifyAssessmentRequest(
+                scope=scope,
+                assessment_id=evidence.assessment_id,
                 feedback_id=evidence.feedback_id,
                 assessment_version=evidence.assessment_version,
             )
+            result = await self.verify(request)
             if not result.eligible:
                 return result
             feedback = await self.feedback.get(evidence.feedback_id)
@@ -222,12 +215,7 @@ class AssessmentVerifier:
             )
             if evidence != expected:
                 return _denied("evidence_mismatch")
-            result = await self.verify(
-                scope,
-                evidence.assessment_id,
-                feedback_id=evidence.feedback_id,
-                assessment_version=evidence.assessment_version,
-            )
+            result = await self.verify(request)
             if not result.eligible:
                 return result
         return AssessmentVerification(eligible=True, reason="accepted")

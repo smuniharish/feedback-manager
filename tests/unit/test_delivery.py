@@ -9,6 +9,7 @@ import pytest
 
 from feedback_manager import (
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackQuery,
     FeedbackStatus,
@@ -38,10 +39,10 @@ class TestSubscriptions:
 
         subscription = manager.subscribe(subscriber)
         event = await _submit(manager, target)
-        await manager.acknowledge(event.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
         subscription.cancel()
         subscription.cancel()
-        await manager.mark_handled(event.feedback_id)
+        await manager.mark_handled(FeedbackIdRequest(feedback_id=event.feedback_id))
 
         assert seen == [FeedbackStatus.RECEIVED, FeedbackStatus.ACKNOWLEDGED]
         assert subscription.active is False
@@ -114,7 +115,7 @@ class TestStreams:
         await manager.submit(
             SubmitFeedbackRequest(source="tool", category="timeout", target=target)
         )
-        await manager.acknowledge(after.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=after.feedback_id))
         await stream.aclose()
 
         received = [(event.feedback_id, event.status) async for event in stream]
@@ -175,7 +176,7 @@ class TestStreams:
         worker = threading.Thread(target=submit_from_another_loop)
         worker.start()
         worker.join()
-        await manager.acknowledge(submitted[0].feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=submitted[0].feedback_id))
         await stream.aclose()
 
         assert [event.status async for event in stream] == [

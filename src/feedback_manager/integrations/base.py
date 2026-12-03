@@ -30,6 +30,7 @@ from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from feedback_manager.api.requests import (
     CloseFeedbackRequest,
+    FeedbackIdRequest,
     HumanInputRequest,
     HumanResponseRequest,
     SubmitFeedbackRequest,
@@ -185,7 +186,7 @@ class HumanInTheLoopBridge[Interrupt, Resume](ABC):
             FeedbackValidationError: If the response is not JSON-compatible.
         """
         feedback_id = request.feedback_id
-        current = await self._manager.get(feedback_id)
+        current = await self._manager.get(FeedbackIdRequest(feedback_id=feedback_id))
         if current is None:
             raise FeedbackNotFoundError("unknown feedback event", feedback_id=feedback_id)
         close = CloseFeedbackRequest(
@@ -198,9 +199,9 @@ class HumanInTheLoopBridge[Interrupt, Resume](ABC):
         if request.approved is False:
             return await self._manager.reject(close)
         if current.status is FeedbackStatus.RECEIVED:
-            current = await self._manager.acknowledge(feedback_id)
+            current = await self._manager.acknowledge(FeedbackIdRequest(feedback_id=feedback_id))
         if current.status is FeedbackStatus.ACKNOWLEDGED:
-            await self._manager.mark_handled(feedback_id)
+            await self._manager.mark_handled(FeedbackIdRequest(feedback_id=feedback_id))
         return await self._manager.resolve(close)
 
 

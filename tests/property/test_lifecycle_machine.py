@@ -12,6 +12,7 @@ from hypothesis.stateful import Bundle, RuleBasedStateMachine, invariant, rule
 from feedback_manager import (
     CloseFeedbackRequest,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackStatus,
@@ -100,7 +101,7 @@ class LifecycleMachine(RuleBasedStateMachine):
         def call() -> Coroutine[Any, Any, FeedbackEvent]:
             if operation in {"resolve", "reject", "cancel"}:
                 return method(CloseFeedbackRequest(feedback_id=feedback_id, **arguments))
-            return method(feedback_id)
+            return method(FeedbackIdRequest(feedback_id=feedback_id))
 
         if not is_legal_transition(current, target):
             with pytest.raises(FeedbackLifecycleError):

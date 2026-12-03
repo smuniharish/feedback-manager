@@ -35,6 +35,7 @@ from feedback_manager import (
     CloseFeedbackRequest,
     FeedbackConflictError,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackNotFoundError,
     FeedbackQuery,
@@ -340,8 +341,8 @@ async def main() -> None:
             f"Idempotent retry returned the same event: {again.feedback_id == retried.feedback_id}"
         )
 
-        await manager.acknowledge(feedback.feedback_id)
-        await manager.mark_handled(feedback.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=feedback.feedback_id))
+        await manager.mark_handled(FeedbackIdRequest(feedback_id=feedback.feedback_id))
         resolved = await manager.resolve(
             CloseFeedbackRequest(feedback_id=feedback.feedback_id, resolution={"reviewed": True})
         )

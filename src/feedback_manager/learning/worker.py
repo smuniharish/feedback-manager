@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Self
 from pydantic import ValidationError
 
 from feedback_manager._logging import get_logger
+from feedback_manager.api.requests import FeedbackIdRequest
 from feedback_manager.contracts.subscriber import FeedbackSubscriber
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.learning.errors import (
@@ -33,6 +34,7 @@ from feedback_manager.learning.requests import (
     AssessmentJobRequest,
     InvalidateFeedbackRequest,
     LearnerStartRequest,
+    VerifyAssessmentRequest,
 )
 from feedback_manager.learning.signals import ExtractionDisposition, LearningSignalExtractor
 from feedback_manager.observability.operations import operation
@@ -331,17 +333,19 @@ class BackgroundLearner(FeedbackSubscriber):
         verifier = self.engine.assessment_verifier
         if verifier is None:
             raise UnsupportedCapabilityError("assessment learning requires an assessment verifier")
-        feedback = await self.manager.get(feedback_id)
+        feedback = await self.manager.get(FeedbackIdRequest(feedback_id=feedback_id))
         if feedback is None:
             raise LearningValidationError("feedback no longer exists")
         scope = self.scope_resolver(feedback)
         if scope is None:
             raise LearningScopeError("feedback has no trusted learning scope")
         verification = await verifier.verify(
-            PayloadScope.model_validate(scope.model_dump()),
-            assessment_id,
-            feedback_id=feedback_id,
-            assessment_version=assessment_version,
+            VerifyAssessmentRequest(
+                scope=PayloadScope.model_validate(scope.model_dump()),
+                assessment_id=assessment_id,
+                feedback_id=feedback_id,
+                assessment_version=assessment_version,
+            ),
         )
         if not verification.eligible:
             raise LearningValidationError(
@@ -512,7 +516,7 @@ class BackgroundLearner(FeedbackSubscriber):
             await self._learn_feedback(job)
 
     async def _learn_feedback(self, job: LearningJob) -> None:
-        feedback = await self.manager.get(job.feedback_id)
+        feedback = await self.manager.get(FeedbackIdRequest(feedback_id=job.feedback_id))
         if feedback is None:
             raise LearningValidationError(f"feedback {job.feedback_id} no longer exists")
         if feedback.status in _INVALIDATING:

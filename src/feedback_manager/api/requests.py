@@ -1,6 +1,6 @@
 """Request objects accepted by the feedback operations.
 
-Every operation that needs more than an identifier takes exactly one request.
+Every feedback operation takes exactly one request.
 Requests are frozen, keyword-only dataclasses: an unknown field fails at
 construction with `TypeError`, and a request cannot change after it is built.
 Their content is validated by the operation, which raises
@@ -50,6 +50,17 @@ class SubmitFeedbackRequest:
     execution_context: ExecutionContext | None = None
     idempotency_key: str | None = None
     feedback_type: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FeedbackIdRequest:
+    """Selects one feedback event for `get`, `acknowledge`, `mark_handled`, or `expire`.
+
+    Attributes:
+        feedback_id: The feedback to read or move.
+    """
+
+    feedback_id: UUID
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -128,6 +139,7 @@ class HumanResponseRequest:
 __all__ = [
     "CloseFeedbackRequest",
     "ExpireOverdueRequest",
+    "FeedbackIdRequest",
     "HumanInputRequest",
     "HumanResponseRequest",
     "SubmitFeedbackRequest",

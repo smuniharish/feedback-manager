@@ -28,6 +28,7 @@ from packaging.utils import canonicalize_name
 
 from feedback_manager import (
     CloseFeedbackRequest,
+    FeedbackIdRequest,
     HumanInputRequest,
     HumanResponseRequest,
     SubmitFeedbackRequest,
@@ -148,8 +149,8 @@ async def check_lifecycle() -> None:
         illegal_rejected = False
     except FeedbackLifecycleError:
         illegal_rejected = True
-    await manager.acknowledge(feedback.feedback_id)
-    await manager.mark_handled(feedback.feedback_id)
+    await manager.acknowledge(FeedbackIdRequest(feedback_id=feedback.feedback_id))
+    await manager.mark_handled(FeedbackIdRequest(feedback_id=feedback.feedback_id))
     resolved = await manager.resolve(
         CloseFeedbackRequest(feedback_id=feedback.feedback_id, resolution={"applied": True})
     )

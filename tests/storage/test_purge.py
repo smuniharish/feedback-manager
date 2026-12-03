@@ -6,7 +6,7 @@ import pytest
 
 from feedback_manager.assessment import AssessmentStatus, LearningDecision
 from feedback_manager.experience import ExecutionExperience
-from feedback_manager.learning import AssessmentJobRequest
+from feedback_manager.learning import AssessmentJobRequest, PurgeExperienceRequest
 from feedback_manager.storage.artifacts import ArtifactQuery
 from feedback_manager.storage.assessment import AssessmentNotFoundError
 from feedback_manager.storage.experience import ExperienceNotFoundError
@@ -94,7 +94,9 @@ async def learned_experience():
 async def test_purge_removes_records_and_invalidates_learning_with_safe_retry():
     purger, engine, accepted, artifact, unrelated = await learned_experience()
     other = PAYLOAD_SCOPE.model_copy(update={"agent_id": "other"})
-    isolated = await purger.purge(other, accepted.experience_id)
+    isolated = await purger.purge(
+        PurgeExperienceRequest(scope=other, experience_id=accepted.experience_id)
+    )
     assert not isolated.experience_deleted
     assert (isolated.payloads_deleted, isolated.assessments_deleted) == (0, 0)
     assert await purger.experiences.get(PAYLOAD_SCOPE, accepted.experience_id)
@@ -105,13 +107,17 @@ async def test_purge_removes_records_and_invalidates_learning_with_safe_retry():
         patch.object(assessments, "delete_for_experience", side_effect=OSError("interrupted")),
         pytest.raises(OSError, match="interrupted"),
     ):
-        await purger.purge(PAYLOAD_SCOPE, accepted.experience_id)
+        await purger.purge(
+            PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+        )
     assert await purger.experiences.get(PAYLOAD_SCOPE, accepted.experience_id)
     current = await engine.repository.get(SCOPE, artifact.artifact_id)
     assert current.evidence_count == 0
 
     with patch("feedback_manager.storage.purge._PAGE", 1):
-        report = await purger.purge(PAYLOAD_SCOPE, accepted.experience_id)
+        report = await purger.purge(
+            PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+        )
     assert report.experience_deleted
     assert (report.assessments_deleted, report.decisions_deleted) == (3, 2)
     assert report.payloads_deleted == 0
@@ -125,7 +131,9 @@ async def test_purge_removes_records_and_invalidates_learning_with_safe_retry():
     assert await purger.payloads.read(PAYLOAD_SCOPE, kept.payload_id) == b"kept"
     assert (await engine.repository.get(SCOPE, artifact.artifact_id)).version == current.version
 
-    repeated = await purger.purge(PAYLOAD_SCOPE, accepted.experience_id)
+    repeated = await purger.purge(
+        PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+    )
     assert not repeated.experience_deleted
     assert repeated.feedback_ids == repeated.artifact_ids == ()
 
@@ -146,7 +154,9 @@ async def test_purge_deletes_every_referenced_payload():
         if decision is not None and decision.reason is not None:
             references.append(decision.reason)
     assert len(references) == 4
-    report = await purger.purge(PAYLOAD_SCOPE, accepted.experience_id)
+    report = await purger.purge(
+        PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+    )
     assert report.payloads_deleted == 4
     for reference in references:
         with pytest.raises(PayloadNotFoundError):
@@ -156,7 +166,9 @@ async def test_purge_deletes_every_referenced_payload():
 async def test_purge_without_optional_components_and_input_validation():
     purger, _, accepted, _, _ = await learned_experience()
     minimal = ExperiencePurger(purger.experiences, purger.payloads)
-    report = await minimal.purge(PAYLOAD_SCOPE, accepted.experience_id)
+    report = await minimal.purge(
+        PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id=accepted.experience_id)
+    )
     assert report.experience_deleted
     assert report.payloads_deleted == 2
     assert report.artifact_ids == ()
@@ -164,7 +176,9 @@ async def test_purge_without_optional_components_and_input_validation():
     assert purger.assessments is not None
     assert await purger.assessments.get(PAYLOAD_SCOPE, accepted.assessment_id)
     with pytest.raises(TypeError, match="experience_id"):
-        await minimal.purge(PAYLOAD_SCOPE, "id")  # type: ignore[arg-type]
+        await minimal.purge(
+            PurgeExperienceRequest(scope=PAYLOAD_SCOPE, experience_id="id")  # type: ignore[arg-type]
+        )
     for arguments, message in (
         (("experiences", purger.payloads), "experiences"),
         ((purger.experiences, "payloads"), "payloads"),

@@ -16,6 +16,7 @@ from feedback_manager import (
     ExpireOverdueRequest,
     FeedbackConflictError,
     FeedbackEvent,
+    FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
     FeedbackManagerError,
@@ -97,7 +98,7 @@ class TestConstruction:
 
         event = await _submit(first, target)
 
-        assert await second.get(event.feedback_id) is None
+        assert await second.get(FeedbackIdRequest(feedback_id=event.feedback_id)) is None
         assert len(await first.query()) == 1
 
 
@@ -112,7 +113,7 @@ class TestSubmit:
         assert event.metadata == {"channel": "ui"}
         assert event.correlation_id == str(event.feedback_id)
         assert event.provenance is None
-        assert await manager.get(event.feedback_id) == event
+        assert await manager.get(FeedbackIdRequest(feedback_id=event.feedback_id)) == event
         assert sink.names == ["feedback.received"]
         assert sink.events[0].attributes == {
             "source": "human",
@@ -151,7 +152,7 @@ class TestSubmit:
             router=DefaultFeedbackRouter(default_handlers=(handler,)), observability_sink=sink
         )
         first = await _submit(manager, target, idempotency_key="retry-1")
-        await manager.acknowledge(first.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=first.feedback_id))
 
         again = await _submit(manager, target, idempotency_key="retry-1")
 
@@ -343,7 +344,7 @@ class TestRouting:
             await _submit(manager, target)
 
         assert raised.value.feedback_id is not None
-        stored = await manager.get(raised.value.feedback_id)
+        stored = await manager.get(FeedbackIdRequest(feedback_id=raised.value.feedback_id))
         assert stored is not None
         assert stored.status is FeedbackStatus.RECEIVED
 
@@ -439,7 +440,7 @@ class TestObservabilityIsolation:
         assert failure.attributes["error_type"] == "RuntimeError"
         assert "handler exploded" not in repr(failure.attributes)
         assert "handler exploded" not in caplog.text
-        assert await manager.get(event.feedback_id) == event
+        assert await manager.get(FeedbackIdRequest(feedback_id=event.feedback_id)) == event
 
     async def test_a_failing_sink_never_breaks_processing(
         self, target: FeedbackTarget, caplog: pytest.LogCaptureFixture
@@ -452,7 +453,9 @@ class TestObservabilityIsolation:
 
         with caplog.at_level(logging.WARNING, logger="feedback_manager.manager"):
             event = await _submit(manager, target)
-            acknowledged = await manager.acknowledge(event.feedback_id)
+            acknowledged = await manager.acknowledge(
+                FeedbackIdRequest(feedback_id=event.feedback_id)
+            )
 
         assert acknowledged.status is FeedbackStatus.ACKNOWLEDGED
         assert caplog.text.count("observability sink failed") == 2
@@ -536,9 +539,9 @@ class TestStoreFailures:
         )
 
         with pytest.raises(FeedbackStoreError):
-            await manager.get(uuid4())
+            await manager.get(FeedbackIdRequest(feedback_id=uuid4()))
         with pytest.raises(FeedbackStoreError):
-            await manager.acknowledge(uuid4())
+            await manager.acknowledge(FeedbackIdRequest(feedback_id=uuid4()))
 
         assert sink.names == []
 
@@ -549,8 +552,8 @@ class TestLifecycle:
     ) -> None:
         event = await _submit(manager, target)
 
-        await manager.acknowledge(event.feedback_id)
-        await manager.mark_handled(event.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
+        await manager.mark_handled(FeedbackIdRequest(feedback_id=event.feedback_id))
         resolved = await manager.resolve(
             CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"applied": True})
         )
@@ -584,7 +587,7 @@ class TestLifecycle:
         event = await _submit(manager, target)
 
         closed = await (
-            manager.expire(event.feedback_id)
+            manager.expire(FeedbackIdRequest(feedback_id=event.feedback_id))
             if close == "expire"
             else getattr(manager, close)(CloseFeedbackRequest(feedback_id=event.feedback_id))
         )
@@ -635,7 +638,7 @@ class TestLifecycle:
                 CloseFeedbackRequest(feedback_id=event.feedback_id, resolution={"applied": True})
             )
 
-        assert await manager.get(event.feedback_id) == event
+        assert await manager.get(FeedbackIdRequest(feedback_id=event.feedback_id)) == event
         assert sink.names == ["feedback.received"]
 
     async def test_repeated_moves_are_silent_no_ops(
@@ -668,11 +671,11 @@ class TestLifecycle:
         await manager.cancel(CloseFeedbackRequest(feedback_id=event.feedback_id))
 
         with pytest.raises(FeedbackLifecycleError, match="terminal"):
-            await manager.acknowledge(event.feedback_id)
+            await manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
 
     async def test_unknown_feedback(self, manager: FeedbackManager) -> None:
         with pytest.raises(FeedbackNotFoundError):
-            await manager.acknowledge(uuid4())
+            await manager.acknowledge(FeedbackIdRequest(feedback_id=uuid4()))
 
     async def test_resolutions_must_be_json(
         self, manager: FeedbackManager, target: FeedbackTarget
@@ -694,15 +697,15 @@ class TestLifecycle:
 
         manager = FeedbackManager(lifecycle_policy=ReviewerOnly())
         event = await _submit(manager, target)
-        await manager.acknowledge(event.feedback_id)
-        await manager.mark_handled(event.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
+        await manager.mark_handled(FeedbackIdRequest(feedback_id=event.feedback_id))
 
         with pytest.raises(FeedbackLifecycleError, match="reviewer"):
             await manager.resolve(CloseFeedbackRequest(feedback_id=event.feedback_id))
         with pytest.raises(FeedbackLifecycleError, match="lifecycle policy failed") as raised:
             await manager.cancel(CloseFeedbackRequest(feedback_id=event.feedback_id))
         assert isinstance(raised.value.__cause__, KeyError)
-        stored = await manager.get(event.feedback_id)
+        stored = await manager.get(FeedbackIdRequest(feedback_id=event.feedback_id))
         assert stored is not None
         assert stored.status is FeedbackStatus.HANDLED
 
@@ -766,7 +769,7 @@ class TestLifecycle:
         event = await _submit(manager, target)
 
         with pytest.raises(FeedbackConflictError, match="kept changing"):
-            await manager.acknowledge(event.feedback_id)
+            await manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
 
 
 class TestRetention:
@@ -782,10 +785,10 @@ class TestRetention:
         manager = FeedbackManager(store=store, lifecycle_policy=KeepFlagged())
         received = await _submit(manager, target)
         acknowledged = await _submit(manager, target)
-        await manager.acknowledge(acknowledged.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=acknowledged.feedback_id))
         handled = await _submit(manager, target)
-        await manager.acknowledge(handled.feedback_id)
-        await manager.mark_handled(handled.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=handled.feedback_id))
+        await manager.mark_handled(FeedbackIdRequest(feedback_id=handled.feedback_id))
         kept = await _submit(manager, target, metadata={"keep": True})
         created = await store.create(
             FeedbackEvent(source="system", category="comment", target=target)
@@ -803,7 +806,7 @@ class TestRetention:
         }
         assert all(event.status is FeedbackStatus.EXPIRED for event in expired)
         for pending in (handled, kept):
-            stored = await manager.get(pending.feedback_id)
+            stored = await manager.get(FeedbackIdRequest(feedback_id=pending.feedback_id))
             assert stored is not None
             assert stored.status is not FeedbackStatus.EXPIRED
 
@@ -855,7 +858,7 @@ class TestRetention:
         )
 
         assert expired == []
-        stored = await manager.get(raced.feedback_id)
+        stored = await manager.get(FeedbackIdRequest(feedback_id=raced.feedback_id))
         assert stored is not None
         assert stored.status is FeedbackStatus.EXPIRED
 
@@ -874,7 +877,7 @@ class TestRetrieval:
             tool.feedback_id,
         ]
         assert await manager.query(FeedbackQuery(source="tool")) == [tool]
-        assert await manager.get(uuid4()) is None
+        assert await manager.get(FeedbackIdRequest(feedback_id=uuid4())) is None
 
     def test_every_error_is_a_feedback_manager_error(self) -> None:
         assert issubclass(FeedbackStoreError, FeedbackManagerError)
@@ -904,8 +907,8 @@ class TestRequests:
     ) -> None:
         manager = FeedbackManager(learning=False)
         event = await _submit(manager, target)
-        await manager.acknowledge(event.feedback_id)
-        await manager.mark_handled(event.feedback_id)
+        await manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
+        await manager.mark_handled(FeedbackIdRequest(feedback_id=event.feedback_id))
 
         resolved = await manager.resolve(
             CloseFeedbackRequest(

@@ -21,6 +21,7 @@ from postgres_feedback_store import DSN_VARIABLE, PostgresFeedbackStore, run
 from feedback_manager import (
     CloseFeedbackRequest,
     FeedbackCategory,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackTarget,
     FeedbackTargetType,
@@ -176,7 +177,8 @@ async def main() -> None:
                     )
                     feedback = await getattr(manager, step)(close)
                 else:
-                    feedback = await getattr(manager, step)(feedback.feedback_id)
+                    selected = FeedbackIdRequest(feedback_id=feedback.feedback_id)
+                    feedback = await getattr(manager, step)(selected)
             print(
                 f"{feedback.source:<11} {feedback.category:<18} "
                 f"{feedback.target.type:<12} -> {feedback.status}"

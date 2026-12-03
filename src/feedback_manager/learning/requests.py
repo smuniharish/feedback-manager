@@ -1,4 +1,4 @@
-"""Request objects accepted by `LearningEngine` and `BackgroundLearner` operations.
+"""Request objects accepted by the learning and purge operations.
 
 Every operation that needs more than one value takes exactly one request.
 Requests are frozen, keyword-only dataclasses: an unknown field fails at
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from feedback_manager.learning.models import LearningSignal, TenantScope
     from feedback_manager.learning.synthesis import PatternSimilarity, PatternSynthesizer
     from feedback_manager.storage.assessment import AssessmentRepositoryABC
+    from feedback_manager.storage.payload import PayloadScope
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -83,6 +84,37 @@ class InvalidateFeedbackRequest:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class VerifyAssessmentRequest:
+    """An assessment `AssessmentVerifier.verify` checks against current snapshots.
+
+    Attributes:
+        scope: The payload scope the host authenticated.
+        assessment_id: The assessment to verify.
+        feedback_id: The feedback the assessment must be about.
+        assessment_version: The assessment version a decision accepted;
+            ``None`` accepts the current version.
+    """
+
+    scope: PayloadScope
+    assessment_id: UUID
+    feedback_id: UUID
+    assessment_version: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PurgeExperienceRequest:
+    """An experience `ExperiencePurger.purge` deletes with its derived records.
+
+    Attributes:
+        scope: The payload scope the host authenticated.
+        experience_id: The experience to purge.
+    """
+
+    scope: PayloadScope
+    experience_id: UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class AssessmentJobRequest:
     """An accepted assessment for `BackgroundLearner.enqueue_assessment`.
 
@@ -128,7 +160,9 @@ __all__ = [
     "AssessmentJobRequest",
     "InvalidateFeedbackRequest",
     "LearnerStartRequest",
+    "PurgeExperienceRequest",
     "RecoverAssessmentsRequest",
     "ReviewRequest",
     "SynthesisRequest",
+    "VerifyAssessmentRequest",
 ]

@@ -31,6 +31,7 @@ from feedback_manager.api.manager import FeedbackManager
 from feedback_manager.api.requests import (
     CloseFeedbackRequest,
     ExpireOverdueRequest,
+    FeedbackIdRequest,
     HumanInputRequest,
     HumanResponseRequest,
     SubmitFeedbackRequest,
@@ -76,6 +77,7 @@ __all__ = [
     "FeedbackCorrelationError",
     "FeedbackEvent",
     "FeedbackHandlerError",
+    "FeedbackIdRequest",
     "FeedbackLifecycleError",
     "FeedbackManager",
     "FeedbackManagerError",

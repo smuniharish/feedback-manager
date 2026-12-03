@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any
 from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
+    FeedbackIdRequest,
     FeedbackManager,
     FeedbackTarget,
     FeedbackTargetType,
@@ -166,8 +167,8 @@ async def lifecycle_overhead(runs: int, warmup: int) -> Result:
 
         async def resolve() -> None:
             feedback_id = next(pending)
-            await manager.acknowledge(feedback_id)
-            await manager.mark_handled(feedback_id)
+            await manager.acknowledge(FeedbackIdRequest(feedback_id=feedback_id))
+            await manager.mark_handled(FeedbackIdRequest(feedback_id=feedback_id))
             await manager.resolve(
                 CloseFeedbackRequest(feedback_id=feedback_id, resolution={"outcome": "fixed"})
             )

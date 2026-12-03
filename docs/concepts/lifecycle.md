@@ -36,8 +36,9 @@ Two rules follow from the table. Feedback can only be resolved after it was
 handled, and handled feedback no longer expires: it waits for its resolution.
 
 ```python
-await manager.acknowledge(feedback_id)
-await manager.mark_handled(feedback_id)
+selected = FeedbackIdRequest(feedback_id=feedback_id)
+await manager.acknowledge(selected)
+await manager.mark_handled(selected)
 await manager.resolve(
     CloseFeedbackRequest(feedback_id=feedback_id, resolution={"applied_to": "faq"})
 )
