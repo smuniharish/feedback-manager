@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from traceback import format_exception
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -39,6 +40,7 @@ from feedback_manager.contracts import (
     FeedbackRouter,
 )
 from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
+from feedback_manager.core.provenance import FeedbackProvenanceReference
 from feedback_manager.errors import (
     FeedbackConfigurationError,
     FeedbackCorrelationError,
@@ -304,8 +306,13 @@ class TestSubmit:
             ("execution_context.run_id", "other-run"),
             ("execution_context.interrupt_id", "other-interrupt"),
             ("correlation_id", "other-group"),
+            (
+                "provenance",
+                FeedbackProvenanceReference(run_id="run", execution_id="execution", summary="run"),
+            ),
             ("status", FeedbackStatus.RESOLVED),
             ("resolution", {"approved": True}),
+            ("resolution", "invalid"),
             ("created_at", datetime(2000, 1, 1, tzinfo=UTC)),
             ("updated_at", datetime(2000, 1, 1, tzinfo=UTC)),
         ],
@@ -340,6 +347,73 @@ class TestSubmit:
             )
         assert raised.value.args == (f"redaction policy must not change {field}",)
         assert await manager.query() == recorder.seen == published == []
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "payload",
+            "metadata",
+            "target.metadata",
+            "execution_context.metadata",
+            "construct",
+            "missing_source",
+        ],
+    )
+    async def test_invalid_redaction_never_enters_delivery(
+        self, target: FeedbackTarget, sink: RecordingSink, field: str
+    ) -> None:
+        secret = "sensitive-redaction-value"
+
+        class InvalidRedaction(FeedbackRedactionPolicy):
+            def redact(self, feedback: FeedbackEvent) -> FeedbackEvent:
+                root, _, nested = field.partition(".")
+                if field == "construct":
+                    return FeedbackEvent.model_construct(**(vars(feedback) | {"payload": secret}))
+                if field == "missing_source":
+                    fields = vars(feedback).copy()
+                    del fields["source"]
+                    return FeedbackEvent.model_construct(**fields)
+                if nested:
+                    model = getattr(feedback, root)
+                    return feedback.model_copy(
+                        update={root: model.model_copy(update={nested: {"secret": {secret}}})}
+                    )
+                return feedback.model_copy(update={root: secret})
+
+        written: list[FeedbackEvent] = []
+        routed: list[FeedbackEvent] = []
+        published: list[FeedbackEvent] = []
+
+        class Store(InMemoryFeedbackStore):
+            async def create(self, feedback: FeedbackEvent) -> FeedbackEvent:
+                written.append(feedback)
+                return await super().create(feedback)
+
+        recorder = Recorder()
+
+        class Router(FeedbackRouter):
+            async def route(self, feedback: FeedbackEvent) -> Sequence[FeedbackHandler]:
+                routed.append(feedback)
+                return [recorder]
+
+        async def receive(feedback: FeedbackEvent) -> None:
+            published.append(feedback)
+
+        manager = FeedbackManager(
+            FeedbackManagerConfig(
+                store=Store(),
+                router=Router(),
+                observability_sink=sink,
+                redaction_policy=InvalidRedaction(),
+            )
+        )
+        manager.subscribe(receive)
+        message = "must not change source" if field == "missing_source" else "invalid FeedbackEvent"
+        with pytest.raises(FeedbackConfigurationError, match=message) as raised:
+            await _submit(manager, target, execution_context=ExecutionContext(run_id="run"))
+
+        assert secret not in "".join(format_exception(raised.value))
+        assert written == routed == published == recorder.seen == sink.names == []
 
     async def test_redaction_cannot_assign_execution_to_unscoped_feedback(
         self, target: FeedbackTarget

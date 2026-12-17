@@ -69,10 +69,12 @@ and subtype, target type and ID, execution context presence and identifiers
 (including tenant, run and interrupt), correlation and provenance, and
 manager-owned status, resolution, and timestamps.
 
-`submit` rejects a redaction policy that returns the wrong type or changes a
-protected field with `FeedbackConfigurationError`. A policy exception that
-isn't already a package error raises `FeedbackValidationError`. In neither
-case is the event stored or routed.
+`submit` validates the returned event, including nested metadata, even if the
+policy used `model_copy(update=...)`. A wrong type, invalid field value, or
+change to a protected field raises `FeedbackConfigurationError` without
+including the invalid values in the error. A policy exception that isn't
+already a package error raises `FeedbackValidationError`. A rejected event
+is not stored, routed, or published.
 
 Identifiers, such as target IDs, idempotency keys, and execution context IDs,
 are not redacted and appear in logs and observability events. Keep personal

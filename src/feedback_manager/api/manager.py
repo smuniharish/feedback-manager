@@ -8,7 +8,7 @@ from functools import cache, partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Self
 
-from pydantic import ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from feedback_manager import _logging
 from feedback_manager._compat import deprecated, resolve_config
@@ -188,7 +188,8 @@ class FeedbackManager:
 
         Raises:
             FeedbackValidationError: If the input is invalid or redaction fails.
-            FeedbackConfigurationError: If the redaction policy changes protected fields.
+            FeedbackConfigurationError: If the redaction policy returns an invalid event
+                or changes protected fields.
             FeedbackStoreError: If the store fails.
             FeedbackManagerError: The stage's error type if a ``BLOCKING`` stage fails.
         """
@@ -467,7 +468,19 @@ class FeedbackManager:
             raise FeedbackConfigurationError(
                 f"redaction policy must not change {field}", feedback_id=event.feedback_id
             )
-        return redacted
+        # Validate raw fields, not model instances (which Pydantic trusts by default)
+        # or serialized values (which may conceal an invalid field value).
+        data = vars(redacted).copy()
+        for field in ("target", "execution_context", "provenance"):
+            nested = data.get(field)
+            if isinstance(nested, BaseModel):
+                data[field] = vars(nested)
+        try:
+            return FeedbackEvent.model_validate(data)
+        except ValidationError:
+            raise FeedbackConfigurationError(
+                "redaction policy returned an invalid FeedbackEvent", feedback_id=event.feedback_id
+            ) from None
 
     async def _correlate(self, event: FeedbackEvent) -> str:
         correlation_id = await self._correlator.correlate(event)
@@ -708,14 +721,14 @@ def _redaction_change(original: FeedbackEvent, redacted: FeedbackEvent) -> str |
         "created_at",
         "updated_at",
     ):
-        if getattr(original, field) != getattr(redacted, field):
+        if getattr(original, field) != getattr(redacted, field, None):
             return field
-    target = redacted.target
+    target = getattr(redacted, "target", None)
     if not isinstance(target, FeedbackTarget):
         return "target"
-    if target.type != original.target.type:
+    if getattr(target, "type", None) != original.target.type:
         return "target.type"
-    if target.id != original.target.id:
+    if getattr(target, "id", None) != original.target.id:
         return "target.id"
     context = redacted.execution_context
     previous = original.execution_context
