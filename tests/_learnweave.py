@@ -113,12 +113,10 @@ class _FixedKnowledge:
 
 
 class FixedLearnWeave(LearnWeave):
-    """Stands in for `LearnWeave`; ``knowledge.retrieve`` returns fixed knowledge.
-
-    It never opens LearnWeave's storage, so it skips ``LearnWeave.__init__``.
-    """
+    """An in-memory `LearnWeave` whose ``knowledge.retrieve`` returns fixed knowledge."""
 
     def __init__(self, knowledge: RetrievedKnowledge) -> None:
+        super().__init__(CONFIG)
         self.fixed = _FixedKnowledge(knowledge)
         self.knowledge = self.fixed  # type: ignore[assignment]
 
