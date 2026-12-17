@@ -2,15 +2,13 @@
 
 ## Supported versions
 
-Security fixes are released for the latest version of `feedback-manager`.
+Security fixes are released for the latest version of `feedback-manager` only.
+Upgrade to the latest release to receive them.
 
 | Version | Supported |
 |---|---|
 | 0.4.x | Yes |
-| 0.3.x | Yes |
-| 0.2.x | Yes |
-| 0.1.x | Yes |
-| < 0.1.1 | No |
+| < 0.4 | No |
 
 ## Reporting a vulnerability
 

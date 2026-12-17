@@ -14,19 +14,18 @@
   <a href="https://github.com/smuniharish/feedback-manager/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
 </p>
 
-**Framework-agnostic feedback management and agent learning: capture,
-correlate, store, route, resolve, and learn from feedback, for LangChain,
-LangGraph, and custom agents.**
+**Framework-agnostic feedback management for AI agents. Capture, correlate,
+store, route and resolve feedback, then turn it into reviewed learning with
+LearnWeave. Works with LangChain, LangGraph and custom agents.**
 
 Agent applications constantly receive feedback: a reviewer approves a refund,
 a user corrects an answer, a tool times out, an evaluator scores a response.
 `feedback-manager` turns each of them into a validated, queryable record that
 knows which run, node, tool call, or interrupt it is about, groups it with
 related feedback, routes it to your handlers, and tracks it through an explicit
-lifecycle until it is resolved. Your agent framework keeps owning execution;
-`feedback-manager` owns the feedback about it. Framework integrations are
-adapters around a framework-neutral core, so the same package works with
-LangChain, LangGraph, custom Python agents, and future frameworks.
+lifecycle until it is resolved. Framework integrations are adapters around a
+framework-neutral core, so the same package works with LangChain, LangGraph,
+custom Python agents, and future frameworks.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/feedback-manager/master/docs/assets/diagrams/architecture-overview.png" alt="feedback-manager architecture" width="720">
@@ -53,9 +52,9 @@ How feedback-manager addresses each one:
 | Problem | What feedback-manager does |
 | --- | --- |
 | Feedback in many places | One immutable, typed event for corrections, approvals, tool failures, evaluator scores and interruptions, captured where they happen |
-| Detached from its subject | Every event carries its target and execution context, is correlated with related feedback, and links to [agxai](https://pypi.org/project/agxai/) provenance |
+| Detached from its subject | Every event carries its target and execution context, is correlated with related feedback, and can link to [agxai](https://pypi.org/project/agxai/) provenance |
 | No owner for follow-up | Routing to your handlers, and an explicit lifecycle whose transitions are compare-and-set, so concurrent updates never overwrite each other |
-| Repeated mistakes | Feedback Manager sends scoped feedback to LearnWeave, which synthesizes candidate knowledge and governs what approved, active knowledge agents can retrieve |
+| Repeated mistakes | feedback-manager sends scoped feedback to LearnWeave, which synthesizes candidate knowledge and governs what approved, active knowledge agents can retrieve |
 
 feedback-manager doesn't run your agents or replace your tracing. Your
 framework keeps owning execution, LangSmith and OpenTelemetry keep showing what
@@ -92,8 +91,8 @@ feedback about all of it.
   `create_agxai_runtime`. `feedback_manager.testing` checks your store
   against its contract.
 - **Small and typed.** Runtime dependencies are agxai, LearnWeave, Pydantic
-  and structlog. It ships type hints, and is tested on Python 3.12 to 3.14 with 100% statement
-  and branch coverage.
+  and structlog. It ships type hints and is tested on Python 3.12 to 3.14
+  with 100% statement and branch coverage.
 
 ## Installation
 
@@ -291,9 +290,10 @@ Full documentation: **[feedback-manager.readthedocs.io](https://feedback-manager
 
 Three [Agent Skills](https://feedback-manager.readthedocs.io/en/latest/agent-skills/)
 teach coding agents such as Claude Code, Codex, Cursor and GitHub Copilot to
-use feedback-manager correctly. `feedback-manager` integrates it into your
-application, `feedback-manager-learning` makes agents learn from feedback, and
-`feedback-manager-extend` writes adapters and stores for your infrastructure:
+use feedback-manager correctly. The `feedback-manager` skill adds the package
+to your application, `feedback-manager-learning` connects feedback to
+LearnWeave, and `feedback-manager-extend` writes adapters and stores for your
+infrastructure:
 
 ```bash
 npx skills add smuniharish/feedback-manager
