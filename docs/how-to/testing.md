@@ -156,5 +156,4 @@ without waiting. See [expiring stale feedback](expire-feedback.md#testing-expiry
 Certify it with the public contract kit,
 [`FeedbackStoreContract`](../api/testing.md): subclass it and implement
 `make_store`. [Bring your own components](customize-components.md#certify-your-component)
-shows the kits for vector stores, graph stores, artifact repositories, job
-stores, and embedding providers.
+shows a complete certification.

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import pytest
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -242,7 +242,7 @@ async def test_resolving_an_advanced_request_succeeds() -> None:
 
 
 async def test_post_run_provenance_finds_the_run_by_its_run_id() -> None:
-    xai = XAIRuntime(application_id="app", tenant_id="tenant", graph_id="graph")
+    xai = XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant", graph_id="graph"))
     graph = StateGraph(_State)
     graph.add_node("node", lambda state: {})
     graph.add_edge(START, "node")

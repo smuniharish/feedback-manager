@@ -51,11 +51,14 @@ ownership are explicit and contract tests can exercise implementations before
 injection. Native downstream contracts remain owned by their respective
 packages.
 
-**Explicit background learning.** Managers share nothing. Learning is enabled by
-default with process-local storage and a lazily started worker; publication still
-requires explicit review. Applications can disable it with `learning=False` or
-inject durable providers. Expiry remains application-scheduled. See the
-[learning lifecycle](concepts/learning.md) and [recovery guarantees](how-to/background-learning.md).
+**Learning is a separate authority.** Managers share nothing and learn
+nothing on their own. Learning is delegated to LearnWeave through
+`LearnWeaveFeedbackBridge`, which consumes feedback only through public
+contracts (a subscription, a stored query or a change feed) and never writes
+back. Feedback stays an auditable record exactly as submitted, while learned
+knowledge stays derived, reviewable and revocable. Expiry remains
+application-scheduled. See the [learning lifecycle](concepts/learning.md) and
+[durable learning](how-to/durable-learning.md).
 
 **Framework-agnostic.** `import feedback_manager` loads no agent framework.
 Each framework family is an adapter under `feedback_manager.integrations.frameworks`
@@ -87,13 +90,12 @@ touching the core. See [Integrate a custom agent framework](how-to/custom-agents
 | `feedback_manager.integrations` | Framework-neutral adapter contracts and `capture_tool_feedback`. |
 | `feedback_manager.integrations.frameworks` | One adapter package per framework family: `custom` and `langchain` (LangChain and LangGraph). |
 | `feedback_manager.integrations.provenance` | `ProvenanceProvider` implementations, such as `AgxaiProvenanceProvider`. |
-| `feedback_manager.learning` | The learning engine: signals, patterns, candidate artifacts, review, and activation. |
-| `feedback_manager.retrieval` | Scoped retrieval of reviewed learned artifacts. |
+| `feedback_manager.learning` | The LearnWeave bridge: scope resolution, feedback-to-experience mapping, and synchronization. |
 | `feedback_manager.errors` | The exception hierarchy. |
 
 Dependencies point inward: framework integrations depend on the core and
-contracts, while learned-artifact discovery delegates to RetrievalLoom. The
-core domain remains independent of framework runtimes.
+contracts, and learning depends on feedback only through public contracts.
+The core domain remains independent of framework runtimes and of LearnWeave.
 
 ## Non-goals
 

@@ -3,7 +3,7 @@
 ## Contents
 
 - [Feedback pipeline](#feedback-pipeline)
-- [Learning and retrieval storage](#learning-and-retrieval-storage)
+- [Learning bridge](#learning-bridge)
 - [agxai components](#agxai-components)
 - [Certifying with the kits](#certifying-with-the-kits)
 
@@ -20,114 +20,87 @@ Pass each to `FeedbackManager(...)` under the argument shown.
 | `lifecycle_policy` | `contracts.FeedbackLifecyclePolicy` | `authorize_transition(AuthorizeTransitionRequest)`; raise to refuse |
 | `redaction_policy` | `contracts.FeedbackRedactionPolicy` | `redact(feedback) -> FeedbackEvent` |
 | `provenance_provider` | `contracts.ProvenanceProvider` | `async resolve(feedback) -> FeedbackProvenanceReference \| None` |
+| `failure_policy` | `policies.FailurePolicy` | not subclassed: `FailurePolicy(modes={FeedbackStage...: FailureMode...})` |
 | `observability_sink` | `observability.ObservabilitySink` | `emit(event)`; runs inline, so hand network calls to a worker |
 | `manager.subscribe(...)` | `contracts.FeedbackSubscriber` | `async __call__(feedback)`; a plain async function also works, wrapped in `FunctionSubscriber` |
-| `learning_scope_resolver` | `learning.ScopeResolver` | `__call__(feedback) -> ArtifactScope \| None`; a plain function also works |
-| `learning_change_source` | `contracts.changes.FeedbackChangeSource` | `async read_changes(ReadChangesRequest) -> FeedbackChangePage` |
-| `learning_job_store` | `learning.LearningJobStore` | the job queue; see below |
 
-## Learning and retrieval storage
+## Learning bridge
 
-| Component | Subclass | Abstract members |
+Learning lives in the separate `learnweave` package; feedback-manager owns
+only the bridge. Its extension points are passed to
+`LearnWeaveFeedbackBridge(learnweave, scope_resolver=..., mapper=..., observer=...)`
+or to its recovery calls:
+
+| Component | Subclass | Implement |
 |---|---|---|
-| Artifact repository | `storage.artifacts.ArtifactRepository` | `create`, `get`, `get_many`, `versions`, `update(UpdateArtifactRequest)`, `query`, `health`; class flags `durable` and `atomic_projection_intents` |
-| Job queue | `learning.LearningJobStore` | `enqueue(job)`, `claim`, `complete`, `retry`, `dead_letter`, `requeue`, `get`, `list`, `checkpoint`, `save_checkpoint`, each taking its request from `learning.jobs`, and `counts()`; class flag `durable` |
-| Validation policy | `learning.validation.LearningValidationPolicy` | `evaluate(EvaluateArtifactRequest) -> ValidationDecision` |
+| Scope resolver | `learning.ScopeResolver` | `async resolve(feedback) -> learnweave.Scope \| None`; return `None` to quarantine |
+| Experience mapper | `learning.FeedbackExperienceMapper` | `map(MapFeedbackRequest) -> FeedbackMapping`; prefer subclassing `DefaultFeedbackExperienceMapper` |
+| Change feed | `contracts.changes.FeedbackChangeSource` | `async read_changes(ReadChangesRequest) -> FeedbackChangePage`, used by `bridge.sync_changes` |
 | Telemetry | `observability.operations.OperationObserver` | `observe(ObserveOperationRequest)` returning a context manager |
+| Prompt rendering | `integrations.base.LearnedContextInjector` | `render(self, knowledge: RetrievedKnowledge)`; see [framework-adapter.md](framework-adapter.md) |
 
-Set `durable = True` only when data survives a process restart; the manager's
-`require_durable_learning=True` trusts it. Every read and write takes a
-`TenantScope`; a store must never return another tenant's or namespace's
-records. `update` is optimistic: raise `feedback_manager.learning.ArtifactConflictError` when the current
-version is not the request's `expected_version`. To support `LearningEngine(..., atomic_publication=True)`, also
-override `update_with_projection`, `pending_projections`, and
-`acknowledge_projection`, and set
-`atomic_projection_intents = True`.
+Rules for these components:
 
-## Retrieval components
+- A resolver derives scope only from host-authenticated data and returns
+  `None` when it cannot. It must never fall back to a shared scope.
+- A mapper is deterministic and status-independent: every lifecycle state of
+  one feedback item maps to the same experience identity, or re-delivery
+  reports `CONFLICT` instead of `DUPLICATE` and retraction misses. Return
+  `LearningDisposition.RETRACT` for withdrawn feedback, `IGNORE` for feedback
+  without an explicit signal, and never interpret free text into claims.
+- A mapper must keep the experience in the scope it was given; a tenant
+  mismatch raises `FeedbackValidationError`.
+- An observer must not record feedback text, identifiers, or exception
+  messages.
 
-Learned-artifact retrieval runs on RetrievalLoom. Every RetrievalLoom
-component (vector store, graph store, embedding model, reranker, keyword index,
-and the rest) plugs in through an `EngineSetup`, which the retriever builds,
-owns, and closes:
-
-```python
-from retrievalloom import Components, EngineSetup
-from retrievalloom.graph.ladybug_store import LadybugGraphStore
-
-from feedback_manager.retrieval import RetrievalLoomRetriever, default_engine_config
-from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
-
-setup = EngineSetup(
-    default_engine_config(dense=True, graph_depth=1),
-    Components(
-        embedding=MyEmbeddingModel(),  # a retrievalloom EmbeddingModelABC
-        vector_store=LanceDBVectorStore(connection=my_lancedb_connection),
-        graph_store=LadybugGraphStore("graph.lbug"),
-    ),
-)
-retriever = RetrievalLoomRetriever(repository, setup=setup)
-engine = LearningEngine(repository, retriever=retriever)
-```
-
-`default_engine_config` returns feedback-manager's engine configuration; start
-from it and change any field. Pass `engine=` instead of `setup=` to share an
-engine you own; the retriever then never closes it. `LanceDBVectorStore`
-accepts a `uri` or your own `connection`, plus `connect_options`, and never
-closes an injected connection.
+Test resolvers and mappers with plain unit tests plus one end-to-end test
+through a real in-memory `LearnWeave` (see the feedback-manager-learning
+skill's `test_learning_flow.py`). LearnWeave's own storage, retrieval engine,
+access policy, and detectors are LearnWeave components, injected through
+`learnweave.Components`, not feedback-manager components.
 
 ## agxai components
 
 feedback-manager passes agxai components through without wrapping them:
 
 ```python
+from agxai import XAIConfig
+
 from feedback_manager import FeedbackManager
 from feedback_manager.integrations.provenance import (
     AgxaiProvenanceProvider,
     create_agxai_runtime,
 )
 
-runtime = create_agxai_runtime(store=MyProvenanceStore())  # an agxai.ProvenanceStore
+runtime = create_agxai_runtime(
+    config=XAIConfig(application_id="support"),
+    store=MyProvenanceStore(),  # an agxai.ProvenanceStore
+)
 manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(runtime))
 ```
 
-`create_agxai_runtime` also accepts `config`, `registry`, `plugins`,
-`custom_state_capture`, `observability`, `attribution`, `explanation`,
-`policy`, and `capture_policy`. Each must subclass its agxai base class, or it
-raises `FeedbackConfigurationError`. `AgxaiProvenanceProvider(store=...)`
-builds a runtime around a store directly. Certify an agxai store with
+`create_agxai_runtime` accepts `config`, `plugins`, `store`, `observability`,
+`attribution`, `explanation`, `policy`, and `capture_policy`; identity and
+custom state capture belong in `XAIConfig`. Each component must subclass its
+agxai base class, or it raises `FeedbackConfigurationError`.
+`AgxaiProvenanceProvider(runtime, store=...)` reads past runs from a separate
+store, such as a read replica. Certify an agxai store with
 `agxai.testing.ProvenanceStoreContract`, or use the agxai-extend skill.
 
 ## Certifying with the kits
 
 ```python
-from feedback_manager.testing import ArtifactRepositoryContract
+from feedback_manager.testing import FeedbackStoreContract
 
 
-class TestMyRepository(ArtifactRepositoryContract):
-    async def make_repository(self) -> MyRepository:
-        return MyRepository(...)  # new and empty for every test
+class TestMyStore(FeedbackStoreContract):
+    async def make_store(self) -> MyStore:
+        return MyStore(...)  # new and empty for every test
 ```
 
 | Kit | Factory method |
 |---|---|
 | `FeedbackStoreContract` | `make_store` |
-| `ArtifactRepositoryContract` | `make_repository` |
-| `LearningJobStoreContract` | `make_job_store` |
 
 The kit tests are synchronous and run their own event loop, so they work
 under plain pytest, unittest, or `scripts/check_component.py`.
-
-Certify RetrievalLoom components with the pytest kits in
-`retrievalloom.testing` (`VectorStoreContract`, `GraphStoreContract`,
-`EmbeddingModelContract`, and one per component kind). Each defines
-`async make_component(self, tmp_path)`:
-
-```python
-from retrievalloom.testing import VectorStoreContract
-
-
-class TestMyVectorStore(VectorStoreContract):
-    async def make_component(self, tmp_path):
-        return MyVectorStore(str(tmp_path / "vectors"))
-```

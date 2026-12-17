@@ -14,7 +14,6 @@ from feedback_manager import _logging
 from feedback_manager.api.scoped import TenantFeedbackManager
 from feedback_manager.api.stream import FeedbackStream
 from feedback_manager.api.subscription import Subscription
-from feedback_manager.contracts.changes import FeedbackChangeSource
 from feedback_manager.contracts.correlator import FeedbackCorrelator
 from feedback_manager.contracts.handler import FeedbackHandler, FeedbackHandlerResult
 from feedback_manager.contracts.policy import (
@@ -48,15 +47,6 @@ from feedback_manager.errors import (
     FeedbackStoreError,
     FeedbackValidationError,
 )
-from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.learning.jobs import InMemoryLearningJobStore, LearningJobStore
-from feedback_manager.learning.requests import LearnerStartRequest
-from feedback_manager.learning.worker import (
-    BackgroundLearner,
-    ContextScopeResolver,
-    ScopeResolver,
-    as_scope_resolver,
-)
 from feedback_manager.observability.hooks import (
     FEEDBACK_ACKNOWLEDGED,
     FEEDBACK_CANCELLED,
@@ -73,7 +63,6 @@ from feedback_manager.observability.hooks import (
 )
 from feedback_manager.policies.failure import FailurePolicy, FeedbackStage
 from feedback_manager.routing.default_router import DefaultFeedbackRouter
-from feedback_manager.storage.artifacts.memory import InMemoryArtifactRepository
 from feedback_manager.storage.memory import InMemoryFeedbackStore
 
 if TYPE_CHECKING:
@@ -87,7 +76,6 @@ if TYPE_CHECKING:
         FeedbackIdRequest,
         SubmitFeedbackRequest,
     )
-    from feedback_manager.learning.models import ArtifactScope
 
 _logger = _logging.get_logger("feedback_manager.manager")
 
@@ -137,15 +125,6 @@ class FeedbackManager:
             best-effort for every stage.
         observability_sink: Receives observability events. Defaults to
             `LoggingObservabilitySink`.
-        learning: Enable automatic, process-local learning by default. Artifacts
-            remain candidates until explicitly reviewed and activated.
-        learning_engine: Optional engine with an application-supplied artifact repository.
-        learning_job_store: Optional durable queue. Defaults to in-memory jobs.
-        learning_scope_resolver: Trusted scope resolver. By default feedback is
-            quarantined until the host supplies a resolver with an application scope.
-        learning_change_source: Optional atomic replay feed; inferred from a compatible store.
-        require_durable_learning: Reject non-durable artifact, queue, assessment,
-            or experience stores or a missing feedback change feed.
 
     Raises:
         FeedbackConfigurationError: If a collaborator has the wrong type.
@@ -162,14 +141,6 @@ class FeedbackManager:
         redaction_policy: FeedbackRedactionPolicy | None = None,
         failure_policy: FailurePolicy | None = None,
         observability_sink: ObservabilitySink | None = None,
-        learning: bool = True,
-        learning_engine: LearningEngine | None = None,
-        learning_job_store: LearningJobStore | None = None,
-        learning_scope_resolver: ScopeResolver
-        | Callable[[FeedbackEvent], ArtifactScope | None]
-        | None = None,
-        learning_change_source: FeedbackChangeSource | None = None,
-        require_durable_learning: bool = False,
     ) -> None:
         for value, expected, name in (
             (store, FeedbackStore, "store"),
@@ -180,24 +151,11 @@ class FeedbackManager:
             (redaction_policy, FeedbackRedactionPolicy, "redaction_policy"),
             (failure_policy, FailurePolicy, "failure_policy"),
             (observability_sink, ObservabilitySink, "observability_sink"),
-            (learning_engine, LearningEngine, "learning_engine"),
-            (learning_job_store, LearningJobStore, "learning_job_store"),
-            (learning_change_source, FeedbackChangeSource, "learning_change_source"),
         ):
             if value is not None and not isinstance(value, expected):
                 raise FeedbackConfigurationError(
                     f"{name} must be a {expected.__name__}, not {type(value).__name__}"
                 )
-        if not isinstance(learning, bool) or not isinstance(require_durable_learning, bool):
-            raise FeedbackConfigurationError("learning flags must be booleans")
-        scope_resolver: ScopeResolver = ContextScopeResolver()
-        if learning_scope_resolver is not None:
-            try:
-                scope_resolver = as_scope_resolver(learning_scope_resolver)
-            except TypeError:
-                raise FeedbackConfigurationError(
-                    "learning_scope_resolver must be a ScopeResolver or a callable"
-                ) from None
         self._store: FeedbackStore = store if store is not None else InMemoryFeedbackStore()
         self._router: FeedbackRouter = router if router is not None else DefaultFeedbackRouter()
         self._correlator: FeedbackCorrelator = (
@@ -213,38 +171,6 @@ class FeedbackManager:
         self._lock = threading.Lock()
         self._subscribers: dict[object, FeedbackSubscriber] = {}
         self._streams: set[FeedbackStream] = set()
-        self._owns_learning_engine = learning and learning_engine is None
-        if require_durable_learning and not learning:
-            raise FeedbackConfigurationError("durable learning cannot be requested when disabled")
-        self.learning_engine = (
-            (
-                learning_engine
-                if learning_engine is not None
-                else LearningEngine(InMemoryArtifactRepository())
-            )
-            if learning
-            else None
-        )
-        self.background_learner = (
-            BackgroundLearner(
-                self,
-                self.learning_engine,
-                learning_job_store
-                if learning_job_store is not None
-                else InMemoryLearningJobStore(),
-                scope_resolver=scope_resolver,
-                change_source=(
-                    learning_change_source
-                    if learning_change_source is not None
-                    else self._store
-                    if isinstance(self._store, FeedbackChangeSource)
-                    else None
-                ),
-                require_durable=require_durable_learning,
-            )
-            if self.learning_engine is not None
-            else None
-        )
 
     # -- submission ------------------------------------------------------------
 
@@ -488,28 +414,15 @@ class FeedbackManager:
     async def aclose(self) -> None:
         """Close every open stream, so their consumers stop after the delivered events.
 
-        Drain due learning jobs and stop automatic processing. The manager stays
-        usable; submitting more feedback restarts learning. Collaborator stores
-        are not closed: they belong to the application. Delayed retries remain
-        queued for the next start.
+        The manager stays usable. Collaborator stores are not closed: they
+        belong to the application.
         """
         with self._lock:
             streams = tuple(self._streams)
         for stream in streams:
             await stream.aclose()
-        if self.background_learner is not None:
-            await self.background_learner.stop()
-            await self.background_learner.drain()
-        if self._owns_learning_engine and self.learning_engine is not None:
-            await self.learning_engine.aclose()
 
     async def __aenter__(self) -> Self:
-        if (
-            self.background_learner is not None
-            and self.background_learner.change_source is not None
-            and not self.background_learner.running
-        ):
-            await self.background_learner.start(LearnerStartRequest(subscribe=False))
         return self
 
     async def __aexit__(
@@ -654,13 +567,6 @@ class FeedbackManager:
         return handlers
 
     async def _publish(self, event: FeedbackEvent) -> None:
-        if self.background_learner is not None:
-            await self._failure_policy.run_stage(
-                FeedbackStage.SUBSCRIBER,
-                partial(self._enqueue_learning, event),
-                feedback_id=event.feedback_id,
-                on_error=partial(self._report_failure, event),
-            )
         with self._lock:
             streams = tuple(self._streams)
             subscribers = tuple(self._subscribers.values())
@@ -674,12 +580,6 @@ class FeedbackManager:
                 feedback_id=event.feedback_id,
                 on_error=on_error,
             )
-
-    async def _enqueue_learning(self, event: FeedbackEvent) -> None:
-        assert self.background_learner is not None
-        job = await self.background_learner.enqueue(event)
-        if job is not None and not self.background_learner.running:
-            await self.background_learner.start(LearnerStartRequest(subscribe=False))
 
     @staticmethod
     def _check_submission_tenant(event: FeedbackEvent, tenant: str | None) -> None:

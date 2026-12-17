@@ -35,7 +35,7 @@ for a fix before disclosing the issue publicly.
 
 Out of scope:
 
-- vulnerabilities in LangChain, LangGraph, `agxai`, LanceDB, or LadybugDB;
+- vulnerabilities in LangChain, LangGraph, `agxai`, or LearnWeave;
   please report those to their projects;
 - the security of stores, handlers, subscribers, and policies that applications
   implement themselves;

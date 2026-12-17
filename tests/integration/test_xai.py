@@ -17,6 +17,7 @@ from agxai import (
     InMemoryProvenanceStore,
     ProvenanceLink,
     ProvenanceStore,
+    XAIConfig,
     XAIRuntime,
 )
 from agxai import ExecutionContext as XaiContext
@@ -64,7 +65,7 @@ class State(TypedDict, total=False):
 
 
 def _runtime() -> XAIRuntime:
-    return XAIRuntime(application_id="app", tenant_id="tenant", graph_id="graph")
+    return XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant", graph_id="graph"))
 
 
 def _chain(*nodes: tuple[str, Any], checkpointer: Any = None) -> Any:
@@ -279,7 +280,7 @@ class TestCompletedRuns:
 
         xai = _runtime()
         store = LooseStore()
-        xai.register(ProvenanceStore, store)
+        xai.register(store)
         run_id = uuid4()
         execution = _execution(run_id)
         await store.write(execution)
@@ -340,7 +341,7 @@ class TestFailures:
                 yield  # pragma: no cover - makes this an async generator
 
         xai = _runtime()
-        xai.register(ProvenanceStore, BrokenStore())
+        xai.register(BrokenStore())
         sink = RecordingSink()
         context = ExecutionContext(run_id=str(uuid4()))
 

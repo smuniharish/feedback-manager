@@ -432,7 +432,6 @@ class TestObservabilityIsolation:
         manager = FeedbackManager(
             router=DefaultFeedbackRouter(default_handlers=(Exploding(),)),
             observability_sink=sink,
-            learning=False,
         )
 
         with caplog.at_level(logging.WARNING):
@@ -889,7 +888,7 @@ class TestRequests:
             request.reason = "changed"  # type: ignore[misc]
 
     async def test_one_request_submits_the_same_feedback_once(self, target: FeedbackTarget) -> None:
-        manager = FeedbackManager(learning=False)
+        manager = FeedbackManager()
         request = SubmitFeedbackRequest(
             source="human", category="rating", target=target, idempotency_key="same"
         )
@@ -899,7 +898,7 @@ class TestRequests:
     async def test_resolve_records_the_reason_with_the_resolution(
         self, target: FeedbackTarget
     ) -> None:
-        manager = FeedbackManager(learning=False)
+        manager = FeedbackManager()
         event = await _submit(manager, target)
         await manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
         await manager.mark_handled(FeedbackIdRequest(feedback_id=event.feedback_id))

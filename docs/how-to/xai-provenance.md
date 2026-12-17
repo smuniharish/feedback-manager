@@ -12,12 +12,12 @@ Create one `XAIRuntime`, instrument your graph with it, and give the same
 runtime to the manager:
 
 ```python
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 
 from feedback_manager import FeedbackManager
 from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
 
-xai = XAIRuntime(application_id="support-bot", tenant_id="acme", graph_id="refunds")
+xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="refunds"))
 manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
 
 graph = xai.instrument(builder.compile())

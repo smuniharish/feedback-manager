@@ -26,7 +26,6 @@ PUBLIC_MODULES = [
     "feedback_manager.learning",
     "feedback_manager.observability",
     "feedback_manager.policies",
-    "feedback_manager.retrieval",
     "feedback_manager.routing",
     "feedback_manager.storage",
 ]
@@ -54,8 +53,7 @@ def _run(code: str) -> subprocess.CompletedProcess[str]:
 def test_importing_the_core_does_not_load_any_agent_framework() -> None:
     code = (
         "import sys, feedback_manager, feedback_manager.integrations, "
-        "feedback_manager.integrations.frameworks.custom, feedback_manager.learning, "
-        "feedback_manager.retrieval; "
+        "feedback_manager.integrations.frameworks.custom, feedback_manager.learning; "
         "print(sorted(m for m in ('agxai', 'langgraph', 'langchain_core') if m in sys.modules))"
     )
 

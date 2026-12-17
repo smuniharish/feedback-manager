@@ -57,14 +57,22 @@ uv run zensical build --strict
 
 The documentation embeds the example sources, so a changed example changes its
 page. Diagrams are Mermaid sources under `diagrams/`, rendered to PNG with
-Mermaid CLI 12.0.0. Install it globally; it needs Node.js 22.13 or later.
+Mermaid CLI 12.2.0. Install it globally; it needs Node.js 22.13 or later.
 `--allow-scripts=puppeteer` lets Puppeteer download the headless browser the
 CLI renders with:
 
 ```bash
-npm install --global --allow-scripts=puppeteer @mermaid-js/mermaid-cli@12.0.0
+npm install --global --allow-scripts=puppeteer @mermaid-js/mermaid-cli@12.2.0
 node scripts/render-diagrams.mjs
 node scripts/render-diagrams.mjs --check
+```
+
+To render with an installed browser such as Microsoft Edge instead of
+downloading one, point Puppeteer at it before rendering:
+
+```powershell
+$env:PUPPETEER_EXECUTABLE_PATH = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+node scripts/render-diagrams.mjs
 ```
 
 Commit a changed diagram source together with its rendered image and the

@@ -10,7 +10,7 @@ needs an external service.
     ---
 
     Install the core, or add the LangChain and OpenTelemetry extras you use.
-    RetrievalLoom is included with the core package; it needs no model download.
+    LearnWeave is included with the core package; it needs no model download.
 
 -   :material-rocket-launch:{ .lg .middle } __[Quickstart](quickstart.md)__
 

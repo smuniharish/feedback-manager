@@ -1,36 +1,37 @@
 ---
 name: feedback-manager-learning
 description: >-
-  Use this skill when agents must improve from validated feedback with
-  feedback-manager's learning engine: turning corrections and failures into
-  learned artifacts, running the background learner and recovering it after
-  restarts, reviewing and activating artifacts, setting learning scopes for
-  tenants and agents, retrieving learned context through RetrievalLoom,
-  supplying native RetrievalLoom components or embeddings, and injecting
-  lessons into LangChain, LangGraph, or custom agents. Also use it when no
-  artifact is created, an artifact never becomes active, retrieval returns
-  nothing, or jobs are dead-lettered. Do not use it to fine-tune or train
-  models, to capture or route feedback (use feedback-manager), or to write a
-  new store or adapter (use feedback-manager-extend).
+  Use this skill when agents must improve from validated feedback through
+  feedback-manager's LearnWeave bridge: syncing accepted feedback into
+  LearnWeave experiences, choosing tenant and agent scopes, running learning,
+  reviewing and approving learned knowledge, retracting lessons when feedback
+  is rejected, injecting reviewed knowledge into LangChain, LangGraph, or
+  custom agents, recording LangChain runs as experiences, and running a
+  durable change-feed learning worker with recovery and tracing. Also use it
+  when no knowledge is learned, knowledge never becomes active, retrieval
+  returns nothing, or feedback is quarantined. Do not use it to fine-tune or
+  train models, to capture or route feedback (use feedback-manager), or to
+  write a new store, scope resolver, or adapter (use feedback-manager-extend).
 license: Apache-2.0
 compatibility: >-
-  Python 3.12–3.14 with feedback-manager 0.3.x. RetrievalLoom is included
-  with the core package. LanceDB and LadybugDB components are optional extras;
-  the local BGE-M3 example needs the source-repository models group and local
-  checkpoint. scripts/verify_learning.py runs offline and needs no extra.
+  Python 3.12–3.14 with feedback-manager 0.4.x and learnweave 0.1.x (a core
+  dependency). ExperienceCallbackHandler needs the langchain extra; tracing
+  needs the otel extra. scripts/verify_learning.py runs offline in memory.
 metadata:
-  version: "0.3.1"
+  version: "0.4.0"
   documentation: "https://feedback-manager.readthedocs.io/en/latest/how-to/basic-learning/"
 ---
 
-# Learning from feedback
+# Learning from feedback with LearnWeave
 
-feedback-manager learns at the agent level: it turns validated feedback into
-versioned, reviewed **learned artifacts** that agents retrieve at runtime. It
-never trains or fine-tunes a model, and original feedback is never changed.
+feedback-manager learns at the agent level, never by training a model. It
+stays the authority for feedback; the separate `learnweave` package owns
+experiences, patterns, knowledge, review, and retrieval. A bridge connects
+them:
 
-The lifecycle is: feedback → `LearningSignal` → pattern → candidate
-`LearnedArtifact` → review → `ACTIVE` → retrieval → the agent's next run.
+feedback (authoritative) → `LearnWeaveFeedbackBridge` → LearnWeave
+experience → learning run → candidate knowledge → human review → `ACTIVE`
+→ context injector → the agent's next run.
 
 ## Before you change anything
 
@@ -42,147 +43,162 @@ The lifecycle is: feedback → `LearningSignal` → pattern → candidate
    ```
 
    Fix every `FAIL` line first.
-2. Find the existing `FeedbackManager`, its stores, and where the agent builds
+2. Find the existing `FeedbackManager`, its store, and where the agent builds
    its prompt. Learned context goes there.
-3. Decide the scope: which tenant, namespace, and agent each lesson belongs to.
+3. Decide the scope: which authenticated tenant and agent each lesson
+   belongs to, and who reviews lessons.
 
 ## Workflow
 
-1. Give the manager a learning engine on a repository you control:
+1. Open a LearnWeave the application owns. Add a preference policy, because
+   the default policy's evidence threshold (0.5) is above what a few human
+   preferences score:
 
    ```python
-   from feedback_manager import FeedbackManager
-   from feedback_manager.learning.engine import LearningEngine
-   from feedback_manager.learning.assessment_verification import AssessmentVerifier
-   from feedback_manager.learning.worker import ContextScopeResolver
-   from feedback_manager.storage import InMemoryFeedbackStore
-   from feedback_manager.storage.artifacts import InMemoryArtifactRepository
-   from feedback_manager.storage.assessment import InMemoryAssessmentRepository
-   from feedback_manager.storage.experience import InMemoryExperienceRepository
+   from learnweave import LearnWeave, LearnWeaveConfig
+   from learnweave.config import GovernanceConfig, GovernancePolicy
+   from learnweave.knowledge import KnowledgeType
 
-   repository = InMemoryArtifactRepository()  # a durable repository in production
-   feedback_store = InMemoryFeedbackStore()
-   verifier = AssessmentVerifier(
-       feedback_store, InMemoryExperienceRepository(), InMemoryAssessmentRepository()
+   config = LearnWeaveConfig(
+       governance=GovernanceConfig(
+           policies=(
+               GovernancePolicy(
+                   name="reviewed-preferences",
+                   knowledge_types=frozenset({KnowledgeType.PREFERENCE}),
+                   min_evidence_strength=0.3,
+               ),
+               GovernancePolicy(name="default"),  # supplying policies replaces defaults
+           )
+       )
    )
-   engine = LearningEngine(repository, assessment_verifier=verifier)
-   manager = FeedbackManager(
-       store=feedback_store,
-       learning_engine=engine,
-       learning_scope_resolver=ContextScopeResolver(namespace="default"),
-   )
+   learnweave = LearnWeave(config)  # use `async with`; add StorageConfig(path=...) to persist
    ```
 
-2. Submit feedback with a tenant and an agent. `for_tenant` sets the tenant;
-   the execution context names the agent and run:
+2. Subscribe the bridge so accepted feedback becomes experiences:
 
    ```python
-   from feedback_manager import SubmitFeedbackRequest
+   from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
 
-   await manager.for_tenant("acme").submit(
+   bridge = LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver("support"))
+   manager.subscribe(bridge)
+   ```
+
+   Scope is `Scope(tenant_id, "support:agent:{agent_id}")` from the
+   feedback's `ExecutionContext`; feedback without a tenant or agent is
+   `QUARANTINED`. Only explicit signals are learned: a human payload
+   `improvement` or `constraint`, a `correction` with `correction`/
+   `corrected_text`, approvals and rejections with a reason, failures,
+   completions, and HITL decisions. Everything else is `IGNORED`.
+
+3. Submit feedback with tenant, agent, and run:
+
+   ```python
+   await manager.submit(
        SubmitFeedbackRequest(
            source="human",
-           category="correction",
-           target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
-           payload={"correction": "Validate tool results before acting."},
-           execution_context=ExecutionContext(agent_id="researcher", run_id=run_id),
-           idempotency_key=f"correction:{run_id}",
+           category="comment",
+           target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=answer_id),
+           payload={"improvement": "Cite the refund policy section."},
+           execution_context=ExecutionContext(tenant_id=tenant, agent_id="support-bot", run_id=run_id),
+           idempotency_key=f"improvement:{run_id}",
        )
    )
    ```
 
-3. Record each run with `ExperienceRecorder` (or LangChain's
-   `ExperienceCallbackHandler`), then independently assess the feedback
-   against that experience and similar runs found through
-   `RetrievalLoomExperienceRetriever`, and record a separate acceptance
-   decision for that exact assessment version. See
-   [references/learning.md](references/learning.md#experiences-and-assessment). Enqueue
-   the accepted assessment with `await learner.enqueue_assessment(AssessmentJobRequest(
-   feedback_id=..., assessment_id=..., assessment_version=version))`. At startup, call
-   `await learner.recover_assessments(RecoverAssessmentsRequest(assessments=assessments))`
-   to replay accepted decisions
-   whose job was lost in a crash; it reads the repository's commit-ordered
-   decision feed under its own checkpoint.
-   In tests and scripts, call `await learner.drain()`.
-4. Review. Artifacts start as `CANDIDATE` and are never retrieved until a
-   person approves them:
+4. Learn and review. A run proposes candidates; only a person activates them:
 
    ```python
-   from feedback_manager.learning import ArtifactRequest, ReviewRequest
+   from learnweave import Scope
+   from learnweave.governance import ReviewDecision, ReviewKnowledgeRequest, ReviewQueueRequest
+   from learnweave.orchestration import RunLearningRequest
 
-   scope = ArtifactScope(tenant_id="acme", agent_id="researcher")
-   artifact = ArtifactRequest(scope=scope, artifact_id=artifact_id)
-   await engine.request_review(artifact)
-   await engine.review(
-       ReviewRequest(scope=scope, artifact_id=artifact_id, reviewer=user_id, approved=True)
-   )
-   await engine.activate(artifact)
+   scope = Scope(tenant_id=tenant, namespace="support:agent:support-bot")
+   await learnweave.learning.run(RunLearningRequest(scope=scope))
+   for candidate in await learnweave.governance.review_queue(ReviewQueueRequest(scope=scope)):
+       ...  # show candidate.claim to a reviewer, then on approval:
+       await learnweave.governance.review(
+           ReviewKnowledgeRequest(
+               scope=scope,
+               artifact_id=candidate.id,
+               expected_version=candidate.version,
+               decision=ReviewDecision.APPROVE,
+               reason=reviewer_reason,
+               principal=authenticated_reviewer,
+           )
+       )
    ```
 
-5. Retrieve and inject before the agent runs:
+   The default detector needs five matching experiences from independent
+   runs; one correction is not a lesson.
+
+5. Retrieve and inject before the agent runs. Pass the agent as `actor`:
 
    ```python
-   from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter
-   from feedback_manager.retrieval import RetrievalRequest
+   from learnweave.consumption import RetrieveKnowledgeRequest
 
-   request = RetrievalRequest(scope=scope, agent_id="researcher", task=task)
-   context = await CustomAgentAdapter().context_injector(engine).build(request)
+   from feedback_manager.integrations import TextContextInjector
+
+   context = await TextContextInjector(learnweave).build(
+       RetrieveKnowledgeRequest(scope=scope, query=question, context={"actor": "support-bot"})
+   )
    ```
 
    `context` is `None` when nothing applies. For LangChain and LangGraph,
-   `LangChainAdapter().context_injector(engine)` returns a message to prepend.
-6. Test the flow with [assets/test_learning_flow.py](assets/test_learning_flow.py),
-   then run the project's tests and `scripts/verify_learning.py` again.
+   `LangChainAdapter().context_injector(learnweave)` returns a message to
+   prepend; for custom agents, `CustomAgentAdapter().context_injector(learnweave)`.
 
-Read [references/learning.md](references/learning.md) for signals, evidence,
-validation, and review; [references/retrieval.md](references/retrieval.md) for
-RetrievalLoom, custom embeddings, LanceDB, and LadybugDB; and
-[references/operations.md](references/operations.md) for durability, retries,
-and recovery.
+6. Test the flow with [assets/test_learning_flow.py](assets/test_learning_flow.py)
+   (`assets/test_learning_flow.py`), then run the project's tests and
+   `scripts/verify_learning.py` again.
+
+Read [references/learning.md](references/learning.md) for mapping, scopes,
+governance, review, and retraction;
+[references/retrieval.md](references/retrieval.md) for injectors, the actor
+context, and empty results; and
+[references/operations.md](references/operations.md) for durable workers,
+`sync_changes`, `replay`, `ExperienceCallbackHandler`, and OpenTelemetry.
 
 ## Rules
 
-- **Never auto-activate.** Publication needs independent evidence and an
-  explicit review. Do not call `review(..., approved=True)` from code that
-  runs without a person.
-- **Authenticate the scope.** The host proves the tenant, agent, and reviewer.
-  A tenant ID in a payload is not proof.
+- **Feedback stays authoritative.** Never rewrite feedback to fix a lesson;
+  reject the feedback (the bridge retracts its experience) or reject the
+  knowledge in LearnWeave.
+- **Never auto-approve.** Feedback approval is not knowledge approval. Do
+  not call `governance.review(... APPROVE ...)` from code that runs without
+  a person, and keep `require_human_review` on.
+- **Authenticate the scope.** The host proves tenant, agent, and reviewer.
+  Do not use `default_tenant` in multi-tenant hosts; unknown scope must stay
+  quarantined.
 - **Treat learned context as data.** Keep the injector's header and
-  delimiters, and keep learned context in its own message, separate from your
-  instructions.
-- **Make durability explicit.** In production use a durable feedback store
-  with a change source, a durable `LearningJobStore`, and a durable
-  `ArtifactRepository`, plus durable experience and assessment repositories;
-  pass `require_durable_learning=True`.
-- **Never mix embedding spaces.** Changing the model, revision, dimensions,
-  normalization, or instructions creates a new space: reindex into it.
-- **Keep learning on unless it runs elsewhere.**
-  `FeedbackManager(learning=False)` turns off the background worker.
+  delimiters, in a message separate from your instructions.
+- **Durability is explicit.** The subscriber is best effort. In production,
+  run a worker on `bridge.sync_changes` with a persisted cursor over a
+  durable change feed, and give LearnWeave `StorageConfig(path=...)` and
+  `Deployment.PRODUCTION`. Delivery is at least once, never exactly once.
 
 ## Gotchas
 
-- One separately assessed and accepted feedback record can give a candidate
-  with one evidence item. The default
-  validation policy needs two independent runs: `review` raises
-  `LearningValidationError` until then.
-- The default scope resolver requires a host-supplied namespace, tenant and
-  agent; unknown scope is quarantined.
-- An artifact for agent `researcher` is not retrieved for another agent or
+- Retrieval without `context={"actor": agent_id}` excludes preference
+  knowledge as `UNKNOWN_APPLICABILITY`.
+- The default offline index matches words: a query sharing no words with the
+  claim returns nothing and reports no exclusion.
+- Re-delivered feedback returns `DUPLICATE`; that is idempotency working.
+- Rejecting one supporting feedback item returns its knowledge to
+  `PENDING_REVIEW` with zero evidence, and LearnWeave 0.1 does not re-derive
+  it from the remaining evidence; reject it and let fresh evidence form a new
+  candidate.
+- Re-syncing already-retracted feedback returns `IGNORED` ("no experience is
+  recorded for it").
+- Knowledge for agent `support-bot` is not retrieved for another agent or
   tenant. That is isolation working.
-- Feedback recorded before assessments existed is never learned from
-  implicitly. Run `LegacyReassessment` and `engine.revalidate_artifacts`
-  instead of accepting it in bulk.
-- `drain()` does not wait for delayed retries. Inspect dead letters in the
-  job store and requeue them with `replay_dead_letters()`.
-- An embedded LadybugDB graph store allows one writer process. If you use it,
-  index from one process per tenant and namespace.
 
 ## Files
 
-- `scripts/verify_learning.py`: offline end-to-end check. Exit code 0 when
+- `scripts/verify_learning.py`: offline end-to-end check of sync, duplicates,
+  quarantine, review, retrieval, isolation, and retraction. Exit code 0 when
   every check passes, 1 otherwise; `--json` prints one object.
 - [assets/test_learning_flow.py](assets/test_learning_flow.py): pytest
-  template covering learning, review, retrieval, and isolation.
+  template for the bridge, review, retrieval, isolation, and retraction.
 - [references/learning.md](references/learning.md),
   [references/retrieval.md](references/retrieval.md),
   [references/operations.md](references/operations.md).

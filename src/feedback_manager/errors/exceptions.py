@@ -97,11 +97,19 @@ class FeedbackSubscriberError(FeedbackManagerError):
     """Raised when a subscriber fails in ``BLOCKING`` mode."""
 
 
+class FeedbackLearningError(FeedbackManagerError):
+    """Raised when LearnWeave rejects or fails a feedback synchronization.
+
+    The LearnWeave exception is chained as ``__cause__``.
+    """
+
+
 __all__ = [
     "FeedbackConfigurationError",
     "FeedbackConflictError",
     "FeedbackCorrelationError",
     "FeedbackHandlerError",
+    "FeedbackLearningError",
     "FeedbackLifecycleError",
     "FeedbackManagerError",
     "FeedbackNotFoundError",

@@ -7,8 +7,8 @@ not part of the Python package and add no runtime behavior.
 | Skill | Use it to |
 | --- | --- |
 | [`feedback-manager`](skills/feedback-manager/SKILL.md) | Capture, store, route, query, and resolve feedback; record human-in-the-loop decisions; link feedback to agxai provenance |
-| [`feedback-manager-learning`](skills/feedback-manager-learning/SKILL.md) | Turn validated feedback into reviewed lessons, run the background learner, and retrieve lessons into agents |
-| [`feedback-manager-extend`](skills/feedback-manager-extend/SKILL.md) | Write and certify your own stores, framework adapters, repositories, vector and graph stores, embedding providers, and other components |
+| [`feedback-manager-learning`](skills/feedback-manager-learning/SKILL.md) | Send feedback to LearnWeave through the learning bridge, review the knowledge it learns, and retrieve it into agents |
+| [`feedback-manager-extend`](skills/feedback-manager-extend/SKILL.md) | Write and certify your own stores, change feeds, framework adapters, learning scope resolvers and mappers, and other components |
 
 ## Install
 

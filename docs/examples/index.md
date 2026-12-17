@@ -24,10 +24,9 @@ Offline, deterministic, and fast: no model, no network, no database.
 | [04 Generation interruption](basics.md#04-generation-interruption) | Record a generation stopped mid-stream, with its partial output. |
 | [05 Evaluator feedback](basics.md#05-evaluator-feedback) | Route low evaluator scores to a review queue. |
 | [06 Provenance](basics.md#06-provenance) | Link feedback to `agxai` decisions and evidence. |
-| [13 Basic learning](../how-to/basic-learning.md) | Aggregate scoped feedback and manually review a learned strategy. |
-| [14 Custom agent](../how-to/custom-agents.md) | Integrate a hand-written agent loop through the dependency-free adapter. |
-| [18 Experience learning](../how-to/experiences.md#complete-example) | Record runs, assess feedback against similar runs, accept the assessment, learn a candidate, and purge a run. |
-| [19 LangGraph experience capture](../how-to/experiences.md#capture-langchain-and-langgraph-runs) | Record a LangGraph run's input, node transitions, tool calls and output with one callback handler. |
+| [13 Basic learning](../how-to/basic-learning.md) | Learn a candidate from scoped feedback with LearnWeave, review it, and render it as agent context. |
+| [14 Custom agent](../how-to/custom-agents.md) | Integrate a hand-written agent loop through the dependency-free adapter, and inject reviewed LearnWeave knowledge into its next prompt. |
+| [15 Durable learning](../how-to/durable-learning.md) | Learn from a SQLite store's change feed, resume from a cursor, and replay idempotently after a restart. |
 
 ## Agents
 
@@ -52,6 +51,3 @@ Infrastructure-backed patterns.
 | [11 Grafana dashboard](production.md#grafana-dashboard) | Dashboards over the feedback table, and lifecycle annotations from a sink. | PostgreSQL, Grafana |
 | [12 Realistic data](production.md#realistic-data) | Varied, organic feedback for the dashboard. | PostgreSQL |
 | [Streamlit UI](production.md#streamlit-ui) | A feedback capture and review screen. | Optionally PostgreSQL |
-| [15 Background learning](../how-to/background-learning.md) | Durable automatic learning with the default RetrievalLoom engine and tenant/agent isolation. | Examples group |
-| [16 Bring your own components](../how-to/customize-components.md#a-complete-example) | Inject a feedback store, an agxai provenance store, and a RetrievalLoom engine with a custom embedding, LanceDB and LadybugDB; certify the store with a contract kit. | `lancedb`, `ladybugdb` extras |
-| [17 Local BGE-M3](../how-to/hybrid-retrieval.md#optional-local-bge-m3-embeddings) | Inject a local FlagEmbedding model through RetrievalLoom's native embedding contract; no model download. | `models` group and ignored `models/bge-m3` checkpoint |

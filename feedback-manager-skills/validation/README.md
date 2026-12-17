@@ -46,7 +46,7 @@ check each snippet and claim against its source:
 | Public imports, signatures, and the package version | [`src/feedback_manager/__init__.py`](../../src/feedback_manager/__init__.py), [`pyproject.toml`](../../pyproject.toml), and the [API reference](../../docs/api/index.md) |
 | Submission, lifecycle, queries, and delivery | [`src/feedback_manager/api/manager.py`](../../src/feedback_manager/api/manager.py) and [`src/feedback_manager/core/lifecycle.py`](../../src/feedback_manager/core/lifecycle.py) |
 | Component contracts | [`src/feedback_manager/contracts/`](../../src/feedback_manager/contracts/) and the contract kits in [`src/feedback_manager/testing.py`](../../src/feedback_manager/testing.py) |
-| Learning, validation, and retrieval | [`src/feedback_manager/learning/`](../../src/feedback_manager/learning/), [`src/feedback_manager/retrieval/`](../../src/feedback_manager/retrieval/), and [`src/feedback_manager/storage/`](../../src/feedback_manager/storage/) |
+| Learning bridge, review, and retrieval | [`src/feedback_manager/learning/`](../../src/feedback_manager/learning/) (the bridge, scope resolvers, and mapper), [`src/feedback_manager/integrations/base.py`](../../src/feedback_manager/integrations/base.py) (context injectors), and the installed [`learnweave`](https://pypi.org/project/learnweave/) package for learning runs, governance, and retrieval |
 | Framework adapters and failure capture | [`src/feedback_manager/integrations/`](../../src/feedback_manager/integrations/), [LangChain failures](../../docs/how-to/langchain-failures.md), and [human-in-the-loop](../../docs/how-to/langgraph-hitl.md) |
 | Provenance and agxai components | [`src/feedback_manager/integrations/provenance/agxai.py`](../../src/feedback_manager/integrations/provenance/agxai.py) and [provenance](../../docs/concepts/provenance.md) |
 | Failure isolation and security | [failure isolation](../../docs/how-to/failure-isolation.md) and [security](../../docs/operations/security.md) |
@@ -67,7 +67,8 @@ near-misses to the sibling skill:
 | "Record every tool timeout in our agent." | `feedback-manager` |
 | "Which decision was this complaint about?" | `feedback-manager` |
 | "Make the agent stop repeating corrected mistakes." | `feedback-manager-learning` |
-| "Retrieval returns nothing for our agent." | `feedback-manager-learning` |
+| "LearnWeave retrieval returns nothing for our agent." | `feedback-manager-learning` |
+| "Write a scope resolver for the learning bridge." | `feedback-manager-extend` |
 | "Store feedback in PostgreSQL." | `feedback-manager-extend` |
 | "Support CrewAI agents." | `feedback-manager-extend` |
 | "Build a dashboard UI for traces." | none |

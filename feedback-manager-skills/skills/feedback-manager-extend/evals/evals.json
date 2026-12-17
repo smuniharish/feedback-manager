@@ -30,16 +30,16 @@
     },
     {
       "id": 3,
-      "prompt": "Replace the in-memory artifact repository with one on our Postgres database so learned artifacts survive restarts, and make sure feedback-manager accepts it for durable learning.",
-      "expected_output": "A PostgresArtifactRepository subclassing ArtifactRepository implementing create, get, get_many, versions, update with optimistic expected_version checks, query, and health, with durable = True, certified with ArtifactRepositoryContract, and wired with FeedbackManager(learning_engine=LearningEngine(repo), require_durable_learning=True) alongside a durable job store and change source.",
+      "prompt": "Our hosts authenticate an organization ID, not a tenant ID in ExecutionContext, and our bots share lessons per team. Write a scope resolver for the LearnWeave learning bridge that maps feedback to the right learning scope and never leaks lessons between organizations.",
+      "expected_output": "A ScopeResolver subclass from feedback_manager.learning whose async resolve(feedback) looks up the host-authenticated organization and team, returns a learnweave Scope with that tenant and a team namespace, and returns None (quarantine) when the organization or team is unknown; wired with LearnWeaveFeedbackBridge(learnweave, scope_resolver=...) and covered by unit tests for the scoped and quarantined cases plus a bridge round trip.",
       "files": [],
       "assertions": [
-        "Subclasses ArtifactRepository and implements every abstract method",
-        "update raises ArtifactConflictError when the stored version differs from expected_version",
-        "Every read and write is filtered by TenantScope",
-        "Sets durable = True only for the persistent implementation",
-        "Certifies it with ArtifactRepositoryContract",
-        "Explains that require_durable_learning=True also needs a durable job store and change source"
+        "Subclasses feedback_manager.learning.ScopeResolver and implements async resolve(feedback)",
+        "Returns a learnweave Scope whose tenant comes from host-authenticated data, not from the feedback payload",
+        "Returns None for unknown organizations or teams instead of a shared default scope",
+        "Passes the resolver to LearnWeaveFeedbackBridge(learnweave, scope_resolver=...)",
+        "A test shows unknown scope yields LearningAction.QUARANTINED",
+        "A test shows feedback from one organization is never retrieved for another"
       ]
     }
   ]

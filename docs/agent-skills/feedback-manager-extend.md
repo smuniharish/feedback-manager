@@ -2,20 +2,21 @@
 
 The `feedback-manager-extend` skill teaches a coding agent to extend
 feedback-manager through its abstract base classes. Every collaborator of
-`FeedbackManager` and the learning engine is one: subclass it, inject the
-instance, and certify it with the matching contract kit in
-`feedback_manager.testing`. Nothing else in the application changes.
+`FeedbackManager` and of the LearnWeave learning bridge is one: subclass it,
+inject the instance, and certify it with the matching contract kit or tests.
+Nothing else in the application changes.
 
 | You are writing | Subclass | Certify with |
 | --- | --- | --- |
 | Feedback storage | `FeedbackStore` | `FeedbackStoreContract` |
+| A change feed for durable learning | `FeedbackChangeSource` | an ordered, replayable `read_changes` test |
 | A framework integration | `FrameworkAdapter` | the bundled adapter tests |
-| Artifact storage | `ArtifactRepository` | `ArtifactRepositoryContract` |
-| A learning job queue | `LearningJobStore` | `LearningJobStoreContract` |
-| A vector database | RetrievalLoom `VectorStoreABC` | `retrievalloom.testing.VectorStoreContract` |
-| A graph database | RetrievalLoom `GraphStoreABC` | `retrievalloom.testing.GraphStoreContract` |
-| An embedding model | RetrievalLoom `EmbeddingModelABC` | `retrievalloom.testing.EmbeddingModelContract` |
+| Learning scope for your tenancy | `ScopeResolver` | unit tests: an authenticated scope or `None` (quarantine) |
+| Feedback-to-experience mapping | `FeedbackExperienceMapper` | unit tests plus a bridge round trip |
 | agxai provenance storage | `agxai.ProvenanceStore` | `agxai.testing.ProvenanceStoreContract` |
+
+LearnWeave's own storage, retrieval engine and access policy are LearnWeave
+components, injected through `learnweave.Components`.
 
 [:material-github: View on GitHub](https://github.com/smuniharish/feedback-manager/tree/master/feedback-manager-skills/skills/feedback-manager-extend){ .md-button }
 [:material-download: Install](index.md#agentic-installation){ .md-button }
@@ -24,8 +25,9 @@ instance, and certify it with the matching contract kit in
 
 The agent loads the skill to write, test or debug such a component: a store on
 PostgreSQL, MySQL, MongoDB or DynamoDB; an adapter for Agno, CrewAI, AutoGen,
-Semantic Kernel or a custom agent loop; a learning component; or a custom agxai
-provenance store passed through to feedback-manager. It also loads it for a
+Semantic Kernel or a custom agent loop; a change feed, scope resolver or
+experience mapper for the learning bridge; or a custom agxai provenance store
+passed through to feedback-manager. It also loads it for a
 failing contract test or a `FeedbackConfigurationError` for a component.
 
 To add feedback capture to an application, it hands over to the
@@ -44,10 +46,10 @@ retrieval, it hands over to the
        new, empty store on a disposable database.
     3. Run the contract, or `scripts/check_component.py`. Fix the first broken
        promise and rerun until every promise holds.
-    4. Inject it: `FeedbackManager(store=PostgresFeedbackStore(...))`.
-
-    The same steps work for every component in the table: the checker finds
-    the contract from the component's base class.
+    4. Inject it: `FeedbackManager(store=PostgresFeedbackStore(...))`. For
+       durable learning, also implement `FeedbackChangeSource` on the same
+       store, so a worker can run `LearnWeaveFeedbackBridge.sync_changes`
+       over it.
 
 === "A framework adapter"
 
@@ -114,8 +116,7 @@ PASS  test_transitions_are_compare_and_set
 All 6 promises hold.
 ```
 
-It supports `FeedbackStore`, `ArtifactRepository` and `LearningJobStore`.
-Certify RetrievalLoom components with the pytest kits in `retrievalloom.testing`.
+It supports `FeedbackStore`.
 
 | Option | Effect |
 | --- | --- |

@@ -53,9 +53,7 @@
     traces, write an [observability sink](concepts/observability.md).
 
 ??? question "Which Python versions are supported?"
-    Python 3.12, 3.13, and 3.14, on Linux, macOS, and Windows. On Windows,
-    the `ladybugdb` extra needs a uv-managed Python; see
-    [troubleshooting](operations/troubleshooting.md#storage).
+    Python 3.12, 3.13, and 3.14, on Linux, macOS, and Windows.
 
 ??? question "How stable is the API?"
     feedback-manager follows semantic versioning, and every release is listed

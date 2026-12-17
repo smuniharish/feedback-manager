@@ -12,7 +12,7 @@ Run with:
 import asyncio
 from typing import Any, TypedDict
 
-from agxai import DecisionInput, DecisionType, EvidenceInput, EvidenceType, XAIRuntime
+from agxai import DecisionInput, DecisionType, EvidenceInput, EvidenceType, XAIConfig, XAIRuntime
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
@@ -28,7 +28,7 @@ from feedback_manager import (
 from feedback_manager.integrations.frameworks.langchain import execution_context_from_config
 from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
 
-xai = XAIRuntime(application_id="support-bot", tenant_id="acme", graph_id="refunds")
+xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="refunds"))
 manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
 
 

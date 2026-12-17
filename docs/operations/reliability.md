@@ -21,16 +21,16 @@ These properties are covered by the test suite, including property-based tests
 of the lifecycle state machine and stress tests with many threads and event
 loops.
 
-### Execution experiences and their projection
+### Learning through the LearnWeave bridge
 
 | Property | Guarantee |
 |---|---|
-| **Versioned records** | `ExperienceRecorder` writes each change as a new experience version with compare-and-set; concurrent writers re-read and retry. |
-| **Idempotent recording** | The experience ID is derived from the scope and execution ID; repeated starts, tool calls with the same call ID and attempt, and unchanged updates write nothing new. |
-| **Payloads first** | Payloads are written before the experience that references them, so an interrupted write can leave an unreferenced payload but never a reference to a missing one. |
-| **Rebuildable projection** | RetrievalLoom documents are a projection of the experience repository. The write and the projection are not one transaction; a failed projection raises `ExperienceProjectionError` after the record is saved and is repaired with `reindex`. |
-| **No stale evidence** | Every retrieved experience is re-read from the repository; deleted, superseded or out-of-scope hits are dropped and counted as `stale_hits`. |
-| **Retryable purge** | `ExperiencePurger` removes projections, then the record, payloads and assessments. Each step can be repeated, so an interrupted purge is finished by running it again. |
+| **Feedback stays authoritative** | The bridge reads feedback through public contracts and never writes back; learned knowledge is derived and reviewable. |
+| **Idempotent synchronization** | Each feedback event maps to a deterministic LearnWeave experience ID, so replaying a page reports `duplicate` and changes nothing. |
+| **Resumable change feed** | `sync_changes` returns a cursor; persisting it after each successful page gives at-least-once processing that resumes after restarts. |
+| **Withdrawal** | Rejected or expired feedback is retracted from LearnWeave; a dismissal is kept as a signal. |
+| **Scope safety** | Feedback without a trusted tenant and agent is quarantined, never learned as shared knowledge. |
+| **Review before use** | Learning creates candidates; only knowledge a person approves is retrieved by agents. |
 
 ## Concurrency
 
@@ -38,12 +38,9 @@ loops.
 - `InMemoryFeedbackStore` is safe under the same conditions.
 - Streams deliver changes made from any task, thread, or loop to the loop that
   opened them.
-- Feedback-only operations retain these concurrency properties. Automatic
-  learning uses one asyncio worker loop per learner; use `learning=False` for
-  feedback-only, multi-loop applications or provide one learner per host loop.
-- Subscribers and handlers run inline. Learning enqueues small jobs and processes
-  them in the background. Optional embedded adapters offload blocking database
-  operations to worker threads.
+- Subscribers and handlers run inline, including a subscribed
+  `LearnWeaveFeedbackBridge`. For learning off the request path, run the bridge
+  as a separate worker over the store's change feed.
 
 ## Delivery semantics
 
@@ -53,7 +50,7 @@ loops.
 | Handlers | Run at most once per submission, in order, without retries. |
 | Subscribers and streams | In-process and not durable: changes made while a process is down, or by other processes, are not delivered to it. Concurrent changes to one event can arrive out of order; see [order](../concepts/delivery.md#order). |
 | Observability sink | Called inline for every change and failure; failures are logged. |
-| Learning jobs | At least once with leases, bounded retry and dead-letter replay. Durable only with explicitly configured durable providers. |
+| Learning bridge | At least once over a change feed with a persisted cursor; replays are idempotent. A subscribed bridge has subscriber semantics. Durable only with a durable store and durable LearnWeave storage. |
 
 If the process stops after storing feedback but before its handlers finish, the
 feedback is safe in the store but the handlers do not run again by
@@ -61,18 +58,12 @@ themselves. For work that must happen, make the handler enqueue durable work,
 or reconcile from the store: for example, query `RECEIVED` feedback older than
 a few minutes and process it again.
 
-For learning, prefer the [atomic change-feed and checkpoint recovery
-workflow](../how-to/background-learning.md). Memory defaults lose completed
-artifacts and jobs on restart. Cross-store artifact publication and projections
-are not a distributed transaction; stale projections are rejected at retrieval.
-Repositories advertising atomic projection intents can commit an artifact
-version and its outbox request together. Enable `LearningEngine(...,
-atomic_publication=True)` to require that capability, then serialize
-`RetrievalLoomRetriever.drain_intents` and reindexing per scope. The bundled
-in-memory repository does not provide durable projection intents. With several
-processes, each owned projection catches up with other processes' publications
-within `projection_ttl`; see
-[multiple processes](../how-to/background-learning.md#multiple-processes-and-multiple-hosts).
+For learning, prefer the [change feed and cursor
+workflow](../how-to/durable-learning.md). A subscribed bridge misses changes
+made while the process is down; `replay` over a stored query backfills them
+idempotently. Feedback storage and LearnWeave are separate stores, not one
+distributed transaction: a crash between them is repaired by replaying the
+page, which is why the cursor is saved only after a page succeeds.
 
 ## Choosing a store
 

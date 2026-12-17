@@ -6,14 +6,13 @@ test of it against new components from the factory, and reports one line per
 promise:
 
     python scripts/check_component.py myapp.storage:PostgresFeedbackStore
-    python scripts/check_component.py myapp.storage:make_job_store --json
+    python scripts/check_component.py myapp.storage:make_store --json
 
 The factory is a class or a callable, sync or async, that takes no arguments
 and returns a new, empty component. It is called once per test. Run it from
-the project root, or pass --path. Supported base classes: FeedbackStore,
-ArtifactRepository, and LearningJobStore. Vector stores, graph stores, and
-embedding models are RetrievalLoom components; certify them with the pytest
-kits in `retrievalloom.testing`.
+the project root, or pass --path. Supported base class: FeedbackStore. Learning
+components (scope resolvers, experience mappers) are tested with their own
+unit tests; LearnWeave storage is certified by LearnWeave.
 
 Exit codes: 0 every promise holds, 1 a promise is broken, 2 the factory
 cannot be imported or does not build a supported component.
@@ -46,19 +45,9 @@ def load_factory(spec: str) -> Any:
 
 def kits() -> list[tuple[type, type, str]]:
     from feedback_manager.contracts import FeedbackStore
-    from feedback_manager.learning import LearningJobStore
-    from feedback_manager.storage.artifacts import ArtifactRepository
-    from feedback_manager.testing import (
-        ArtifactRepositoryContract,
-        FeedbackStoreContract,
-        LearningJobStoreContract,
-    )
+    from feedback_manager.testing import FeedbackStoreContract
 
-    return [
-        (FeedbackStore, FeedbackStoreContract, "make_store"),
-        (ArtifactRepository, ArtifactRepositoryContract, "make_repository"),
-        (LearningJobStore, LearningJobStoreContract, "make_job_store"),
-    ]
+    return [(FeedbackStore, FeedbackStoreContract, "make_store")]
 
 
 async def build(factory: Any) -> Any:

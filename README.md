@@ -71,31 +71,28 @@ feedback about all of it.
 - **An explicit, race-free lifecycle.** Feedback moves through a validated state
   machine, retried submissions are idempotent, and an optional durable change
   journal supports crash recovery.
-- **Learning that stays reviewable.** Automatic, scoped background learning
-  builds candidate lessons with evidence and confidence. Human review and
-  explicit activation are separate from feedback approval, and original
-  feedback is never rewritten.
-- **Learning from recorded executions.** `ExperienceRecorder` and a
-  LangChain/LangGraph callback record the observable input, tool calls,
-  decisions and outcome of each run. Feedback is assessed against that run and
-  similar past runs, which RetrievalLoom finds, and learning starts only after
-  a person accepts the assessment.
-- **RetrievalLoom-backed learning.** The default learning engine uses
-  RetrievalLoom's offline indexes without a model download or external vector
-  database. Every hit is revalidated against the current artifact, its review
-  state and its authenticated scope.
+- **Learning that stays reviewable.** `LearnWeaveFeedbackBridge` turns scoped
+  feedback into [LearnWeave](https://pypi.org/project/learnweave/) experiences.
+  LearnWeave synthesizes candidate knowledge with evidence, a person reviews
+  it, and only approved knowledge reaches an agent. Original feedback is never
+  rewritten, withdrawn feedback is retracted, and feedback without a trusted
+  scope is quarantined.
+- **Learning from recorded executions.** A LangChain/LangGraph callback records
+  the observable input, tool calls and outcome of each run as a LearnWeave
+  experience, next to the feedback about it.
+- **Durable and resumable.** A learning worker reads a store's change feed,
+  persists its cursor and replays idempotently after a crash; no model
+  download or external vector database is needed.
 - **Isolated from failures.** A failing handler, subscriber, router or
   observability sink never loses stored feedback. Choose per stage whether a
   failure is logged or raised.
 - **Extensible through native contracts.** Subclass `FrameworkAdapter` for
-  Agno, CrewAI or your own loop. Replace any RetrievalLoom component
-  (embedding, LanceDB vectors, LadybugDB graph, reranker) through one
-  `EngineSetup`, and any agxai provenance component through
-  `create_agxai_runtime`. `feedback_manager.testing` checks your
-  implementations against their contracts.
-- **Small and typed.** Runtime dependencies include agxai, Pydantic, RetrievalLoom,
-  resourcera and structlog,
-  ships type hints, and is tested on Python 3.12 to 3.14 with 100% statement
+  Agno, CrewAI or your own loop. Configure LearnWeave's storage and governance
+  through `LearnWeaveConfig`, and any agxai provenance component through
+  `create_agxai_runtime`. `feedback_manager.testing` checks your store
+  against its contract.
+- **Small and typed.** Runtime dependencies are agxai, LearnWeave, Pydantic
+  and structlog. It ships type hints, and is tested on Python 3.12 to 3.14 with 100% statement
   and branch coverage.
 
 ## Installation
@@ -110,15 +107,8 @@ Optional extras:
 | Extra | Adds |
 | --- | --- |
 | `langchain` | LangChain and LangGraph capture, human-in-the-loop bridge and learned-context injection |
-| `lancedb` | `LanceDBVectorStore`, a RetrievalLoom vector store backed by LanceDB |
-| `ladybugdb` | RetrievalLoom's `LadybugGraphStore` for graph expansion |
 | `otel` | `OpenTelemetryObservabilitySink` |
-| `postgres` | PostgreSQL experience, assessment and payload stores for multi-process deployments |
 | `all` | Every extra above |
-
-The local-model example is source-checkout only. Run `uv sync --group models`
-after placing BGE-M3 under the ignored `models/bge-m3` path; the large weights
-are not installed or shipped by the package.
 
 ## Quickstart
 
@@ -197,15 +187,24 @@ walks through it step by step.
 
 ### Learn from feedback
 
-Feedback requires an independent assessment and a separate acceptance decision
-before it can produce a candidate. A person must then review and activate the
-candidate. See the [runnable example](examples/13_basic_learning.py), which
-simulates those separate decisions on synthetic data. For background jobs, see
-[background learning and recovery](https://feedback-manager.readthedocs.io/en/latest/how-to/background-learning/)
-and [RetrievalLoom-backed retrieval](https://feedback-manager.readthedocs.io/en/latest/how-to/hybrid-retrieval/).
-To record runs and assess feedback against them, see
-[execution experiences](https://feedback-manager.readthedocs.io/en/latest/how-to/experiences/)
-and [legacy reassessment](https://feedback-manager.readthedocs.io/en/latest/how-to/legacy-reassessment/).
+Subscribe a `LearnWeaveFeedbackBridge` and feedback becomes LearnWeave
+experiences. LearnWeave synthesizes candidates; a person reviews them before an
+agent retrieves them:
+
+```python
+from learnweave import LearnWeave
+
+from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+
+async with LearnWeave() as learnweave:
+    manager.subscribe(
+        LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver("support"))
+    )
+```
+
+See the [runnable example](examples/13_basic_learning.py),
+[learning from scoped feedback](https://feedback-manager.readthedocs.io/en/latest/how-to/basic-learning/)
+and [durable learning and recovery](https://feedback-manager.readthedocs.io/en/latest/how-to/durable-learning/).
 
 ### Your own framework
 
@@ -218,11 +217,11 @@ agent-side code works for all of them:
 from feedback_manager.integrations import FrameworkAdapter
 
 
-def wire(adapter: FrameworkAdapter, manager, engine):
+def wire(adapter: FrameworkAdapter, manager, learnweave):
     extractor = adapter.context_extractor()
     classifier = adapter.failure_classifier()
     bridge = adapter.human_in_the_loop(manager)
-    injector = adapter.context_injector(engine)
+    injector = adapter.context_injector(learnweave)
     return extractor, classifier, bridge, injector
 ```
 
@@ -254,11 +253,10 @@ and [bring your own components](https://feedback-manager.readthedocs.io/en/lates
 
 ## Benchmarks
 
-The published timing table is a historical baseline from before the current
-RetrievalLoom-backed search path. See
+Submitting feedback takes about 0.2 ms at the median, and about 1 ms with a
+subscribed LearnWeave bridge, on the reference machine. See
 [Benchmarks](https://feedback-manager.readthedocs.io/en/latest/benchmarks/) for
-its methodology and the command to reproduce measurements; do not treat the
-historical retrieval numbers as current adapter performance.
+every scenario, the methodology and the command to reproduce them.
 
 ## Examples
 
@@ -270,10 +268,8 @@ each exercised by the test suite:
 - [Tool failure](https://feedback-manager.readthedocs.io/en/latest/examples/basics/#03-tool-failure)
 - [Provenance with agxai](https://feedback-manager.readthedocs.io/en/latest/examples/basics/#06-provenance)
 - [Custom agent](https://feedback-manager.readthedocs.io/en/latest/how-to/custom-agents/)
-- [Learning from recorded executions](https://feedback-manager.readthedocs.io/en/latest/how-to/experiences/#complete-example)
-- [LangGraph experience capture](https://feedback-manager.readthedocs.io/en/latest/how-to/experiences/#capture-langchain-and-langgraph-runs)
-- [Durable background learning with RetrievalLoom](https://feedback-manager.readthedocs.io/en/latest/how-to/background-learning/)
-- [Local BGE-M3 with RetrievalLoom](https://feedback-manager.readthedocs.io/en/latest/how-to/hybrid-retrieval/#optional-local-bge-m3-embeddings)
+- [Learning from scoped feedback](https://feedback-manager.readthedocs.io/en/latest/how-to/basic-learning/)
+- [Durable learning and recovery](https://feedback-manager.readthedocs.io/en/latest/how-to/durable-learning/)
 - [PostgreSQL store](https://feedback-manager.readthedocs.io/en/latest/examples/production/#postgresql-store)
 
 ## Documentation

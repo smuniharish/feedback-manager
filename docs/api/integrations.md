@@ -22,8 +22,6 @@ framework-neutral contracts in `feedback_manager.integrations.base`.
 
 ::: feedback_manager.integrations.base.HumanInTheLoopBridge
 
-::: feedback_manager.integrations.base.LearnedArtifactRetriever
-
 ::: feedback_manager.integrations.base.LearnedContextInjector
 
 ::: feedback_manager.integrations.base.TextContextInjector

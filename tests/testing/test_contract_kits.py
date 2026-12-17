@@ -1,4 +1,4 @@
-"""Every bundled component, and the SQLite examples, certified with the public kits."""
+"""The bundled feedback store, and the SQLite example, certified with the public kit."""
 
 from __future__ import annotations
 
@@ -6,28 +6,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from feedback_manager.learning import InMemoryLearningJobStore, SQLiteLearningJobStore
-from feedback_manager.storage import InMemoryFeedbackStore, InMemoryPayloadStore
-from feedback_manager.storage.artifacts import InMemoryArtifactRepository
-from feedback_manager.testing import (
-    ArtifactRepositoryContract,
-    AssessmentRepositoryContract,
-    ExperienceRepositoryContract,
-    FeedbackStoreContract,
-    LearningJobStoreContract,
-    PayloadStoreContract,
-)
+from feedback_manager.storage import InMemoryFeedbackStore
+from feedback_manager.testing import FeedbackStoreContract
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from feedback_manager.contracts import FeedbackStore, GetFeedbackRequest
     from feedback_manager.core.events import FeedbackEvent
-    from feedback_manager.learning import LearningJobStore
-    from feedback_manager.storage.artifacts import ArtifactRepository
-    from feedback_manager.storage.assessment import AssessmentRepositoryABC
-    from feedback_manager.storage.experience import ExperienceRepositoryABC
-    from feedback_manager.storage.payload import PayloadStoreABC
 
 
 class UsesTmpPath:
@@ -43,73 +29,11 @@ class TestInMemoryFeedbackStore(FeedbackStoreContract):
         return InMemoryFeedbackStore()
 
 
-class TestInMemoryPayloadStore(PayloadStoreContract):
-    async def make_payload_store(self) -> PayloadStoreABC:
-        return InMemoryPayloadStore()
-
-
-class TestInMemoryExperienceRepository(ExperienceRepositoryContract):
-    async def make_experience_repository(self) -> ExperienceRepositoryABC:
-        from feedback_manager.storage.experience import InMemoryExperienceRepository
-
-        return InMemoryExperienceRepository()
-
-
-class TestInMemoryAssessmentRepository(AssessmentRepositoryContract):
-    async def make_assessment_repository(self) -> AssessmentRepositoryABC:
-        from feedback_manager.storage.assessment import InMemoryAssessmentRepository
-
-        return InMemoryAssessmentRepository()
-
-
-class TestSQLiteAssessmentRepository(UsesTmpPath, AssessmentRepositoryContract):
-    async def make_assessment_repository(self) -> AssessmentRepositoryABC:
-        from feedback_manager.storage.assessment import SQLiteAssessmentRepository
-
-        return await SQLiteAssessmentRepository.open(self.directory / "assessments.db")
-
-
-class TestSQLiteExperienceRepository(UsesTmpPath, ExperienceRepositoryContract):
-    async def make_experience_repository(self) -> ExperienceRepositoryABC:
-        from feedback_manager.storage.experience import SQLiteExperienceRepository
-
-        return await SQLiteExperienceRepository.open(self.directory / "experiences.db")
-
-
-class TestSQLitePayloadStore(UsesTmpPath, PayloadStoreContract):
-    async def make_payload_store(self) -> PayloadStoreABC:
-        from feedback_manager.storage import SQLitePayloadStore
-
-        return await SQLitePayloadStore.open(self.directory / "payloads.db")
-
-
 class TestSQLiteFeedbackStoreExample(UsesTmpPath, FeedbackStoreContract):
     async def make_store(self) -> FeedbackStore:
         from examples.sqlite_feedback_store import SQLiteFeedbackStore
 
         return SQLiteFeedbackStore(self.directory / "feedback.db")
-
-
-class TestInMemoryArtifactRepository(ArtifactRepositoryContract):
-    async def make_repository(self) -> ArtifactRepository:
-        return InMemoryArtifactRepository()
-
-
-class TestSQLiteArtifactRepositoryExample(UsesTmpPath, ArtifactRepositoryContract):
-    async def make_repository(self) -> ArtifactRepository:
-        from examples.sqlite_artifact_repository import SQLiteArtifactRepository
-
-        return SQLiteArtifactRepository(self.directory / "artifacts.db")
-
-
-class TestInMemoryLearningJobStore(LearningJobStoreContract):
-    async def make_job_store(self) -> LearningJobStore:
-        return InMemoryLearningJobStore()
-
-
-class TestSQLiteLearningJobStore(UsesTmpPath, LearningJobStoreContract):
-    async def make_job_store(self) -> LearningJobStore:
-        return SQLiteLearningJobStore(self.directory / "jobs.db")
 
 
 class Closable:

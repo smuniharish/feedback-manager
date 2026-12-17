@@ -1,123 +1,46 @@
-"""Framework-independent learned artifacts and learning contracts."""
+"""Learning from feedback with LearnWeave.
 
-from feedback_manager.learning.errors import (
-    ArtifactConflictError,
-    ArtifactNotFoundError,
-    EmbeddingCompatibilityError,
-    LearningError,
-    LearningScopeError,
-    LearningValidationError,
-    UnsupportedCapabilityError,
+Feedback-manager owns feedback; `LearnWeave <https://pypi.org/project/learnweave/>`_
+owns learning. `LearnWeaveFeedbackBridge` subscribes to a `FeedbackManager` and
+records each accepted feedback event as a LearnWeave experience, in the scope
+a `ScopeResolver` assigns. LearnWeave then detects patterns, synthesizes
+candidate knowledge, governs its review and activation, and retrieves it for
+agents. Feedback is never rewritten by learning.
+"""
+
+from feedback_manager.learning.bridge import (
+    FeedbackSyncResult,
+    LearningAction,
+    LearnWeaveFeedbackBridge,
+    ReplayFeedbackRequest,
+    SyncChangesRequest,
+    SyncChangesResult,
+    SyncFeedbackRequest,
 )
-from feedback_manager.learning.jobs import (
-    InMemoryLearningJobStore,
-    LearningJob,
-    LearningJobNotFoundError,
-    LearningJobStatus,
-    LearningJobStore,
-    SQLiteLearningJobStore,
+from feedback_manager.learning.mapping import (
+    DefaultFeedbackExperienceMapper,
+    FeedbackExperienceMapper,
+    FeedbackMapping,
+    LearningDisposition,
+    MapFeedbackRequest,
+    SignalKind,
 )
-from feedback_manager.learning.lifecycle import (
-    LEGAL_ARTIFACT_TRANSITIONS,
-    validate_artifact_transition,
-)
-from feedback_manager.learning.models import (
-    ArtifactScope,
-    ArtifactStatus,
-    ArtifactType,
-    Evidence,
-    ExecutionOutcome,
-    LearnedArtifact,
-    LearningSignal,
-    ScopeVisibility,
-    SignalType,
-    TenantScope,
-    ValidationRecord,
-)
-from feedback_manager.learning.reassessment import (
-    EvidenceFinder,
-    ExperienceSource,
-    FindEvidenceRequest,
-    FoundEvidence,
-    LegacyReassessment,
-    LegacyReassessmentReport,
-    LocateExperienceRequest,
-    RecordedExperienceSource,
-    RetrievalLoomEvidenceFinder,
-)
-from feedback_manager.learning.requests import (
-    ArtifactRequest,
-    AssessmentJobRequest,
-    InvalidateFeedbackRequest,
-    LearnerStartRequest,
-    PurgeExperienceRequest,
-    ReassessLegacyRequest,
-    RecoverAssessmentsRequest,
-    RevalidateArtifactsRequest,
-    ReviewRequest,
-    SynthesisRequest,
-    VerifyAssessmentRequest,
-)
-from feedback_manager.learning.worker import (
-    BackgroundLearner,
-    ContextScopeResolver,
-    FunctionScopeResolver,
-    LearningWorkerStats,
-    RetryPolicy,
-    ScopeResolver,
-)
+from feedback_manager.learning.scope import ContextScopeResolver, ScopeResolver
 
 __all__ = [
-    "LEGAL_ARTIFACT_TRANSITIONS",
-    "ArtifactConflictError",
-    "ArtifactNotFoundError",
-    "ArtifactRequest",
-    "ArtifactScope",
-    "ArtifactStatus",
-    "ArtifactType",
-    "AssessmentJobRequest",
-    "BackgroundLearner",
     "ContextScopeResolver",
-    "EmbeddingCompatibilityError",
-    "Evidence",
-    "EvidenceFinder",
-    "ExecutionOutcome",
-    "ExperienceSource",
-    "FindEvidenceRequest",
-    "FoundEvidence",
-    "FunctionScopeResolver",
-    "InMemoryLearningJobStore",
-    "InvalidateFeedbackRequest",
-    "LearnedArtifact",
-    "LearnerStartRequest",
-    "LearningError",
-    "LearningJob",
-    "LearningJobNotFoundError",
-    "LearningJobStatus",
-    "LearningJobStore",
-    "LearningScopeError",
-    "LearningSignal",
-    "LearningValidationError",
-    "LearningWorkerStats",
-    "LegacyReassessment",
-    "LegacyReassessmentReport",
-    "LocateExperienceRequest",
-    "PurgeExperienceRequest",
-    "ReassessLegacyRequest",
-    "RecordedExperienceSource",
-    "RecoverAssessmentsRequest",
-    "RetrievalLoomEvidenceFinder",
-    "RetryPolicy",
-    "RevalidateArtifactsRequest",
-    "ReviewRequest",
-    "SQLiteLearningJobStore",
+    "DefaultFeedbackExperienceMapper",
+    "FeedbackExperienceMapper",
+    "FeedbackMapping",
+    "FeedbackSyncResult",
+    "LearnWeaveFeedbackBridge",
+    "LearningAction",
+    "LearningDisposition",
+    "MapFeedbackRequest",
+    "ReplayFeedbackRequest",
     "ScopeResolver",
-    "ScopeVisibility",
-    "SignalType",
-    "SynthesisRequest",
-    "TenantScope",
-    "UnsupportedCapabilityError",
-    "ValidationRecord",
-    "VerifyAssessmentRequest",
-    "validate_artifact_transition",
+    "SignalKind",
+    "SyncChangesRequest",
+    "SyncChangesResult",
+    "SyncFeedbackRequest",
 ]

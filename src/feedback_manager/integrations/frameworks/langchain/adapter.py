@@ -15,8 +15,9 @@ from feedback_manager.integrations.frameworks.langchain.interrupt import (
 from feedback_manager.integrations.frameworks.langchain.learning import LangChainContextInjector
 
 if TYPE_CHECKING:
+    from learnweave import LearnWeave
+
     from feedback_manager.api.manager import FeedbackManager
-    from feedback_manager.integrations.base import LearnedArtifactRetriever
 
 
 class LangChainAdapter(FrameworkAdapter):
@@ -44,9 +45,9 @@ class LangChainAdapter(FrameworkAdapter):
         """Return a `LangGraphHumanInTheLoopBridge` recording with ``manager``."""
         return LangGraphHumanInTheLoopBridge(manager)
 
-    def context_injector(self, retriever: LearnedArtifactRetriever) -> LangChainContextInjector:
-        """Return a `LangChainContextInjector` retrieving through ``retriever``."""
-        return LangChainContextInjector(retriever, role=self._message_role)
+    def context_injector(self, learnweave: LearnWeave) -> LangChainContextInjector:
+        """Return a `LangChainContextInjector` retrieving from ``learnweave``."""
+        return LangChainContextInjector(learnweave, role=self._message_role)
 
 
 __all__ = ["LangChainAdapter"]

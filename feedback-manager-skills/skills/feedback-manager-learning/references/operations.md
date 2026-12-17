@@ -1,146 +1,174 @@
-# Operations: durability, retries, recovery
+# Operations: durability, recovery, run experiences, telemetry
 
 ## Contents
 
+- [Delivery paths](#delivery-paths)
 - [Memory versus durable](#memory-versus-durable)
-- [A durable single-host setup](#a-durable-single-host-setup)
-- [Running the worker](#running-the-worker)
-- [Retries and dead letters](#retries-and-dead-letters)
-- [Recovery after a crash](#recovery-after-a-crash)
+- [Durable worker with a change feed](#durable-worker-with-a-change-feed)
+- [Backfill with replay](#backfill-with-replay)
+- [Failure handling](#failure-handling)
+- [Scheduling learning runs](#scheduling-learning-runs)
+- [Recording LangChain and LangGraph runs](#recording-langchain-and-langgraph-runs)
+- [Telemetry](#telemetry)
 - [Guarantees and limits](#guarantees-and-limits)
-- [Monitoring](#monitoring)
+
+## Delivery paths
+
+| Path | Use when | Durability |
+| --- | --- | --- |
+| `manager.subscribe(bridge)` | One process records feedback and owns LearnWeave. | Best effort: a crash or LearnWeave outage between commit and notification loses the delivery. |
+| `bridge.sync_changes(SyncChangesRequest(source=..., after=cursor))` | Production; learning runs in a separate worker. | Durable: resumes from a persisted cursor. |
+| `bridge.replay(ReplayFeedbackRequest(store=..., query=...))` | Backfill, or repair after a bug or outage. | Re-reads current state; idempotent. |
+
+Use the subscriber for latency and a change-feed worker for correctness;
+running both is safe because duplicates are detected.
 
 ## Memory versus durable
 
-`FeedbackManager()` learns by default, but keeps feedback, learning jobs, and
-artifacts in memory; all are lost on exit. A durable deployment needs all
-three:
+`InMemoryFeedbackStore` and `LearnWeaveConfig()` keep everything in memory.
+Durable learning needs both sides durable:
 
-1. A durable `FeedbackStore` that is also a `FeedbackChangeSource`, writing a
-   change journal in the same transaction as every feedback write and
-   lifecycle move. Pass a separate source with `learning_change_source=` if
-   the store is not one.
-2. A durable `LearningJobStore` (`durable = True`), such as
-   `SQLiteLearningJobStore(path)`.
-3. A durable `ArtifactRepository` (`durable = True`) with atomic version
-   updates.
-
-`FeedbackManager(..., require_durable_learning=True)` raises
-`UnsupportedCapabilityError` when any of the three is missing. Use it in
-production so a misconfiguration fails at startup, not after a crash.
-
-## A durable single-host setup
+1. A `FeedbackStore` that is also a `FeedbackChangeSource`, writing its
+   change journal in the same transaction as each feedback write and
+   lifecycle move (see the feedback-manager-extend skill).
+2. LearnWeave with `StorageConfig(path=...)` (SQLite) or a durable
+   `Components(repository=...)`. `Deployment.PRODUCTION` refuses in-memory
+   storage and `AllowAllPolicy`, so set it in production.
 
 ```python
-from feedback_manager import FeedbackManager
-from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.learning.jobs import SQLiteLearningJobStore
+from learnweave import Components, Deployment, LearnWeave, LearnWeaveConfig
+from learnweave.config import StorageConfig
 
-repository = SQLiteArtifactRepository(state / "artifacts.db")  # your durable repository
-jobs = SQLiteLearningJobStore(state / "learning-jobs.db")
-engine = LearningEngine(repository, atomic_publication=True)
-manager = FeedbackManager(
-    store=SQLiteFeedbackStore(state / "feedback.db"),  # your durable store
-    learning_engine=engine,
-    learning_job_store=jobs,
-    require_durable_learning=True,
+config = LearnWeaveConfig(
+    deployment=Deployment.PRODUCTION,
+    storage=StorageConfig(path=state_dir / "learnweave.db"),
+    governance=POLICY,  # see learning.md
+)
+learnweave = LearnWeave(config, components=Components(access_policy=MyAccessPolicy()))
+```
+
+## Durable worker with a change feed
+
+```python
+from feedback_manager.learning import LearnWeaveFeedbackBridge, SyncChangesRequest
+
+async with LearnWeave(config) as learnweave:
+    bridge = LearnWeaveFeedbackBridge(learnweave, scope_resolver=resolver)
+    cursor = load_cursor()  # None starts at the beginning
+    while True:
+        page = await bridge.sync_changes(
+            SyncChangesRequest(source=store, after=cursor, limit=500)  # limit <= 1000
+        )
+        if page.cursor is not None:
+            save_cursor(page.cursor)  # only after the page succeeded
+            cursor = page.cursor
+        if not page.has_more:
+            await asyncio.sleep(poll_interval)
+```
+
+A crash before `save_cursor` replays the page; every repeat is `DUPLICATE`.
+Each change carries the feedback's state at that point, so a later
+rejection arrives as its own change and retracts the experience. Persist
+the cursor next to the LearnWeave database, not in the feedback store.
+
+## Backfill with replay
+
+```python
+from feedback_manager.contracts import FeedbackQuery
+from feedback_manager.learning import ReplayFeedbackRequest
+
+results = await bridge.replay(
+    ReplayFeedbackRequest(store=store, query=FeedbackQuery(tenant_id="acme", limit=1000))
 )
 ```
 
-`SQLiteFeedbackStore` and `SQLiteArtifactRepository` are complete, tested
-implementations in the repository's
-[examples](https://github.com/smuniharish/feedback-manager/tree/master/examples);
-copy and adapt them, or write your own with the feedback-manager-extend skill.
+Replay synchronizes feedback in its **current** state, so withdrawn feedback
+retracts. It reads one query result; page through large stores with time
+ranges. Count results by `action` and alert on `QUARANTINED` and `CONFLICT`.
 
-## Running the worker
+## Failure handling
 
-- The worker starts by itself when feedback is enqueued. With a change
-  source, `async with manager:` also starts it at startup to recover work
-  even if no new feedback arrives. Leaving the block, or
-  `await manager.aclose()`, stops it and drains due jobs; delayed retries stay
-  queued for the next start.
-- `manager.background_learner.start(LearnerStartRequest(subscribe=True, reconcile=False))` and
-  `stop(cancel=False)` control it directly. A graceful stop finishes the
-  current batch.
-- `run_once()` processes one bounded batch; `drain(max_batches=1000)`
-  processes every job that is due now. Use them in tests, scripts, and cron
-  jobs. Neither waits for delayed retries.
-- Run one worker loop per learner, and stop it before closing stores your
-  application owns.
-
-## Retries and dead letters
+Subscribers are best effort by default: a bridge failure is logged and the
+feedback write still succeeds. To make submission fail instead:
 
 ```python
-from datetime import timedelta
+from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
 
-from feedback_manager.learning import BackgroundLearner, RetryPolicy
-
-RetryPolicy(
-    max_attempts=5,
-    initial_delay=timedelta(seconds=1),
-    max_delay=timedelta(seconds=300),
-    multiplier=2.0,
-    jitter=0.1,
-)  # the defaults
+manager = FeedbackManager(
+    store=store,
+    failure_policy=FailurePolicy(modes={FeedbackStage.SUBSCRIBER: FailureMode.BLOCKING}),
+)
 ```
 
-To change it, build a `BackgroundLearner(manager, engine, jobs, scope_resolver=..., retry=...)`
-yourself with `FeedbackManager(learning=False)`.
+The caller then sees `FeedbackSubscriberError` chained to
+`FeedbackLearningError`, but the feedback is already stored; recovery is
+still `sync_changes` or `replay`, never resubmission with a new key.
+`FeedbackLearningError` wraps every `LearnWeaveError`; inspect `__cause__`
+(`StorageError`, `AccessDeniedError`, `OperationTimeoutError`) to decide
+whether to retry. `FeedbackValidationError` from a mapper is a bug, not a
+transient failure.
 
-- Transient errors retry with capped exponential backoff and jitter.
-- Validation and scope errors are permanent and go straight to
-  `dead_lettered`.
-- Inspect them with `await jobs.list(ListJobsRequest(status=LearningJobStatus.DEAD_LETTERED))`
-  and `await jobs.counts()`. Error records hold exception types, not feedback
-  text.
-- After fixing the cause, `await learner.replay_dead_letters(limit=100)`
-  requeues them.
+## Scheduling learning runs
 
-Job statuses: `pending`, `running`, `succeeded`, `dead_lettered`.
+The bridge only records experiences. Schedule learning per active scope:
 
-## Recovery after a crash
+```python
+await learnweave.learning.run(RunLearningRequest(scope=scope))  # after new experiences
+await learnweave.learning.run(RunLearningRequest(scope=scope, kind=RunKind.TEMPORAL_REVIEW))
+await learnweave.knowledge.reconcile_index(ReconcileIndexRequest(scope=scope))  # after restore
+```
 
-- Leases recover jobs abandoned by a crashed worker. Attempt counters fence
-  late acknowledgments from a worker that lost its lease.
-- `recover()` replays the durable change feed from the last checkpoint. It
-  saves the checkpoint only after every job of a page is stored, so a crash
-  replays duplicates, which are deduplicated by job ID.
-- `reconcile(query)` scans current feedback and enqueues what is missing. It
-  is a convenience, not a substitute for a change feed: it cannot see
-  transitions that are already gone.
+`learnweave.learning.runs(ListRunsRequest(...))` reports past runs. Track the
+review queue size with `governance.review_queue`.
+
+## Recording LangChain and LangGraph runs
+
+Feedback says what a human thought; run experiences say what happened.
+Install the `langchain` extra and add the handler to the run's callbacks:
+
+```python
+from feedback_manager.integrations.frameworks.langchain import ExperienceCallbackHandler
+
+handler = ExperienceCallbackHandler(learnweave, scope, max_executions=10_000, principal=None)
+await graph.ainvoke(inputs, config={"callbacks": [handler]})
+```
+
+Each top-level run becomes one `EXECUTION` experience with a success or
+failure outcome (failures categorized by error type), its node and tool
+sequence, and tool statuses. Inputs, outputs, prompts, error messages, and
+hidden reasoning are never recorded. Interrupted LangGraph runs are skipped;
+the resumed run is recorded. Runs above `max_executions` concurrent runs are
+counted in `declined_executions`. The execution ID is the agxai run ID when
+the graph is instrumented, so feedback, provenance, and experiences share
+it. `scope` must be host-authenticated.
+
+## Telemetry
+
+Pass an `OperationObserver` to the bridge. The OpenTelemetry sink (`otel`
+extra) is both an observability sink and an observer:
+
+```python
+from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
+
+sink = OpenTelemetryObservabilitySink(tracer_provider=tp, meter_provider=mp)
+manager = FeedbackManager(store=store, observability_sink=sink)
+bridge = LearnWeaveFeedbackBridge(learnweave, scope_resolver=resolver, observer=sink)
+```
+
+Spans: `learning.sync`, `learning.replay`, `learning.sync_changes`, with
+the `feedback_manager.operation.duration` histogram. Feedback text,
+identifiers (unless `include_identifiers=True`), and exception messages are
+never exported. For LearnWeave domain events, pass
+`Components(event_sink=...)`.
 
 ## Guarantees and limits
 
-- Delivery is at least once when the feedback source, job store, and
-  artifact repository are all durable.
-- There is no distributed transaction across feedback, artifacts, and the
-  RetrievalLoom projection. With `atomic_publication=True` and a repository
-  that supports projection intents, the artifact change and its projection
-  intent commit together. `RetrievalLoomRetriever.drain_intents(DrainIntentsRequest(scope=scope))` applies
-  and acknowledges a bounded page; retrieval also drains intents before
-  searching. This does not make the retrieval index authoritative or durable.
-- An owned retriever's projection is process-local. Over a durable repository
-  shared by several processes, it rebuilds each scope after `projection_ttl`
-  (default 30 seconds), so another process's newly activated artifact can lag by
-  up to that long. Stale or deprecated artifacts are never returned, because
-  every hit is revalidated.
-- `SQLiteLearningJobStore` is safe across processes on one host only. Workers
-  on several hosts need a networked `LearningJobStore` certified with
-  `LearningJobStoreContract`.
-- LanceDB vectors and LadybugDB graphs are optional RetrievalLoom components,
-  passed through `RetrievalLoomRetriever(setup=...)`. An embedded LadybugDB
-  database allows one writer process.
-- Use one learning writer per tenant and namespace for review, activation,
-  and `invalidate_feedback`.
-
-## Monitoring
-
-Learning operations (`learning.batch`, `learning.job`,
-`learning.projection`, `learning.retrieval`) report to an `OperationObserver`.
-`OpenTelemetryObservabilitySink` is both a sink and an observer: pass it as
-`observability_sink=` to the manager and `observer=` to `LearningEngine` or
-`RetrievalLoomRetriever`; background jobs use the engine's observer, and a
-`LearningEngine` passes it to the retriever it creates. Alert on growing
-`dead_lettered` counts and on `pending` jobs older than a few lease periods.
-A rising `learner.stats.lease_lost` means jobs outlive their lease and are
-redone; lengthen the lease.
+- At-least-once delivery with idempotent duplicates. No exactly-once
+  processing and no distributed transaction between the feedback store and
+  LearnWeave.
+- Memory stores lose everything on exit; restart recovery needs durable
+  stores on both sides and a persisted cursor.
+- Retraction removes the experience and withdraws dependent knowledge to
+  review; it does not rewrite the feedback.
+- A `CONFLICT` means the mapper produced different content for the same
+  feedback identity; the original experience is kept.

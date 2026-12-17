@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from typing import TypedDict
 from uuid import UUID
 
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 from langgraph.graph import END, START, StateGraph
 
 from feedback_manager import (
@@ -143,7 +143,7 @@ async def run_instrumented_graph(xai: XAIRuntime) -> str:
 
 async def main() -> None:
     store, notifier, sink = CountingStore(), Notifier(), CollectingSink()
-    xai = XAIRuntime(application_id="support-bot", tenant_id="acme", graph_id="qa")
+    xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="qa"))
     manager = FeedbackManager(
         store=store,
         router=EverythingToNotifier(notifier),

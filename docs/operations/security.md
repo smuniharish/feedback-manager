@@ -8,18 +8,20 @@ isolates feedback queries, lifecycle operations, subscriptions and streams;
 the unscoped manager remains a trusted administrator API. Idempotency keys are
 partitioned by tenant. Custom stores must enforce the same invariant.
 
-Unknown tenant scope is excluded from automatic learning. Private artifact
-applicability is rechecked against authoritative versions after projection
-search. Review and activation are explicit, and evidence must satisfy the
-separate learning-validation policy.
+`LearnWeaveFeedbackBridge` quarantines feedback whose scope resolver cannot
+prove a tenant and agent, so unknown scope never becomes shared learning.
+`ContextScopeResolver` gives each agent a private LearnWeave namespace within
+its tenant. Review is explicit and authenticated by the host: approving
+feedback never approves learned knowledge.
 
 Learned context is untrusted reference data. Runtime renderers escape markup
 delimiters, but delimiters do not make a model immune to prompt injection. Do
 not let retrieved guidance override host permissions or trusted instructions.
 Keep sensitive content out of feedback using the redaction policy before
-persistence; vectors and graph evidence are derived data subject to the same
-retention obligations. Deprecating an artifact does not erase original audit
-records, historical versions or embeddings from old spaces.
+persistence: the bridge copies feedback text into LearnWeave experiences, which
+are derived data subject to the same retention obligations. Rejecting or
+expiring feedback retracts its experience, but LearnWeave keeps its own audit
+history; erase it there according to your retention requirements.
 
 feedback-manager is a library inside your process. It has no network
 listeners, no users, and no credentials of its own. It stores and forwards

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
 import pytest
-from agxai import RUN_ID_METADATA_KEY, XAIRuntime
+from agxai import RUN_ID_METADATA_KEY, XAIConfig, XAIRuntime
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Interrupt, interrupt
@@ -131,7 +131,7 @@ class TestExecutionContextFromConfig:
         assert (context.thread_id, context.node_id) == ("42", "node")
 
     async def test_inside_an_instrumented_node_the_xai_run_id_is_used(self) -> None:
-        xai = XAIRuntime(application_id="app", tenant_id="tenant", graph_id="graph")
+        xai = XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant", graph_id="graph"))
         seen: list[ExecutionContext] = []
 
         def node(state: State, config: RunnableConfig) -> State:
@@ -155,7 +155,7 @@ class TestExecutionContextFromConfig:
 
 class TestExecutionContextFromSnapshot:
     async def test_a_paused_graph_identifies_the_run_node_and_interrupt(self) -> None:
-        xai = XAIRuntime(application_id="app", tenant_id="tenant", graph_id="graph")
+        xai = XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant", graph_id="graph"))
         graph = xai.instrument(_approval_graph())
         config: Any = {"configurable": {"thread_id": "t-1"}}
 

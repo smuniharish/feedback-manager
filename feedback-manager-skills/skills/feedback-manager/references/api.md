@@ -1,6 +1,6 @@
 # feedback-manager API reference
 
-Signatures for `feedback-manager` 0.3.x. Everything not listed here is
+Signatures for `feedback-manager` 0.4.x. Everything not listed here is
 internal. All I/O methods are coroutines. Every extension point is an abstract
 base class: subclass it, and the manager checks the type when it is built.
 
@@ -142,11 +142,9 @@ FeedbackManager(
     redaction_policy: FeedbackRedactionPolicy | None = None,
     failure_policy: FailurePolicy | None = None,           # best-effort for every stage
     observability_sink: ObservabilitySink | None = None,   # LoggingObservabilitySink()
-    learning: bool = True,                                 # background learning; False opts out
-    learning_engine=None, learning_job_store=None,         # see the feedback-manager-learning skill
-    learning_scope_resolver=None, learning_change_source=None,
-    require_durable_learning: bool = False,
 )
+# Learning is not a FeedbackManager option: LearnWeaveFeedbackBridge in
+# feedback_manager.learning sends feedback to LearnWeave (feedback-manager-learning skill).
 ```
 
 A wrong collaborator type raises `FeedbackConfigurationError`. Managers share
@@ -286,7 +284,7 @@ class FeedbackCorrelator(ABC):
 class FeedbackSubscriber(ABC):
     async def __call__(self, feedback: FeedbackEvent) -> None: ...
 
-class FeedbackChangeSource(ABC):  # optional: an ordered change feed for learning
+class FeedbackChangeSource(ABC):  # optional: ordered feed for LearnWeaveFeedbackBridge.sync_changes
     async def read_changes(self, request: ReadChangesRequest) -> FeedbackChangePage: ...
         # ReadChangesRequest(after: str | None = None, limit: int = 100)
 
@@ -347,7 +345,7 @@ Every framework adapter implements the same contracts from
 works with any framework:
 
 - `FrameworkAdapter`: `name`; `context_extractor()`;
-  `human_in_the_loop(manager)`; `context_injector(retriever)`;
+  `human_in_the_loop(manager)`; `context_injector(learnweave)`;
   `failure_classifier()`.
 - `ExecutionContextExtractor[Source]`: `extract(ExtractContextRequest[Source](source=None,
   node_id=None, tool_call_id=None, generation_id=None, message_id=None,
@@ -357,9 +355,10 @@ works with any framework:
   `interrupt_value`, and `resume_command`.
 - `FailureClassifier`: `category(error)`, `is_reportable(error)`,
   `failed_node(error)`.
-- `LearnedContextInjector[Rendered]`: `await build(request)` returns rendered
-  learned context, or `None` when nothing applies. `TextContextInjector`
-  renders a string.
+- `LearnedContextInjector[Rendered](learnweave, *, max_context_chars=4000)`:
+  `await build(RetrieveKnowledgeRequest)` returns rendered LearnWeave
+  knowledge, or `None` when nothing applies; subclasses implement
+  `render(knowledge)`. `TextContextInjector` renders a string.
 - `ProvenanceProvider`: `await resolve(feedback)`; pass one to
   `FeedbackManager(provenance_provider=...)`.
 
@@ -400,11 +399,10 @@ LangChain and LangGraph:
   resolve(feedback)` returns a `FeedbackProvenanceReference` or `None`. Pass
   the agxai `XAIRuntime` your agents run under, or only an agxai
   `ProvenanceStore` to build one around it.
-- `create_agxai_runtime(*, config=None, registry=None,
-  application_id="application", tenant_id="default", graph_id="graph",
-  plugins=(), custom_state_capture=None,
-  store=None, observability=None, attribution=None, explanation=None,
-  policy=None, capture_policy=None) -> XAIRuntime`: every agxai component is
+- `create_agxai_runtime(*, config=None, plugins=(), store=None,
+  observability=None, attribution=None, explanation=None, policy=None,
+  capture_policy=None) -> XAIRuntime`: identity (`application_id`,
+  `tenant_id`, `graph_id`) and state capture live in `XAIConfig`; every agxai component is
   optional and replaces agxai's default. A component that does not subclass
   its agxai base class raises `FeedbackConfigurationError`.
 
@@ -421,6 +419,7 @@ FeedbackManagerError(message, *, feedback_id=None, **context)
 ├── FeedbackCorrelationError
 ├── FeedbackRoutingError
 ├── FeedbackHandlerError
+├── FeedbackLearningError        (LearnWeave bridge failures)
 └── FeedbackSubscriberError
 ```
 

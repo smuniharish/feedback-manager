@@ -32,12 +32,9 @@ SELF_CONTAINED = {
     "09_override_defaults.py": "lifecycle_policy:   assign a reviewer before resolving",
     "10_full_matrix_feedback.py": "Distinct combinations stored: 1560 of 1560",
     "sqlite_feedback_store.py": "After reopening: resolved, resolution={'reviewed': True}",
-    "13_basic_learning.py": "evidence=2",
-    "14_custom_agent.py": "Retry search once before asking a person.",
-    "15_background_learning.py": "evidence: 2; other-agent results: 0",
-    "16_custom_components.py": "Certified CountingFeedbackStore: 6 contract tests passed",
-    "18_experience_learning.py": "projections removed=3; projection healthy=True",
-    "19_langgraph_experience_capture.py": "tool revenue_for({'year': 2025}) succeeded",
+    "13_basic_learning.py": "prefers Cite the refund policy section in every answer.",
+    "14_custom_agent.py": "prefers Retry search once before asking a person.",
+    "15_durable_learning.py": "Replay after restart: {'duplicate': 5}",
 }
 
 
@@ -45,9 +42,6 @@ SELF_CONTAINED = {
 def test_example_runs(script: str, expected: str) -> None:
     if script.startswith("10_"):
         pytest.importorskip("psycopg", reason="needs the examples dependency group")
-    if script.startswith("16_"):
-        pytest.importorskip("lancedb")
-        pytest.importorskip("ladybug")
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -68,30 +62,6 @@ def test_example_runs(script: str, expected: str) -> None:
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert expected in completed.stdout
-
-
-def test_local_bge_m3_example_runs_with_a_local_checkpoint() -> None:
-    model_path = ROOT / "models" / "bge-m3"
-    if not (model_path / "config.json").is_file():
-        pytest.skip("local BGE-M3 checkpoint is not present")
-    pytest.importorskip("FlagEmbedding", reason="needs the models dependency group")
-    completed = subprocess.run(  # noqa: S603
-        [sys.executable, *STRICT_WARNINGS, str(EXAMPLES / "17_local_bge_m3.py")],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=900,
-        check=False,
-        cwd=ROOT,
-        env={
-            key: value
-            for key, value in os.environ.items()
-            if key not in ("FEEDBACK_MANAGER_POSTGRES_DSN", "FEEDBACK_MANAGER_STATE_DIR")
-        },
-    )
-
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "Retrieved with local BGE-M3:" in completed.stdout
 
 
 def test_streamlit_app_submits_and_reviews_feedback() -> None:

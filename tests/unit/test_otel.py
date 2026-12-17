@@ -9,7 +9,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from feedback_manager import SubmitFeedbackRequest
-from feedback_manager.learning import ArtifactRequest, ReviewRequest
 from feedback_manager.observability.hooks import ObservabilityEvent
 from feedback_manager.observability.operations import ObserveOperationRequest, OperationObserver
 from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
@@ -61,17 +60,21 @@ def test_telemetry_excludes_sensitive_contents_and_cardinality():
 
 
 async def test_learning_operation_traces_and_safe_failure_timing():
+    from learnweave import LearnWeave
+
     from feedback_manager import (
         ExecutionContext,
         FeedbackManager,
         FeedbackTarget,
         FeedbackTargetType,
     )
-    from feedback_manager.learning import ArtifactScope, ContextScopeResolver
-    from feedback_manager.learning.engine import LearningEngine
-    from feedback_manager.retrieval import RetrievalRequest
-    from feedback_manager.storage.artifacts import InMemoryArtifactRepository
-    from tests.learning._artifacts import active_artifact
+    from feedback_manager.learning import (
+        ContextScopeResolver,
+        LearningAction,
+        LearnWeaveFeedbackBridge,
+        ReplayFeedbackRequest,
+    )
+    from feedback_manager.storage import InMemoryFeedbackStore
 
     exporter = InMemorySpanExporter()
     tracer = TracerProvider()
@@ -79,15 +82,14 @@ async def test_learning_operation_traces_and_safe_failure_timing():
     reader = InMemoryMetricReader()
     meter = MeterProvider(metric_readers=[reader])
     sink = OpenTelemetryObservabilitySink(tracer_provider=tracer, meter_provider=meter)
-    scope = ArtifactScope(tenant_id="tenant", agent_id="alice")
-    repo = InMemoryArtifactRepository()
-    engine = LearningEngine(repo, observer=sink)
+    store = InMemoryFeedbackStore()
     try:
-        async with FeedbackManager(
-            learning_engine=engine,
-            learning_scope_resolver=ContextScopeResolver(namespace=scope.namespace),
-            observability_sink=sink,
-        ) as manager:
+        async with LearnWeave() as learnweave:
+            bridge = LearnWeaveFeedbackBridge(
+                learnweave, scope_resolver=ContextScopeResolver("support"), observer=sink
+            )
+            manager = FeedbackManager(store=store, observability_sink=sink)
+            manager.subscribe(bridge)
             await manager.submit(
                 SubmitFeedbackRequest(
                     source="human",
@@ -97,29 +99,8 @@ async def test_learning_operation_traces_and_safe_failure_timing():
                     payload={"correction": "private text"},
                 )
             )
-            assert manager.background_learner is not None
-            await manager.background_learner.drain()
-        from feedback_manager.learning import ExecutionOutcome
-        from feedback_manager.learning.signals import LearningSignalExtractor
-
-        outcome = ExecutionOutcome(
-            execution_id="outcome-run", scope=scope, success=True, description="done"
-        )
-        await engine.process([LearningSignalExtractor().extract_outcome(outcome)])
-        artifact = await active_artifact(repo, scope)
-        await engine.request_review(ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id))
-        await engine.review(
-            ReviewRequest(
-                scope=scope, artifact_id=artifact.artifact_id, reviewer="reviewer", approved=True
-            )
-        )
-        artifact = await engine.activate(
-            ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id)
-        )
-        result = await engine.retrieve(
-            RetrievalRequest(scope=scope, agent_id="alice", task="validate results")
-        )
-        assert result.artifacts == (artifact,)
+            (replayed,) = await bridge.replay(ReplayFeedbackRequest(store=store))
+        assert replayed.action is LearningAction.DUPLICATE
         with (
             pytest.raises(RuntimeError, match="sensitive exception"),
             sink.observe(ObserveOperationRequest(name="unbounded-secret")),
@@ -127,13 +108,8 @@ async def test_learning_operation_traces_and_safe_failure_timing():
             raise RuntimeError("sensitive exception")
         spans = exporter.get_finished_spans()
         names = {span.name for span in spans}
-        assert {
-            "learning.job",
-            "learning.batch",
-            "learning.projection",
-            "learning.retrieval",
-            "database.artifact.write",
-        } <= names
+        assert {"learning.sync", "learning.replay"} <= names
+        assert "private text" not in repr(spans)
         assert spans[-1].name == "operation.other"
         assert spans[-1].status.status_code is StatusCode.ERROR
         assert not spans[-1].events
@@ -143,6 +119,5 @@ async def test_learning_operation_traces_and_safe_failure_timing():
         assert "feedback_manager.operation.duration" in repr(data)
         assert "unbounded-secret" not in repr(data)
     finally:
-        await engine.aclose()
         tracer.shutdown()
         meter.shutdown()

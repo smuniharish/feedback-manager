@@ -1,7 +1,8 @@
 """Tests a FrameworkAdapter must pass, to copy and adapt.
 
 Replace the imports from `adapter_template` with your adapter and the
-framework's types. It needs pytest and pytest-asyncio, and runs offline:
+framework's types. It needs pytest and pytest-asyncio, and runs offline with
+an in-memory LearnWeave:
 
     pytest test_adapter.py
 """
@@ -9,6 +10,12 @@ framework's types. It needs pytest and pytest-asyncio, and runs offline:
 from __future__ import annotations
 
 import pytest
+from learnweave import LearnWeave, LearnWeaveConfig, Scope
+from learnweave.config import GovernanceConfig, GovernancePolicy
+from learnweave.consumption import RetrieveKnowledgeRequest
+from learnweave.governance import ReviewDecision, ReviewKnowledgeRequest
+from learnweave.knowledge import KnowledgeType, ListKnowledgeRequest
+from learnweave.orchestration import RunLearningRequest
 
 from feedback_manager import (
     ExecutionContext,
@@ -18,22 +25,63 @@ from feedback_manager import (
     FeedbackTargetType,
     HumanInputRequest,
     HumanResponseRequest,
+    SubmitFeedbackRequest,
 )
 from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
-from feedback_manager.learning import (
-    ArtifactRequest,
-    ArtifactScope,
-    ExecutionOutcome,
-    ReviewRequest,
-)
-from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.learning.signals import LearningSignalExtractor
-from feedback_manager.retrieval import RetrievalRequest
-from feedback_manager.storage.artifacts import InMemoryArtifactRepository
+from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
 
 from adapter_template import Pause, Resume, RunInfo, ToyAdapter  # Replace.
 
 RUN = RunInfo(session_id="session-1", run_id="run-1", agent_name="planner", step="plan")
+LESSON = "Check opening hours before booking."
+SCOPE = Scope(tenant_id="tenant", namespace="trips:agent:planner")
+REQUEST = RetrieveKnowledgeRequest(
+    scope=SCOPE, query="booking opening hours", context={"actor": "planner"}
+)
+CONFIG = LearnWeaveConfig(
+    governance=GovernanceConfig(
+        policies=(
+            GovernancePolicy(
+                name="reviewed-preferences",
+                knowledge_types=frozenset({KnowledgeType.PREFERENCE}),
+                min_evidence_strength=0.3,
+            ),
+            GovernancePolicy(name="default"),
+        )
+    )
+)
+
+
+async def teach(learnweave: LearnWeave) -> None:
+    """Learn and approve one lesson the way an application does."""
+    manager = FeedbackManager()
+    manager.subscribe(
+        LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver("trips"))
+    )
+    for run in range(1, 6):
+        await manager.submit(
+            SubmitFeedbackRequest(
+                source="human",
+                category="comment",
+                target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=f"plan-{run}"),
+                payload={"improvement": LESSON},
+                execution_context=ExecutionContext(
+                    tenant_id="tenant", agent_id="planner", run_id=f"run-{run}"
+                ),
+            )
+        )
+    await learnweave.learning.run(RunLearningRequest(scope=SCOPE))
+    (candidate,) = await learnweave.knowledge.list(ListKnowledgeRequest(scope=SCOPE))
+    await learnweave.governance.review(
+        ReviewKnowledgeRequest(
+            scope=SCOPE,
+            artifact_id=candidate.id,
+            expected_version=candidate.version,
+            decision=ReviewDecision.APPROVE,
+            reason="Verified by the trips team.",
+            principal="reviewer",
+        )
+    )
 
 
 def test_the_context_carries_the_framework_identifiers() -> None:
@@ -64,7 +112,7 @@ def test_explicit_identifiers_override_the_framework_object() -> None:
 
 @pytest.mark.asyncio
 async def test_a_pause_is_recorded_and_resolved() -> None:
-    manager = FeedbackManager(learning=False)
+    manager = FeedbackManager()
     bridge = ToyAdapter().human_in_the_loop(manager)
     pause = Pause(key="approve-1", question={"question": "Send the email?"})
 
@@ -92,59 +140,19 @@ async def test_a_pause_is_recorded_and_resolved() -> None:
 
 @pytest.mark.asyncio
 async def test_no_learned_context_renders_nothing() -> None:
-    engine = LearningEngine(InMemoryArtifactRepository())
-    scope = ArtifactScope(tenant_id="tenant", agent_id="planner")
+    async with LearnWeave(CONFIG) as learnweave:
+        message = await ToyAdapter().context_injector(learnweave).build(REQUEST)
 
-    try:
-        message = (
-            await ToyAdapter()
-            .context_injector(engine)
-            .build(RetrievalRequest(scope=scope, agent_id="planner", task="plan the trip"))
-        )
-
-        assert message is None
-    finally:
-        await engine.aclose()
+    assert message is None
 
 
 @pytest.mark.asyncio
-async def test_reviewed_lessons_render_as_delimited_reference_data() -> None:
-    repository = InMemoryArtifactRepository()
-    engine = LearningEngine(repository)
-    scope = ArtifactScope(tenant_id="tenant", agent_id="planner")
-    extractor = LearningSignalExtractor()
-    result = await engine.process(
-        [
-            extractor.extract_outcome(
-                ExecutionOutcome(
-                    execution_id=run_id,
-                    scope=scope,
-                    success=True,
-                    description="Check opening hours before booking.",
-                )
-            )
-            for run_id in ("run-1", "run-2")
-        ]
-    )
-    (artifact,) = result.artifacts
-    await engine.request_review(ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id))
-    await engine.review(
-        ReviewRequest(
-            scope=scope, artifact_id=artifact.artifact_id, reviewer="reviewer", approved=True
-        )
-    )
-    await engine.activate(ArtifactRequest(scope=scope, artifact_id=artifact.artifact_id))
+async def test_reviewed_knowledge_renders_as_delimited_reference_data() -> None:
+    async with LearnWeave(CONFIG) as learnweave:
+        await teach(learnweave)
+        message = await ToyAdapter().context_injector(learnweave).build(REQUEST)
 
-    try:
-        message = (
-            await ToyAdapter()
-            .context_injector(engine)
-            .build(RetrievalRequest(scope=scope, agent_id="planner", task="book opening hours"))
-        )
-
-        assert message is not None
-        assert message["role"] == "system"
-        assert "<learned_context>" in message["content"]
-        assert "Check opening hours before booking." in message["content"]
-    finally:
-        await engine.aclose()
+    assert message is not None
+    assert message["role"] == "system"
+    assert "<learned_context>" in message["content"]
+    assert LESSON in message["content"]

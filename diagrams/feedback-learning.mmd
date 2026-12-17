@@ -1,12 +1,12 @@
 flowchart TD
     Host["Your application or agent framework"] --> Manager["FeedbackManager: records and manages feedback"]
     Manager --> Feedback["Feedback store: authoritative record"]
-    Host --> Experiences["Scoped execution experiences"]
-    Feedback --> Learning["Background learning"]
-    Experiences --> Learning
-    Learning --> Artifacts["Learned artifacts: candidates"]
-    Artifacts --> Review["Human review and explicit activation"]
-    Review --> Retrieval["Retrieval index: rebuildable hints"]
-    Retrieval --> Checks["Current authority, review and scope checks"]
-    Checks --> Context["Untrusted learned context"]
+    Manager -- "subscription or change feed" --> Bridge["LearnWeaveFeedbackBridge: scope, map, sync"]
+    Bridge -- "unknown scope" --> Quarantine["Quarantined: never learned"]
+    Bridge -- "experiences; withdrawals retract" --> LearnWeave["LearnWeave: experiences and evidence"]
+    Host -- "ExperienceCallbackHandler: runs" --> LearnWeave
+    LearnWeave --> Candidates["Knowledge candidates"]
+    Candidates --> Review["Human review and governance"]
+    Review --> Retrieval["LearnWeave retrieval: scope, applicability and status checks"]
+    Retrieval --> Context["LearnedContextInjector: bounded, untrusted context"]
     Context --> Host

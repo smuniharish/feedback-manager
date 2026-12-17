@@ -29,9 +29,9 @@ from feedback_manager.core.provenance import FeedbackProvenanceReference
 from feedback_manager.errors import FeedbackConfigurationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Sequence
 
-    from agxai import Decision, Evidence, Registry, XAIConfig, XAIPlugin
+    from agxai import Decision, Evidence, XAIConfig, XAIPlugin
 
     from feedback_manager.core.context import ExecutionContext
     from feedback_manager.core.events import FeedbackEvent
@@ -42,13 +42,7 @@ _PAGE_SIZE = 100
 def create_agxai_runtime(
     *,
     config: XAIConfig | None = None,
-    registry: Registry | None = None,
-    application_id: str = "application",
-    tenant_id: str = "default",
-    graph_id: str = "graph",
     plugins: Sequence[XAIPlugin] = (),
-    custom_state_capture: Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]
-    | None = None,
     store: ProvenanceStore | None = None,
     observability: ObservabilityProvider | None = None,
     attribution: AttributionEngine | None = None,
@@ -58,21 +52,17 @@ def create_agxai_runtime(
 ) -> XAIRuntime:
     """Build an ``agxai.XAIRuntime`` with any of its components replaced.
 
-    Every ``agxai`` extension point can be supplied here: the runtime settings
-    and identity, plugins, custom state capture, and each registered
-    capability. A capability left as ``None`` keeps the provider already in
-    ``registry``, or agxai's default. Instrument your graphs with the returned
-    runtime and pass it to `AgxaiProvenanceProvider`.
+    Every ``agxai`` extension point can be supplied here: the configuration,
+    including the runtime's identity and custom state capture, plugins, and
+    each registered capability. A capability left as ``None`` keeps agxai's
+    default. Instrument your graphs with the returned runtime and pass it to
+    `AgxaiProvenanceProvider`.
 
     Args:
-        config: ``agxai.XAIConfig`` capture, failure, and concurrency settings.
-        registry: An ``agxai.Registry`` to share providers between runtimes.
-        application_id: Default application identifier of recorded runs.
-        tenant_id: Default tenant identifier of recorded runs.
-        graph_id: Default graph identifier of recorded runs.
+        config: ``agxai.XAIConfig``: identity (``application_id``,
+            ``tenant_id``, ``graph_id``), capture, redaction, failure and
+            concurrency settings.
         plugins: ``agxai.XAIPlugin`` instances that receive semantic artifacts.
-        custom_state_capture: The state capture function ``agxai`` requires
-            for ``CaptureMode.CUSTOM``.
         store: The ``agxai.ProvenanceStore`` that records executions.
         observability: The ``agxai.ObservabilityProvider`` canonical events go to.
         attribution: The ``agxai.AttributionEngine`` that scores decisions.
@@ -101,20 +91,14 @@ def create_agxai_runtime(
                 f"{name} must be an agxai.{capability.__name__}, not {type(provider).__name__}"
             )
     try:
-        runtime = XAIRuntime(
-            config,
-            registry,
-            application_id=application_id,
-            tenant_id=tenant_id,
-            graph_id=graph_id,
-            plugins=tuple(plugins),
-            custom_state_capture=custom_state_capture,
-        )
+        runtime = XAIRuntime(config)
+        for plugin in plugins:
+            runtime.plugins.add(plugin)
     except (TypeError, ValueError) as error:
         raise FeedbackConfigurationError(str(error)) from error
-    for _, capability, provider in capabilities:
+    for provider in (store, observability, attribution, explanation, policy, capture_policy):
         if provider is not None:
-            runtime.register(capability, provider)
+            runtime.register(provider)
     return runtime
 
 
@@ -211,12 +195,12 @@ class AgxaiProvenanceProvider(ProvenanceProvider):
         application_id = (
             context.application_id
             if context is not None and context.application_id is not None
-            else self._runtime.application_id
+            else self._runtime.config.application_id
         )
         tenant_id = (
             context.tenant_id
             if context is not None and context.tenant_id is not None
-            else self._runtime.tenant_id
+            else self._runtime.config.tenant_id
         )
         latest: Execution | None = None
         offset = 0

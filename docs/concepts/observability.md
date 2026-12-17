@@ -12,31 +12,40 @@ The sink emits feedback-event spans and a low-cardinality event counter.
 Payloads, exception messages and arbitrary event attributes are excluded. IDs are
 opt-in span attributes, never metric labels.
 
-Pass the same sink as `observer=` to `LearningEngine` and
-`RetrievalLoomRetriever` to enable operation spans and a duration histogram.
-Background jobs inherit the engine's observer. These scopes include learning
-batches, jobs, projection synchronization and retrieval. A `LearningEngine`
-passes its observer to the retriever it creates. Operation names and outcome labels are bounded; exception
-payloads and stack events are excluded. Context follows the current async task.
+Pass the same sink as `observer=` to `LearnWeaveFeedbackBridge` to enable
+operation spans and a duration histogram for `learning.sync`,
+`learning.replay` and `learning.sync_changes`. Operation names and outcome
+labels are bounded; exception payloads and stack events are excluded. Context
+follows the current async task. LearnWeave's own internals are instrumented by
+LearnWeave, not by this sink.
 Custom observers subclass the framework-neutral `OperationObserver` base class
 and must not suppress failures. This is operation-level timing, not
 instrumentation of every internal query in an arbitrary provider SDK.
 
 ```python
-from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
-from feedback_manager.storage.artifacts import InMemoryArtifactRepository
+from learnweave import LearnWeave
 
-telemetry = OpenTelemetryObservabilitySink()
-engine = LearningEngine(InMemoryArtifactRepository(), observer=telemetry)
-# Pass engine as learning_engine= and telemetry as observability_sink= to the manager.
+from feedback_manager import FeedbackManager
+from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
+
+
+async def main() -> None:
+    telemetry = OpenTelemetryObservabilitySink()
+    manager = FeedbackManager(observability_sink=telemetry)
+    async with LearnWeave() as learnweave:
+        bridge = LearnWeaveFeedbackBridge(
+            learnweave,
+            scope_resolver=ContextScopeResolver("support"),
+            observer=telemetry,
+        )
+        manager.subscribe(bridge)
 ```
 
-For background learning, inspect `background_learner.stats` for enqueued,
-duplicate, skipped, succeeded, learned, retried and dead-lettered counts and
-`store.counts()` for current queue depth. Job logs and stored errors use exception
-types, not raw feedback text. Alert on quarantined scope, growing dead letters
-and repeated reindex failures.
+Every bridge call returns typed results whose `action` is `ingested`,
+`duplicate`, `conflict`, `retracted`, `ignored` or `quarantined`; count them in
+your worker. Alert on `quarantined` (feedback without a trusted scope) and
+`conflict` (an experience ID reused for different content).
 
 `FeedbackManager` reports what happens to feedback as typed
 `ObservabilityEvent` objects sent to an `ObservabilitySink`. The default sink,

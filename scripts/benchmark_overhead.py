@@ -3,23 +3,20 @@
 Each scenario times one operation many times, after untimed warmup calls, and
 reports p50/p95/p99 wall time and the peak traced memory:
 
-- ``submit``: one ``FeedbackManager.submit`` with automatic learning off.
-- ``submit+learning``: the same call when it also enqueues a learning job.
+- ``submit``: one ``FeedbackManager.submit`` with no subscribers.
+- ``submit+learnweave``: the same call with a `LearnWeaveFeedbackBridge`
+  subscribed, so each submission is also recorded as a LearnWeave experience.
 - ``lifecycle``: ``acknowledge``, ``mark_handled`` and ``resolve`` of one event.
-- ``retrieve:keyword``: the learning engine's default RetrievalLoom retrieval
-  (keyword, fuzzy and sparse channels) over active lessons.
-- ``retrieve:dense``: RetrievalLoom retrieval over the same lessons with the
-  dense channel on, a LanceDB vector store and the offline word-hash embedding
-  model from ``examples/_word_hash_embedding.py``. It needs the ``lancedb``
-  extra and is skipped without it.
+- ``retrieve``: building learned context for a prompt from reviewed LearnWeave
+  knowledge with `TextContextInjector`.
 
-Everything runs in process with the in-memory stores and no observability
-export, so no network or disk time is included except LanceDB's local files.
-Numbers are machine-dependent; compare scenarios on the same machine.
+Everything runs in process with in-memory stores and no observability export,
+so no network or disk time is included. Numbers are machine-dependent; compare
+scenarios on the same machine.
 
 Run with:
 
-    uv run --no-sync python scripts/benchmark_overhead.py --runs 1000 --lessons 50
+    uv run --no-sync python scripts/benchmark_overhead.py --runs 1000
 """
 
 from __future__ import annotations
@@ -27,17 +24,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import gc
-import importlib.util
 import statistics
-import sys
-import tempfile
 import time
 import tracemalloc
 from dataclasses import dataclass
 from functools import partial
 from itertools import count
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from learnweave import LearnWeave, LearnWeaveConfig, Scope
+from learnweave.config import GovernanceConfig, GovernancePolicy
+from learnweave.consumption import RetrieveKnowledgeRequest
+from learnweave.governance import ReviewDecision, ReviewKnowledgeRequest
+from learnweave.knowledge import KnowledgeType, ListKnowledgeRequest
+from learnweave.orchestration import RunLearningRequest
 
 from feedback_manager import (
     CloseFeedbackRequest,
@@ -48,33 +48,30 @@ from feedback_manager import (
     FeedbackTargetType,
     SubmitFeedbackRequest,
 )
-from feedback_manager.learning import (
-    ArtifactRequest,
-    ArtifactScope,
-    ContextScopeResolver,
-    ExecutionOutcome,
-    ReviewRequest,
-)
-from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.learning.signals import LearningSignalExtractor
+from feedback_manager.integrations import TextContextInjector
+from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
 from feedback_manager.observability import NoOpObservabilitySink
-from feedback_manager.retrieval import (
-    RetrievalLoomRetriever,
-    RetrievalRequest,
-    default_engine_config,
-)
-from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Sequence
     from uuid import UUID
 
-    from feedback_manager.retrieval.base import LearnedArtifactRetriever
-
 TENANT = "bench"
 AGENT = "bench-agent"
-SCOPE = ArtifactScope(tenant_id=TENANT, agent_id=AGENT)
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+NAMESPACE = "bench"
+SCOPE = Scope(tenant_id=TENANT, namespace=f"{NAMESPACE}:agent:{AGENT}")
+CONFIG = LearnWeaveConfig(
+    governance=GovernanceConfig(
+        policies=(
+            GovernancePolicy(
+                name="reviewed-preferences",
+                knowledge_types=frozenset({KnowledgeType.PREFERENCE}),
+                min_evidence_strength=0.3,
+            ),
+            GovernancePolicy(name="default"),
+        )
+    )
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,24 +111,26 @@ async def _traced(name: str, call: Callable[[], Awaitable[Any]], runs: int, warm
     return _summary(name, samples, peak)
 
 
-def _manager(*, learning_engine: LearningEngine | None = None) -> FeedbackManager:
-    return FeedbackManager(
-        observability_sink=NoOpObservabilitySink(),
-        learning_engine=learning_engine,
-        learning_scope_resolver=ContextScopeResolver(namespace=SCOPE.namespace),
-        learning=learning_engine is not None,
-    )
+def _manager(learnweave: LearnWeave | None = None) -> FeedbackManager:
+    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    if learnweave is not None:
+        manager.subscribe(
+            LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver(NAMESPACE))
+        )
+    return manager
 
 
-async def _submit(manager: FeedbackManager, number: int, text: str = "Check the input.") -> UUID:
+async def _submit(
+    manager: FeedbackManager, number: int, text: str = "Check the input first."
+) -> UUID:
     feedback = await manager.for_tenant(TENANT).submit(
         SubmitFeedbackRequest(
             source="human",
-            category="correction",
-            target=FeedbackTarget(type=FeedbackTargetType.RUN, id=f"run-{number}"),
-            payload={"correction": text},
+            category="comment",
+            target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=f"run-{number}"),
+            payload={"improvement": text},
             execution_context=ExecutionContext(agent_id=AGENT, run_id=f"run-{number}"),
-            idempotency_key=f"correction:{number}",
+            idempotency_key=f"comment:{number}",
         )
     )
     return feedback.feedback_id
@@ -142,21 +141,17 @@ async def _submit_next(manager: FeedbackManager, numbers: Iterator[int]) -> UUID
 
 
 async def submit_overhead(runs: int, warmup: int) -> list[Result]:
-    """Time ``submit`` with automatic learning off, then on."""
-    results = []
-    for name, engine in (
-        ("submit", None),
-        ("submit+learning", LearningEngine(InMemoryArtifactRepository())),
-    ):
-        manager = _manager(learning_engine=engine)
-        try:
-            submit = partial(_submit_next, manager, count())
-            results.append(await _traced(name, submit, runs, warmup))
-            if manager.background_learner is not None:
-                await manager.background_learner.drain()
-        finally:
-            await manager.aclose()
-    return results
+    """Time ``submit`` alone, then with the LearnWeave bridge subscribed."""
+    async with LearnWeave(CONFIG) as learnweave:
+        results = []
+        for name, subscribed in (("submit", None), ("submit+learnweave", learnweave)):
+            manager = _manager(subscribed)
+            try:
+                submit = partial(_submit_next, manager, count())
+                results.append(await _traced(name, submit, runs, warmup))
+            finally:
+                await manager.aclose()
+        return results
 
 
 async def lifecycle_overhead(runs: int, warmup: int) -> Result:
@@ -178,80 +173,42 @@ async def lifecycle_overhead(runs: int, warmup: int) -> Result:
         await manager.aclose()
 
 
-async def _learn(lessons: int) -> tuple[InMemoryArtifactRepository, LearningEngine]:
-    """Build reviewed lessons from synthetic outcomes through the public workflow."""
-    repository = InMemoryArtifactRepository()
-    engine = LearningEngine(repository)
-    extractor = LearningSignalExtractor()
-    for lesson in range(lessons):
-        signals = [
-            extractor.extract_outcome(
-                ExecutionOutcome(
-                    execution_id=f"run-{lesson}-{run}",
-                    scope=SCOPE,
-                    success=True,
-                    description=f"Verify field {lesson} before acting.",
-                )
-            )
-            for run in range(2)
-        ]
-        await engine.process(signals)
-    page = await repository.query(ArtifactQuery(scope=SCOPE, limit=lessons))
-    for artifact in page.artifacts:
-        await engine.request_review(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
-        await engine.review(
-            ReviewRequest(
-                scope=SCOPE, artifact_id=artifact.artifact_id, reviewer="bench", approved=True
+async def _teach(learnweave: LearnWeave) -> None:
+    """Learn and approve one preference through the public workflow."""
+    manager = _manager(learnweave)
+    try:
+        for number in range(5):
+            await _submit(manager, number, "Verify the account before acting.")
+    finally:
+        await manager.aclose()
+    await learnweave.learning.run(RunLearningRequest(scope=SCOPE))
+    for candidate in await learnweave.knowledge.list(ListKnowledgeRequest(scope=SCOPE)):
+        await learnweave.governance.review(
+            ReviewKnowledgeRequest(
+                scope=SCOPE,
+                artifact_id=candidate.id,
+                expected_version=candidate.version,
+                decision=ReviewDecision.APPROVE,
+                reason="benchmark",
+                principal="bench",
             )
         )
-        await engine.activate(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
-    return repository, engine
 
 
-async def _retrieve(retriever: LearnedArtifactRetriever, request: RetrievalRequest) -> None:
-    result = await retriever.retrieve(request)
-    if not result.artifacts:
-        raise RuntimeError("retrieval returned no lessons")
+async def retrieval_overhead(runs: int, warmup: int) -> Result:
+    """Time building learned context from reviewed knowledge."""
+    async with LearnWeave(CONFIG) as learnweave:
+        await _teach(learnweave)
+        injector = TextContextInjector(learnweave)
+        request = RetrieveKnowledgeRequest(
+            scope=SCOPE, query="verify the account", context={"actor": AGENT}
+        )
 
+        async def retrieve() -> None:
+            if await injector.build(request) is None:
+                raise RuntimeError("retrieval returned no knowledge")
 
-async def retrieval_overhead(runs: int, warmup: int, lessons: int) -> list[Result]:
-    """Time default retrieval and, with LanceDB installed, dense retrieval."""
-    repository, engine = await _learn(lessons)
-    try:
-        request = RetrievalRequest(scope=SCOPE, agent_id=AGENT, task="verify field 7")
-        results = [
-            await _traced("retrieve:keyword", lambda: _retrieve(engine, request), runs, warmup)
-        ]
-        if importlib.util.find_spec("lancedb") is None:
-            return results
-
-        from retrievalloom import Components, EngineSetup
-
-        from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
-
-        sys.path.insert(0, str(EXAMPLES))
-        from _word_hash_embedding import WordHashEmbedding
-
-        with tempfile.TemporaryDirectory() as directory:
-            dense = RetrievalLoomRetriever(
-                repository,
-                setup=EngineSetup(
-                    config=default_engine_config(dense=True),
-                    components=Components(
-                        embedding=WordHashEmbedding(),
-                        vector_store=LanceDBVectorStore(directory),
-                    ),
-                ),
-            )
-            try:
-                results.append(
-                    await _traced("retrieve:dense", lambda: _retrieve(dense, request), runs, warmup)
-                )
-            finally:
-                await dense.aclose()
-        return results
-    finally:
-        await engine.aclose()
+        return await _traced("retrieve", retrieve, runs, warmup)
 
 
 def _table(results: Sequence[Result]) -> str:
@@ -264,12 +221,12 @@ def _table(results: Sequence[Result]) -> str:
     return "\n".join(lines)
 
 
-async def main(runs: int = 500, warmup: int = 20, lessons: int = 50) -> list[Result]:
+async def main(runs: int = 500, warmup: int = 20) -> list[Result]:
     """Run every scenario, print one table, and return the results."""
     results = [
         *await submit_overhead(runs, warmup),
         await lifecycle_overhead(runs, warmup),
-        *await retrieval_overhead(runs, warmup, lessons),
+        await retrieval_overhead(runs, warmup),
     ]
     print(_table(results))
     return results
@@ -279,10 +236,9 @@ def _parse() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--runs", type=int, default=500, help="timed calls per scenario")
     parser.add_argument("--warmup", type=int, default=20, help="untimed calls first")
-    parser.add_argument("--lessons", type=int, default=50, help="active lessons to retrieve from")
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     arguments = _parse()
-    asyncio.run(main(arguments.runs, arguments.warmup, arguments.lessons))
+    asyncio.run(main(arguments.runs, arguments.warmup))

@@ -4,44 +4,46 @@ description: >-
   Use this skill when extending feedback-manager with your own components: a
   FeedbackStore on PostgreSQL, MySQL, MongoDB, DynamoDB, or another database;
   a FrameworkAdapter for Agno, CrewAI, AutoGen, Semantic Kernel, or a custom
-  agent loop; an ArtifactRepository or LearningJobStore for the learning
-  engine; a RetrievalLoom vector store, graph store, or embedding model for
-  learned-artifact retrieval; a feedback change source; or a custom agxai
-  provenance store passed through to feedback-manager. Also use it to certify
-  such a component with feedback_manager.testing, or to debug a
-  failing contract test or a FeedbackConfigurationError for a component. Do
-  not use it to add feedback capture to an application (use feedback-manager)
-  or to configure learning and retrieval (use feedback-manager-learning).
+  agent loop; a feedback change feed for the LearnWeave learning bridge; a
+  custom ScopeResolver or FeedbackExperienceMapper for the bridge; a context
+  injector for a new framework; a router, handler, policy, or telemetry
+  observer; or a custom agxai provenance store passed through to
+  feedback-manager. Also use it to certify such a component with
+  feedback_manager.testing, or to debug a failing contract test or a
+  FeedbackConfigurationError for a component. Do not use it to add feedback
+  capture to an application (use feedback-manager) or to configure learning,
+  review, and retrieval (use feedback-manager-learning).
 license: Apache-2.0
 compatibility: >-
-  Python 3.12–3.14 with feedback-manager 0.3.x. The templates need no
+  Python 3.12–3.14 with feedback-manager 0.4.x. The templates need no
   agent framework or database; scripts/check_component.py runs offline.
 metadata:
-  version: "0.3.1"
+  version: "0.4.0"
   documentation: "https://feedback-manager.readthedocs.io/en/latest/how-to/customize-components/"
 ---
 
 # Extending feedback-manager
 
-Every collaborator of `FeedbackManager` and the learning engine is an abstract
-base class. Subclass it, inject the instance, and certify it with the matching
-contract kit in `feedback_manager.testing`. Nothing else in the application
-changes. Objects that only look like a component are rejected with
-`FeedbackConfigurationError`.
+Every collaborator of `FeedbackManager` and of the LearnWeave learning bridge
+is an abstract base class. Subclass it, inject the instance, and certify it
+with the matching contract kit in `feedback_manager.testing` or the tests
+named below. Nothing else in the application changes. Objects that only look
+like a component are rejected with `FeedbackConfigurationError`.
 
 | You are writing | Subclass | Certify with |
 |---|---|---|
 | Feedback storage | `feedback_manager.contracts.FeedbackStore` | `FeedbackStoreContract` |
+| A change feed for durable learning | `feedback_manager.contracts.changes.FeedbackChangeSource` | an ordered, replayable `read_changes` test; see [references/store.md](references/store.md) |
 | A framework integration | `feedback_manager.integrations.base.FrameworkAdapter` | [assets/test_adapter.py](assets/test_adapter.py) |
-| Artifact storage | `feedback_manager.storage.artifacts.ArtifactRepository` | `ArtifactRepositoryContract` |
-| A learning job queue | `feedback_manager.learning.LearningJobStore` | `LearningJobStoreContract` |
-| A vector database | `retrievalloom.contracts.VectorStoreABC` | `retrievalloom.testing.VectorStoreContract` |
-| A graph database | `retrievalloom.contracts.GraphStoreABC` | `retrievalloom.testing.GraphStoreContract` |
-| An embedding model | `retrievalloom.contracts.models.EmbeddingModelABC` | `retrievalloom.testing.EmbeddingModelContract` |
+| Learning scope for your tenancy | `feedback_manager.learning.ScopeResolver` | unit tests: authenticated scope or `None` (quarantine) |
+| Feedback-to-experience mapping | `feedback_manager.learning.DefaultFeedbackExperienceMapper` | unit tests plus a bridge round trip |
 | agxai provenance storage | `agxai.ProvenanceStore` | `agxai.testing.ProvenanceStoreContract` |
 
-Handlers, routers, policies, subscribers, sinks, and scope resolvers are
-covered in [references/components.md](references/components.md).
+Handlers, routers, policies, subscribers, sinks, observers, and the bridge's
+extension points are covered in
+[references/components.md](references/components.md). LearnWeave's own
+storage, retrieval engine, and access policy are LearnWeave components,
+injected with `learnweave.Components`.
 
 ## Workflow: a storage backend
 
@@ -60,13 +62,11 @@ covered in [references/components.md](references/components.md).
    Fix the first broken promise, then rerun until all hold. Read
    [references/store.md](references/store.md) when a failure is unclear.
 4. Inject it: `FeedbackManager(store=PostgresFeedbackStore(...))`. For durable
-   learning, also implement `FeedbackChangeSource` on the same store.
+   learning, also implement `FeedbackChangeSource` on the same store, so a
+   worker can run `LearnWeaveFeedbackBridge.sync_changes` over it.
 
-The checker covers the three feedback-manager storage contracts and finds the
-kit from the component's base class. Retrieval components are RetrievalLoom
-components: certify them with the pytest kits in `retrievalloom.testing` and
-inject them through `RetrievalLoomRetriever(repository, setup=EngineSetup(...))`;
-see [references/components.md](references/components.md).
+The checker covers `FeedbackStore` and finds the kit from the component's
+base class.
 
 ## Workflow: a framework adapter
 
@@ -100,8 +100,11 @@ see [references/components.md](references/components.md).
   `FeedbackConflictError`, `FeedbackStoreError`); the manager relies on them.
 - Every kit calls the factory once per test. Return an empty component each
   time.
-- RetrievalLoom components declare `capabilities`; claim only what the
-  backend does. Unsupported requests must raise, not degrade silently.
+- A context injector's `render` must be named `render(self, knowledge)` and
+  an adapter's `context_injector(self, learnweave)`; renamed parameters break
+  keyword callers and type checkers.
+- A scope resolver must return `None` for unknown scope, never a shared
+  default; the bridge quarantines it.
 - A component built on an injected client must not close that client.
 - psycopg's async mode on Windows needs
   `asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)`.

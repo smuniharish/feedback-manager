@@ -1,32 +1,33 @@
 # Contracts
 
 Every extension point is an abstract base class. Subclass one, implement its
-abstract methods, and pass an instance to `FeedbackManager`, `LearningEngine`,
-`BackgroundLearner`, or a retriever. `FeedbackManager` checks each collaborator
-with `isinstance` and raises `FeedbackConfigurationError` for anything else, so
-a mistake fails at start-up instead of on the first event.
+abstract methods, and pass an instance to `FeedbackManager`,
+`LearnWeaveFeedbackBridge`, or a framework integration. `FeedbackManager`
+checks each collaborator with `isinstance` and raises
+`FeedbackConfigurationError` for anything else, so a mistake fails at start-up
+instead of on the first event.
 
-Two contracts also accept plain functions: `FeedbackManager.subscribe` wraps an
-`async def` in `FunctionSubscriber`, and `learning_scope_resolver` wraps a
-function in `FunctionScopeResolver`.
+`FeedbackManager.subscribe` also accepts a plain `async def`, wrapped in
+`FunctionSubscriber`.
 
 | Extension point | Replaces | Contract tests |
 | --- | --- | --- |
 | `FeedbackStore` | Feedback persistence | `FeedbackStoreContract` |
-| `FeedbackChangeSource` | The durable change feed for background learning | |
+| `FeedbackChangeSource` | The durable change feed that a learning worker reads | |
 | `FeedbackRouter`, `FeedbackHandler` | Routing and handling | |
 | `FeedbackCorrelator` | Correlation IDs | |
 | `FeedbackLifecyclePolicy`, `FeedbackRedactionPolicy` | Lifecycle and redaction rules | |
 | `FeedbackSubscriber` | Change notifications | |
 | `ProvenanceProvider` | Provenance resolution, such as agxai | |
 | `ObservabilitySink`, `OperationObserver` | Events, metrics, and traces | |
-| `ArtifactRepository` | Learned artifact persistence | `ArtifactRepositoryContract` |
-| `LearningJobStore` | Background learning jobs | `LearningJobStoreContract` |
-| `ScopeResolver` | Artifact scope for background learning | |
-| `ArtifactLearner`, `LearningValidationPolicy` | Learning and validation | |
-| `LearnedArtifactRetriever` | Retrieval | |
-| RetrievalLoom components (vector, graph, embedding, and the rest) | Retrieval indexes and models, through `RetrievalLoomRetriever(setup=...)` | `retrievalloom.testing` |
+| `ScopeResolver` | The trusted LearnWeave scope for a feedback event | |
+| `FeedbackExperienceMapper` | How feedback becomes a LearnWeave experience | |
+| `LearnedContextInjector` | How reviewed knowledge is rendered for an agent | |
 | `FrameworkAdapter` | Agent framework integration | |
+
+Learned knowledge, its repositories and its indexes belong to
+[LearnWeave](https://pypi.org/project/learnweave/); configure or replace them
+through `LearnWeaveConfig` and pass the resulting `LearnWeave` to the bridge.
 
 Run the contract tests from [`feedback_manager.testing`](testing.md) against
 your own implementation, and see

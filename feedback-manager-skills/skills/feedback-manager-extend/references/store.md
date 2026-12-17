@@ -65,7 +65,9 @@ Order by the insertion sequence, not by `created_at`: timestamps can tie.
 
 ## Change source for durable learning
 
-`require_durable_learning=True` needs a `FeedbackChangeSource`. Subclass both:
+A durable learning worker reads feedback through
+`LearnWeaveFeedbackBridge.sync_changes`, which needs a `FeedbackChangeSource`.
+Subclass both:
 
 ```python
 from feedback_manager.contracts import FeedbackStore
@@ -84,8 +86,10 @@ class PostgresFeedbackStore(FeedbackStore, FeedbackChangeSource):
 ```
 
 Write a row to the change journal **in the same transaction** as every
-`create` and every applied `transition`. The cursor is an opaque string the
-learner stores as its checkpoint. The repository's
+`create` and every applied `transition`, carrying the event as it was after
+that write, so a later rejection reaches the bridge and retracts the lesson.
+The cursor is an opaque string the worker persists only after
+`sync_changes` returns. The repository's
 [SQLite example](https://github.com/smuniharish/feedback-manager/blob/master/examples/sqlite_feedback_store.py)
 implements both.
 

@@ -27,9 +27,10 @@ from feedback_manager.integrations.base import (
 )
 
 if TYPE_CHECKING:
+    from learnweave import LearnWeave
+
     from feedback_manager.api.manager import FeedbackManager
     from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
-    from feedback_manager.integrations.base import LearnedArtifactRetriever
 
 _IDENTIFIERS = tuple(name for name in ExecutionContext.model_fields if name != "metadata")
 
@@ -104,9 +105,9 @@ class CustomAgentAdapter(FrameworkAdapter):
         """Return a `CustomHumanInTheLoopBridge` recording with ``manager``."""
         return CustomHumanInTheLoopBridge(manager)
 
-    def context_injector(self, retriever: LearnedArtifactRetriever) -> TextContextInjector:
-        """Return a `TextContextInjector` retrieving through ``retriever``."""
-        return TextContextInjector(retriever)
+    def context_injector(self, learnweave: LearnWeave) -> TextContextInjector:
+        """Return a `TextContextInjector` retrieving from ``learnweave``."""
+        return TextContextInjector(learnweave)
 
 
 __all__ = [

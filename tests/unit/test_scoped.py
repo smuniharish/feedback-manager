@@ -22,7 +22,7 @@ TARGET = FeedbackTarget(type=FeedbackTargetType.RUN, id="run")
 
 
 async def test_tenant_idempotency_and_query():
-    manager = FeedbackManager(learning=False)
+    manager = FeedbackManager()
     alice, bob = manager.for_tenant("alice"), manager.for_tenant("bob")
     first = await alice.submit(
         SubmitFeedbackRequest(
@@ -67,7 +67,7 @@ async def test_tenant_idempotency_and_query():
 
 
 async def test_tenant_lifecycle_never_mutates_foreign_feedback():
-    manager = FeedbackManager(learning=False)
+    manager = FeedbackManager()
     owner, stranger = manager.for_tenant("owner"), manager.for_tenant("stranger")
     event = await owner.submit(
         SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
@@ -102,7 +102,7 @@ async def test_tenant_lifecycle_never_mutates_foreign_feedback():
 
 
 async def test_invalid_scope_and_untrusted_store():
-    manager = FeedbackManager(learning=False)
+    manager = FeedbackManager()
     with pytest.raises(FeedbackValidationError, match="blank"):
         manager.for_tenant(" ")
     with pytest.raises(FeedbackValidationError, match="non-empty"):
@@ -151,7 +151,7 @@ async def test_invalid_scope_and_untrusted_store():
 async def test_scoped_delivery():
     from unittest.mock import AsyncMock
 
-    manager = FeedbackManager(learning=False)
+    manager = FeedbackManager()
     tenant = manager.for_tenant("tenant")
     receive = AsyncMock()
     subscription = tenant.subscribe(receive)

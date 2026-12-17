@@ -99,14 +99,15 @@ test the skills, so you can leave them out.
 
     ```text
     PASS  Python 3.12.16 (<3.15,>=3.12 required)
-    PASS  feedback-manager 0.3.1
-    PASS  agxai 2.0.1 (<3,>=2.0.1 required)
+    PASS  feedback-manager 0.4.0
+    PASS  agxai 2.0.2 (<3,>=2.0.2 required)
+    PASS  learnweave 0.1.0 (<0.2,>=0.1.0 required)
     PASS  pydantic 2.14.4 (<3,>=2.14.4 required)
-    PASS  retrievalloom 1.0.0 (<2,>=1.0.0 required)
+    PASS  pydantic-core 2.50.5 (<3,>=2.50.5 required)
     PASS  structlog 26.1.0 (<27,>=26.1.0 required)
-    PASS  langchain-core 1.8.5 (<2,>=1.8.5 required)
-    PASS  langgraph 1.2.25 (<2,>=1.2.25 required)
-    INFO  optional extras: lancedb, ladybugdb, otel, postgres
+    PASS  langchain-core 1.9.5 (<2,>=1.9.5 required)
+    PASS  langgraph 1.3.4 (<2,>=1.3.4 required)
+    INFO  optional extras: otel
     PASS  submit stores, correlates by thread, and deduplicates retries
     PASS  lifecycle rejects illegal moves and records the resolution
     PASS  a custom agent's tool failure is recorded once and still propagates

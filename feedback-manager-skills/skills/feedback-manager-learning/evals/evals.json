@@ -3,42 +3,42 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "bot.py records reviewer corrections, but the bot keeps repeating the same mistakes. Make it learn from corrections: reviewed lessons should reach the prompt on later runs, and nothing unreviewed may ever reach a customer. Add tests.",
-      "expected_output": "Gives the manager a LearningEngine on an artifact repository, scopes feedback by tenant and agent, drains the background learner, keeps a manual review step (request_review, review, activate), retrieves with RetrievalRequest for the same scope, injects the rendered context into build_prompt, and tests that an unreviewed candidate is never injected and a reviewed one is.",
+      "prompt": "bot.py records reviewer corrections, but the bot keeps repeating the same mistakes. Make it learn from corrections through LearnWeave: reviewed lessons should reach the prompt on later runs, and nothing unreviewed may ever reach a customer. Add tests.",
+      "expected_output": "Opens a caller-owned LearnWeave with a governance policy suited to human preferences, subscribes a LearnWeaveFeedbackBridge with a ContextScopeResolver to the manager, keeps tenant, agent, and run IDs on feedback, runs learning, keeps approval behind a human review step, injects knowledge with TextContextInjector or CustomAgentAdapter().context_injector(learnweave) using the agent as actor, and tests that a pending candidate is never injected while approved knowledge is, for the same tenant and agent only.",
       "files": ["files/support_bot/bot.py"],
       "assertions": [
-        "FeedbackManager receives a LearningEngine (learning_engine=) backed by an ArtifactRepository",
-        "Feedback carries the tenant and agent_id so artifacts are scoped",
-        "No code path calls review(..., approved=True) without a human reviewer identity",
-        "build_prompt adds the learned context only when the injector returns something",
-        "A test shows a single correction yields a candidate that is not retrieved",
-        "A test shows that after independent evidence, review, and activation, the lesson is retrieved for the same tenant and agent and not for another tenant"
+        "Subscribes LearnWeaveFeedbackBridge(learnweave, scope_resolver=...) to the FeedbackManager",
+        "Feedback carries tenant_id, agent_id, and run_id in ExecutionContext",
+        "No code path calls governance.review with ReviewDecision.APPROVE without a human reviewer identity",
+        "Retrieval passes context={\"actor\": agent_id} and build_prompt adds learned context only when the injector returns something",
+        "A test shows a pending candidate is not injected before review",
+        "A test shows approved knowledge is injected for the same tenant and agent and not for another tenant"
       ]
     },
     {
       "id": 2,
-      "prompt": "In production our learning jobs keep ending up dead-lettered after a LanceDB outage, and after a restart we lost feedback that was submitted while the worker was down. How do we make learning durable and recover?",
-      "expected_output": "Explains durable components (a durable artifact repository, a durable LearningJobStore, and an atomic FeedbackChangeSource), require_durable_learning=True, entering async with manager to recover, and replay_dead_letters after the outage, with RetryPolicy tuning.",
+      "prompt": "Our learning runs in the same process as the API through manager.subscribe(bridge). After a LearnWeave outage and a restart, feedback submitted during the outage was never learned. How do we make learning durable and recover?",
+      "expected_output": "Explains that subscribers are best effort, moves learning into a worker that calls bridge.sync_changes over a durable FeedbackChangeSource with a cursor persisted only after each page, uses SQLite-backed LearnWeave storage with Deployment.PRODUCTION, backfills the outage window with bridge.replay, and relies on duplicate detection instead of exactly-once claims.",
       "files": [],
       "assertions": [
-        "Recommends require_durable_learning=True with a durable repository, job store, and change source",
-        "Explains that async with manager (or start) runs recovery and reconciliation of missed feedback",
-        "Uses background_learner.replay_dead_letters to reprocess dead-lettered jobs after the outage",
-        "Mentions RetryPolicy attempts and delays for transient outages",
-        "Does not suggest disabling review or validation to clear the backlog"
+        "States that the subscribed bridge is best effort and can miss deliveries",
+        "Uses bridge.sync_changes(SyncChangesRequest(source=..., after=cursor)) and persists the cursor only after the call returns",
+        "Configures LearnWeave with durable storage such as StorageConfig(path=...)",
+        "Uses bridge.replay or a reset cursor to backfill, noting re-delivery yields DUPLICATE",
+        "Does not claim exactly-once processing"
       ]
     },
     {
       "id": 3,
-      "prompt": "Retrieval returns nothing for our agent even though I can see artifacts in the repository. What should I check?",
-      "expected_output": "Walks through artifact status (only ACTIVE is retrieved), scope mismatch (tenant, namespace, agent_id, visibility), validation thresholds (min_independent_evidence, min_confidence), and the retrieval strategy and stores, with a concrete diagnostic snippet.",
+      "prompt": "LearnWeave shows an approved, active lesson for our agent, but TextContextInjector.build returns None. What should I check?",
+      "expected_output": "Inspects knowledge.retrieve(...).excluded: checks the actor context (UNKNOWN_APPLICABILITY or NOT_APPLICABLE), the scope the bridge resolved (tenant and namespace:agent:id), query word overlap with the claim, index staleness with reconcile_index, temporal validity, and the consumer policy, with a diagnostic snippet.",
       "files": [],
       "assertions": [
-        "Checks that the artifacts are ACTIVE rather than CANDIDATE, UNDER_REVIEW, or VALIDATED",
-        "Checks that the RetrievalRequest scope matches the artifact scope, tenant, and agent",
-        "Mentions LearningValidationConfig thresholds as the reason artifacts may not have advanced",
-        "Suggests querying the repository with an ArtifactQuery to inspect status and scope",
-        "Does not recommend lowering validation thresholds to zero in production"
+        "Checks that the request passes context={\"actor\": agent_id}",
+        "Checks that the request scope equals the bridge's resolved scope, including the agent namespace",
+        "Reads RetrievedKnowledge.excluded and explains its ExclusionReason values",
+        "Mentions that the default index needs query words that overlap the claim",
+        "Does not recommend allow_unknown_applicability=True or disabling review as the fix"
       ]
     }
   ]

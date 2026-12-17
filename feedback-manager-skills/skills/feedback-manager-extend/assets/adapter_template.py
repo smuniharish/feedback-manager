@@ -24,10 +24,11 @@ from feedback_manager.integrations.base import (
 )
 
 if TYPE_CHECKING:
+    from learnweave import LearnWeave
+    from learnweave.consumption import RetrievedKnowledge
+
     from feedback_manager import FeedbackManager
     from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
-    from feedback_manager.integrations.base import LearnedArtifactRetriever
-    from feedback_manager.retrieval import RetrievalResult
 
 
 @dataclass(frozen=True)
@@ -83,9 +84,9 @@ class ToyHumanInTheLoopBridge(HumanInTheLoopBridge[Pause, Resume]):
 
 
 class ToyContextInjector(LearnedContextInjector[dict[str, str]]):
-    def render(self, result: RetrievalResult) -> dict[str, str]:
-        # Keep render_learned_context: it delimits the lessons as reference data.
-        return {"role": "system", "content": render_learned_context(result)}
+    def render(self, knowledge: RetrievedKnowledge) -> dict[str, str]:
+        # Keep render_learned_context: it delimits the knowledge as reference data.
+        return {"role": "system", "content": render_learned_context(knowledge)}
 
 
 class ToyAdapter(FrameworkAdapter):
@@ -97,5 +98,5 @@ class ToyAdapter(FrameworkAdapter):
     def human_in_the_loop(self, manager: FeedbackManager) -> ToyHumanInTheLoopBridge:
         return ToyHumanInTheLoopBridge(manager)
 
-    def context_injector(self, retriever: LearnedArtifactRetriever) -> ToyContextInjector:
-        return ToyContextInjector(retriever)
+    def context_injector(self, learnweave: LearnWeave) -> ToyContextInjector:
+        return ToyContextInjector(learnweave)

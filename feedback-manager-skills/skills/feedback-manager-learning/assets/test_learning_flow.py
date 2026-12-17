@@ -1,248 +1,187 @@
-"""A pytest template for testing an application's learning integration.
+"""Template: pytest checks for feedback learned through LearnWeave.
 
-Copy this file into your test suite and replace the manager construction marked
-"Replace" with your own stores. It needs pytest and pytest-asyncio, and runs
-offline:
+Copy this file into your test suite and adapt the marked lines. It uses the
+in-memory feedback store and an in-memory LearnWeave, so it runs offline.
+Install pytest and pytest-asyncio to run it.
 
-    pytest test_learning_flow.py
+Replace:
+1. ``TENANT``, ``AGENT``, ``NAMESPACE``, ``LESSON`` and ``QUERY`` with values
+   from your application. ``QUERY`` must share words with ``LESSON``.
+2. ``CONFIG`` with your LearnWeave configuration. Keep a governance policy
+   that lets a handful of human preferences pass.
+3. ``scope_resolver`` with your own resolver if your scopes differ.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
+from learnweave import LearnWeave, LearnWeaveConfig, Scope
+from learnweave.config import GovernanceConfig, GovernancePolicy
+from learnweave.consumption import RetrieveKnowledgeRequest
+from learnweave.governance import ReviewDecision, ReviewKnowledgeRequest
+from learnweave.knowledge import (
+    KnowledgeArtifact,
+    KnowledgeStatus,
+    KnowledgeType,
+    ListKnowledgeRequest,
+)
+from learnweave.orchestration import RunLearningRequest
 
 from feedback_manager import (
+    CloseFeedbackRequest,
     ExecutionContext,
+    FeedbackEvent,
     FeedbackManager,
     FeedbackTarget,
     FeedbackTargetType,
     SubmitFeedbackRequest,
 )
-from feedback_manager.assessment import (
-    AssessFeedbackRequest,
-    AssessmentEvidence,
-    AssessmentStatus,
-    ConservativeFeedbackCritic,
-    LearningDecision,
-)
-from feedback_manager.experience import ExecutionExperience
-from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter
+from feedback_manager.integrations import TextContextInjector
 from feedback_manager.learning import (
-    ArtifactRequest,
-    ArtifactScope,
-    ArtifactStatus,
-    AssessmentJobRequest,
     ContextScopeResolver,
-    InvalidateFeedbackRequest,
-    LearningValidationError,
-    ReviewRequest,
+    LearningAction,
+    LearnWeaveFeedbackBridge,
+    SyncFeedbackRequest,
 )
-from feedback_manager.learning.assessment_verification import AssessmentVerifier
-from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.retrieval import RetrievalRequest
+from feedback_manager.observability import NoOpObservabilitySink
 from feedback_manager.storage import InMemoryFeedbackStore
-from feedback_manager.storage.artifacts import ArtifactQuery, InMemoryArtifactRepository
-from feedback_manager.storage.assessment import InMemoryAssessmentRepository
-from feedback_manager.storage.experience import InMemoryExperienceRepository
-from feedback_manager.storage.payload import PayloadScope
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from feedback_manager.learning import LearnedArtifact
-
 pytestmark = pytest.mark.asyncio
 
-TENANT = "test-tenant"
-AGENT = "test-agent"
-LESSON = "Validate tool results before acting."
-SCOPE = ArtifactScope(tenant_id=TENANT, agent_id=AGENT)
+# Replace: identifiers from your application.
+TENANT = "acme"
+AGENT = "support-bot"
+NAMESPACE = "support"
+LESSON = "Cite the refund policy section in every refund answer."
+QUERY = "refund answer policy"
 
-
-@pytest.fixture
-def repository() -> InMemoryArtifactRepository:
-    return InMemoryArtifactRepository()  # Replace with your artifact repository.
-
-
-@pytest.fixture
-def feedback_store() -> InMemoryFeedbackStore:
-    return InMemoryFeedbackStore()
-
-
-@pytest.fixture
-async def engine(
-    repository: InMemoryArtifactRepository, feedback_store: InMemoryFeedbackStore
-) -> AsyncIterator[LearningEngine]:
-    verifier = AssessmentVerifier(
-        feedback_store, InMemoryExperienceRepository(), InMemoryAssessmentRepository()
-    )
-    learning = LearningEngine(repository, assessment_verifier=verifier)
-    try:
-        yield learning
-    finally:
-        await learning.aclose()
-
-
-@pytest.fixture
-async def manager(
-    engine: LearningEngine, feedback_store: InMemoryFeedbackStore
-) -> AsyncIterator[FeedbackManager]:
-    async with FeedbackManager(
-        learning_engine=engine,  # Replace: your store.
-        store=feedback_store,
-        learning_scope_resolver=ContextScopeResolver(namespace=SCOPE.namespace),
-    ) as manager:
-        yield manager
-
-
-async def correct(manager: FeedbackManager, *run_ids: str) -> None:
-    for run_id in run_ids:
-        event = await manager.for_tenant(TENANT).submit(
-            SubmitFeedbackRequest(
-                source="human",
-                category="correction",
-                target=FeedbackTarget(type=FeedbackTargetType.RUN, id=run_id),
-                payload={"correction": LESSON},
-                execution_context=ExecutionContext(agent_id=AGENT, run_id=run_id),
-                idempotency_key=f"correction:{run_id}",
-            )
-        )
-        assert manager.learning_engine is not None
-        verifier = manager.learning_engine.assessment_verifier
-        assert verifier is not None
-        scope = PayloadScope.model_validate(SCOPE.model_dump())
-        experience = await verifier.experiences.create(
-            ExecutionExperience(scope=scope, execution_id=run_id)
-        )
-        support = await verifier.experiences.create(
-            ExecutionExperience(scope=scope, execution_id=f"{run_id}-independent")
-        )
-        evidence = AssessmentEvidence(
-            evidence_id="independent",
-            scope=scope,
-            experience_id=support.experience_id,
-            experience_version=support.version,
-        )
-        finding = await ConservativeFeedbackCritic().assess(
-            AssessFeedbackRequest(feedback=event, experience=experience, supporting=(evidence,))
-        )
-        # This synthetic fixture stands in for independent human assessment.
-        assessment = await verifier.assessments.create(
-            finding.model_copy(update={"status": AssessmentStatus.SUPPORTED})
-        )
-        await verifier.assessments.decide(
-            LearningDecision(
-                scope=scope,
-                assessment_id=assessment.assessment_id,
-                assessment_version=assessment.version,
-                accepted=True,
-                reviewer="test-reviewer",
-            )
-        )
-        assert manager.background_learner is not None
-        await manager.background_learner.enqueue_assessment(
-            AssessmentJobRequest(
-                feedback_id=event.feedback_id,
-                assessment_id=assessment.assessment_id,
-                assessment_version=assessment.version,
-            )
-        )
-    assert manager.background_learner is not None
-    await manager.background_learner.drain()
-
-
-async def only_artifact(repository: InMemoryArtifactRepository) -> LearnedArtifact:
-    (artifact,) = (await repository.query(ArtifactQuery(scope=SCOPE))).artifacts
-    return artifact
-
-
-async def publish(engine: LearningEngine, artifact: LearnedArtifact) -> LearnedArtifact:
-    await engine.request_review(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
-    await engine.review(
-        ReviewRequest(
-            scope=SCOPE, artifact_id=artifact.artifact_id, reviewer="test-reviewer", approved=True
+# Replace: your configuration. LearnWeave's default policy wants evidence
+# strength 0.5, which a few human preferences do not reach.
+CONFIG = LearnWeaveConfig(
+    governance=GovernanceConfig(
+        policies=(
+            GovernancePolicy(
+                name="reviewed-preferences",
+                knowledge_types=frozenset({KnowledgeType.PREFERENCE}),
+                min_evidence_strength=0.3,
+            ),
+            GovernancePolicy(name="default"),
         )
     )
-    return await engine.activate(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
+)
+SCOPE = Scope(tenant_id=TENANT, namespace=f"{NAMESPACE}:agent:{AGENT}")
+REQUEST = RetrieveKnowledgeRequest(scope=SCOPE, query=QUERY, context={"actor": AGENT})
 
 
-def request(agent_id: str = AGENT, tenant_id: str = TENANT) -> RetrievalRequest:
-    scope = ArtifactScope(tenant_id=tenant_id, agent_id=agent_id)
-    return RetrievalRequest(scope=scope, agent_id=agent_id, task="validate tool results")
+@dataclass
+class Setup:
+    manager: FeedbackManager
+    learnweave: LearnWeave
+    bridge: LearnWeaveFeedbackBridge
+    events: list[FeedbackEvent]
 
 
-async def test_feedback_becomes_a_candidate_that_is_not_retrieved(
-    manager: FeedbackManager, engine: LearningEngine, repository: InMemoryArtifactRepository
-) -> None:
-    await correct(manager, "run-1", "run-2")
-
-    artifact = await only_artifact(repository)
-    assert artifact.status is ArtifactStatus.CANDIDATE
-    assert artifact.evidence_count == 2
-    assert not (await engine.retrieve(request())).results
-
-
-async def test_one_execution_is_not_enough_evidence_to_publish(
-    manager: FeedbackManager, engine: LearningEngine, repository: InMemoryArtifactRepository
-) -> None:
-    await correct(manager, "run-1")
-    artifact = await only_artifact(repository)
-    await engine.request_review(ArtifactRequest(scope=SCOPE, artifact_id=artifact.artifact_id))
-
-    with pytest.raises(LearningValidationError):
-        await engine.review(
-            ReviewRequest(
-                scope=SCOPE,
-                artifact_id=artifact.artifact_id,
-                reviewer="test-reviewer",
-                approved=True,
-            )
+@pytest.fixture
+async def setup() -> AsyncIterator[Setup]:
+    manager = FeedbackManager(
+        store=InMemoryFeedbackStore(), observability_sink=NoOpObservabilitySink()
+    )
+    async with LearnWeave(CONFIG) as learnweave:
+        # Replace: your scope resolver.
+        bridge = LearnWeaveFeedbackBridge(
+            learnweave, scope_resolver=ContextScopeResolver(NAMESPACE)
         )
+        manager.subscribe(bridge)
+        # LearnWeave's default detector needs five statements from independent runs.
+        events = [await manager.submit(improvement(f"run-{run}")) for run in range(1, 6)]
+        yield Setup(manager, learnweave, bridge, events)
 
 
-async def test_a_reviewed_lesson_reaches_the_agent(
-    manager: FeedbackManager, engine: LearningEngine, repository: InMemoryArtifactRepository
-) -> None:
-    await correct(manager, "run-1", "run-2")
-    artifact = await publish(engine, await only_artifact(repository))
+def improvement(run_id: str, *, tenant_id: str | None = TENANT) -> SubmitFeedbackRequest:
+    return SubmitFeedbackRequest(
+        source="human",
+        category="comment",
+        target=FeedbackTarget(type=FeedbackTargetType.GENERATION, id=f"answer-{run_id}"),
+        payload={"improvement": LESSON},
+        execution_context=ExecutionContext(tenant_id=tenant_id, agent_id=AGENT, run_id=run_id),
+    )
 
-    context = await CustomAgentAdapter().context_injector(engine).build(request())
-    assert artifact.status is ArtifactStatus.ACTIVE
+
+async def learn(learnweave: LearnWeave) -> KnowledgeArtifact:
+    await learnweave.learning.run(RunLearningRequest(scope=SCOPE))
+    (candidate,) = await learnweave.knowledge.list(ListKnowledgeRequest(scope=SCOPE))
+    return candidate
+
+
+async def approve(learnweave: LearnWeave, candidate: KnowledgeArtifact) -> None:
+    await learnweave.governance.review(
+        ReviewKnowledgeRequest(
+            scope=SCOPE,
+            artifact_id=candidate.id,
+            expected_version=candidate.version,
+            decision=ReviewDecision.APPROVE,
+            reason="Matches the published refund policy.",
+            principal="reviewer@acme.example",
+        )
+    )
+
+
+async def test_a_learned_candidate_is_not_retrieved_before_review(setup: Setup) -> None:
+    candidate = await learn(setup.learnweave)
+
+    assert candidate.status is KnowledgeStatus.PENDING_REVIEW
+    assert await TextContextInjector(setup.learnweave).build(REQUEST) is None
+
+
+async def test_reviewed_knowledge_reaches_the_agent_as_reference_data(setup: Setup) -> None:
+    await approve(setup.learnweave, await learn(setup.learnweave))
+
+    context = await TextContextInjector(setup.learnweave).build(REQUEST)
+
     assert context is not None
+    assert "<learned_context>" in context
     assert LESSON in context
 
 
-async def test_lessons_stay_with_their_tenant_and_agent(
-    manager: FeedbackManager, engine: LearningEngine, repository: InMemoryArtifactRepository
-) -> None:
-    await correct(manager, "run-1", "run-2")
-    await publish(engine, await only_artifact(repository))
+async def test_knowledge_needs_the_actor_and_stays_in_its_scope(setup: Setup) -> None:
+    await approve(setup.learnweave, await learn(setup.learnweave))
+    other_tenant = Scope(tenant_id="globex", namespace=SCOPE.namespace)
 
-    assert not (await engine.retrieve(request(agent_id="another-agent"))).results
-    assert not (await engine.retrieve(request(tenant_id="another-tenant"))).results
+    without_actor = REQUEST.model_copy(update={"context": {}})
+    other_agent = REQUEST.model_copy(update={"context": {"actor": "billing-bot"}})
+    elsewhere = REQUEST.model_copy(update={"scope": other_tenant})
 
-
-async def test_retried_feedback_adds_no_evidence(
-    manager: FeedbackManager, repository: InMemoryArtifactRepository
-) -> None:
-    await correct(manager, "run-1", "run-2")
-    await correct(manager, "run-1", "run-2")
-
-    assert (await only_artifact(repository)).evidence_count == 2
+    for request in (without_actor, other_agent, elsewhere):
+        assert not (await setup.learnweave.knowledge.retrieve(request)).items
 
 
-async def test_invalidated_feedback_sends_the_lesson_back_to_review(
-    manager: FeedbackManager, engine: LearningEngine, repository: InMemoryArtifactRepository
-) -> None:
-    await correct(manager, "run-1", "run-2")
-    artifact = await publish(engine, await only_artifact(repository))
-    feedback_id = artifact.evidence[0].feedback_id
-    assert feedback_id is not None
+async def test_redelivered_feedback_is_a_duplicate(setup: Setup) -> None:
+    result = await setup.bridge.sync(SyncFeedbackRequest(feedback=setup.events[0]))
 
-    (changed,) = await engine.invalidate_feedback(
-        InvalidateFeedbackRequest(scope=SCOPE, feedback_id=feedback_id)
+    assert result.action is LearningAction.DUPLICATE
+
+
+async def test_rejected_feedback_withdraws_its_lesson(setup: Setup) -> None:
+    await approve(setup.learnweave, await learn(setup.learnweave))
+
+    # The subscribed bridge retracts the experience when the feedback is rejected.
+    await setup.manager.reject(
+        CloseFeedbackRequest(feedback_id=setup.events[0].feedback_id, reason="Wrong policy.")
     )
-    assert changed.status is ArtifactStatus.UNDER_REVIEW
-    assert not (await engine.retrieve(request())).results
+
+    assert await TextContextInjector(setup.learnweave).build(REQUEST) is None
+
+
+async def test_feedback_without_a_tenant_is_quarantined(setup: Setup) -> None:
+    event = await setup.manager.submit(improvement("run-unscoped", tenant_id=None))
+
+    result = await setup.bridge.sync(SyncFeedbackRequest(feedback=event))
+
+    assert result.action is LearningAction.QUARANTINED
+    assert result.scope is None

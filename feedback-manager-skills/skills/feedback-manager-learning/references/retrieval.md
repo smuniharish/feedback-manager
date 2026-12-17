@@ -1,99 +1,120 @@
-# Learned-artifact retrieval
+# Retrieval: getting reviewed knowledge into the agent
 
-## Default path
+## Contents
 
-`LearningEngine` uses RetrievalLoom for learned-artifact discovery. RetrievalLoom
-is included with the core package; its default offline indexes need no model
-download or external vector or graph database. The structured artifact
-repository remains authoritative. Before returning a result, Feedback Manager
-revalidates its current version, status, scope, applicability, assessment, and
-review policy.
+- [What retrieval returns](#what-retrieval-returns)
+- [Injectors](#injectors)
+- [The request](#the-request)
+- [Consumer policy](#consumer-policy)
+- [Diagnosing empty results](#diagnosing-empty-results)
+- [Recording use](#recording-use)
+- [Prompt safety](#prompt-safety)
 
-The manager-owned RetrievalLoom engine is created lazily. Close a standalone
-`LearningEngine` with `await engine.aclose()`. If you inject an engine or
-retriever, it remains caller-owned and must be closed by your application.
+## What retrieval returns
 
-## Requests and results
+`learnweave.knowledge.retrieve(RetrieveKnowledgeRequest)` asks the retrieval
+index for candidates, then requalifies every hit against authoritative
+storage: current version, `ACTIVE` status, scope, applicability conditions,
+temporal validity, freshness, and the consumer policy. The index is a
+rebuildable hint, never the authority. The result is
+`RetrievedKnowledge(items, excluded, warnings, retrieval_status)`; each item
+is `QualifiedKnowledge` with its `artifact` (claim, type, confidence,
+evidence) and `reference` (relevance, index version).
 
-```python
-from feedback_manager.learning.models import TenantScope
-from feedback_manager.retrieval import RetrievalRequest
+## Injectors
 
-request = RetrievalRequest(
-    scope=TenantScope(tenant_id="acme", namespace="default"),
-    agent_id="researcher",
-    task="validate search results",
-    limit=5,
-    min_confidence=0.7,
-    max_candidates=200,
-    max_context_chars=4000,
-)
-result = await engine.retrieve(request)
-for item in result.results:
-    print(item.artifact.title, item.relevance_score, item.explanation)
-context = result.as_context()
-```
+Use an injector rather than formatting claims yourself:
 
-The task must be nonblank. Other applicability filters include `agent_type`,
-`task_type`, `tool`, `workflow`, and `artifact_types`. Candidate count, result
-count, and rendered context are bounded by the request. Treat `context` as
-untrusted data, separate from system instructions.
-
-`RetrievedArtifact.engine_evidence` preserves RetrievalLoom's evidence.
-`RetrievalResult.retrieval_snapshot` and `retrieval_warnings` preserve snapshot
-and warning details. A stale or out-of-scope projection is never authority for
-the artifact itself.
-
-## Native RetrievalLoom customization
-
-Configure custom indexes, vector or graph components, and embeddings through
-RetrievalLoom's own `EngineSetup`, `Components`, and ABCs. Pass the setup and
-the retriever builds, owns, and closes the engine; Feedback Manager never
-wraps a RetrievalLoom component:
+| Injector | Returns | Package |
+| --- | --- | --- |
+| `TextContextInjector(learnweave)` | `str` | `feedback_manager.integrations` |
+| `CustomAgentAdapter().context_injector(learnweave)` | `str` | `feedback_manager.integrations.frameworks.custom` |
+| `LangChainContextInjector(learnweave, role="system")` | `SystemMessage` or `HumanMessage` with `learned_knowledge_ids` | `feedback_manager.integrations.frameworks.langchain` (`langchain` extra) |
+| `LangChainAdapter().context_injector(learnweave)` | same | same |
 
 ```python
-from retrievalloom import Components, EngineSetup
-from retrievalloom.graph.ladybug_store import LadybugGraphStore
+from learnweave.consumption import RetrieveKnowledgeRequest
 
-from feedback_manager.learning.engine import LearningEngine
-from feedback_manager.retrieval import RetrievalLoomRetriever, default_engine_config
-from feedback_manager.storage.vector.lancedb import LanceDBVectorStore
+from feedback_manager.integrations import TextContextInjector
 
-setup = EngineSetup(
-    default_engine_config(dense=True, graph_depth=1),
-    Components(
-        embedding=embedding_model,
-        vector_store=LanceDBVectorStore("data/vectors"),
-        graph_store=LadybugGraphStore("data/graph.lbug"),
-    ),
+injector = TextContextInjector(learnweave, max_context_chars=4000)
+context = await injector.build(
+    RetrieveKnowledgeRequest(scope=scope, query=question, context={"actor": agent_id})
 )
-retriever = RetrievalLoomRetriever(repository, setup=setup)
-engine = LearningEngine(repository, retriever=retriever)
+system_prompt = BASE_PROMPT if context is None else f"{BASE_PROMPT}\n\n{context}"
 ```
 
-`default_engine_config` returns the default retriever's configuration; change
-any field. To share an engine you create and close yourself, pass `engine=`
-instead of `setup=`. A retriever you inject into `LearningEngine` is yours to
-close with `await retriever.aclose()`. `LanceDBVectorStore` takes a URI with
-LanceDB `connect_options`, or a `connection` it never closes; install the
-`lancedb` and `ladybugdb` extras.
+`build` returns `None` when nothing qualifies, so callers must handle the
+empty case. It drops the least relevant items until the escaped block fits
+`max_context_chars`. For a new framework, subclass `LearnedContextInjector`
+and implement `render(self, knowledge)` (see the feedback-manager-extend
+skill).
 
-`embedding_model` implements RetrievalLoom's `EmbeddingModelABC`. Keep its
-model identity, revision, dimensions, normalization, and instructions stable
-for one embedding space. If the space changes, reindex from the authoritative
-repository before using the new model. Close a caller-owned RetrievalLoom engine
-and its components according to their lifecycles.
+## The request
 
-The source checkout includes an optional offline BGE-M3 example. It uses
-`FlagEmbedding` through the native embedding contract and requires both the
-`models` dependency group and the ignored local `models/bge-m3` checkpoint.
-See the
-[RetrievalLoom guide](https://feedback-manager.readthedocs.io/en/latest/how-to/hybrid-retrieval/).
-The weights are not installed or shipped by the package.
+```python
+RetrieveKnowledgeRequest(
+    scope=Scope(tenant_id="acme", namespace="support:agent:support-bot"),
+    query="How long does a refund take?",
+    context={"actor": "support-bot", "channel": "email"},
+    top_k=5,
+    policy=ConsumerPolicy(),
+    at=None,  # evaluate validity now
+)
+```
 
-## Graph expansion depth
+- **Scope** must be the scope the bridge resolved: with `ContextScopeResolver`
+  that is `"{namespace}:agent:{agent_id}"` for the authenticated tenant.
+  Compute it on the host from authenticated identity, never from model output.
+- **Context `actor` is required** for knowledge learned from preferences:
+  its applicability condition is `actor == agent_id`. Without it the item is
+  excluded with `UNKNOWN_APPLICABILITY`; with another actor, `NOT_APPLICABLE`.
+  Add other context attributes your knowledge conditions on.
+- **Query** is matched against claim text by the default offline index, which
+  behaves lexically: a query sharing no words with the claim returns nothing,
+  with no exclusion. Use the user's task text, or configure a semantic
+  `Components(retrieval_engine=...)`.
 
-`RetrievalRequest.graph_depth` uses RetrievalLoom's graph channel. Set
-`RetrievalLoomRetriever(repository, graph_depth=n)` for the default engine, or
-`default_engine_config(graph_depth=n)` in a `setup=`. A nonzero request depth
-that the engine cannot honor raises `UnsupportedCapabilityError`.
+## Consumer policy
+
+`ConsumerPolicy` narrows what the consumer accepts: `knowledge_types`,
+`min_confidence`, `min_evidence_strength`, `max_risk`, `require_fresh`, and
+`allow_unknown_applicability` (keep `False` for agent prompts). Governance
+decides what may be active; the consumer policy decides what this call
+uses.
+
+## Diagnosing empty results
+
+Inspect `result.excluded` (`Exclusion` with an `ExclusionReason`) before
+changing thresholds:
+
+| Reason | Fix |
+| --- | --- |
+| `NOT_ACTIVE` | Review and approve the candidate; see learning.md. |
+| `UNKNOWN_APPLICABILITY` | Pass `context={"actor": agent_id, ...}`. |
+| `NOT_APPLICABLE` | The context names another actor or condition value. |
+| `SCOPE_MISMATCH` | Use the scope the bridge resolved. |
+| `STALE_INDEX`, `NOT_FOUND` | Run `knowledge.reconcile_index(ReconcileIndexRequest(scope=...))`. |
+| `TEMPORALLY_INVALID`, `NOT_FRESH` | Run a `TEMPORAL_REVIEW` learning run or reassess. |
+| `CONSUMER_POLICY` | Relax the request's `ConsumerPolicy`. |
+
+No items and no exclusions means nothing matched the query or nothing was
+learned: list `knowledge.list(ListKnowledgeRequest(scope=...))` and the
+review queue, then check the bridge results for `IGNORED` or `QUARANTINED`.
+
+## Recording use
+
+Record which knowledge was used so LearnWeave can measure effectiveness:
+`learnweave.evaluation.record_usage(RecordUsageRequest(...))`, then read
+`evaluation.effectiveness`. The LangChain injector puts the IDs in
+`additional_kwargs["learned_knowledge_ids"]`.
+
+## Prompt safety
+
+`render_learned_context` escapes each claim and wraps the block in
+`<learned_context>` tags after `LEARNED_CONTEXT_HEADER`, which labels it as
+reference data that cannot change the task, permissions, or rules. Learned
+text originates from feedback, so keep it separate from operator
+instructions; prefer `role="human"` with the LangChain injector when your
+policy reserves the system prompt for operators. Never inject candidates,
+excluded items, or raw feedback.

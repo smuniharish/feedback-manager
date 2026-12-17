@@ -8,8 +8,9 @@ Runs offline and changes nothing. Prints one PASS, FAIL, or INFO line per check:
 
 Exit codes: 0 every check passed, 1 a check failed.
 
-Version requirements are read from the installed package metadata; the script
-needs `packaging`, which feedback-manager's dependencies install.
+Version requirements are read from the installed package metadata. The script
+needs `packaging` (installed with LangChain, pytest, and most toolchains); it
+exits 1 with an install hint when it is missing.
 """
 
 from __future__ import annotations
@@ -22,9 +23,12 @@ import sys
 from importlib import metadata
 from typing import TYPE_CHECKING, Any, TypedDict
 
-from packaging.requirements import Requirement
-from packaging.specifiers import SpecifierSet
-from packaging.utils import canonicalize_name
+try:
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.utils import canonicalize_name
+except ImportError:  # pragma: no cover - depends on the environment
+    sys.exit("FAIL  packaging is not installed: pip install packaging")
 
 from feedback_manager import (
     CloseFeedbackRequest,
@@ -39,7 +43,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
 
 PACKAGE = "feedback-manager"
-OPTIONAL_EXTRAS = ("lancedb", "ladybugdb", "otel", "postgres")
+OPTIONAL_EXTRAS = ("otel",)
 
 failures: list[str] = []
 results: list[dict[str, str]] = []
@@ -301,7 +305,7 @@ class Review(TypedDict, total=False):
 
 
 async def check_provenance() -> None:
-    from agxai import DecisionInput, DecisionType, XAIRuntime
+    from agxai import DecisionInput, DecisionType, XAIConfig, XAIRuntime
     from langgraph.graph import END, START, StateGraph
 
     from feedback_manager import ExecutionContext, FeedbackManager, FeedbackTarget
@@ -309,7 +313,7 @@ async def check_provenance() -> None:
     from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
     from feedback_manager.observability import NoOpObservabilitySink
 
-    xai = XAIRuntime(application_id="verify-setup", tenant_id="local", graph_id="review")
+    xai = XAIRuntime(XAIConfig(application_id="verify-setup", tenant_id="local", graph_id="review"))
     manager = FeedbackManager(
         provenance_provider=AgxaiProvenanceProvider(xai), observability_sink=NoOpObservabilitySink()
     )

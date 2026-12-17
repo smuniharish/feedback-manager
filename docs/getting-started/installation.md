@@ -27,10 +27,7 @@ The core is framework-agnostic. Install an extra only for the integration you us
 | Extra | Installs | Use it for |
 |---|---|---|
 | `langchain` | `langchain-core`, `langgraph`, `agxai[langgraph]` | The [LangChain and LangGraph adapter](../api/integrations.md#langchain-and-langgraph). LangChain and LangGraph are one framework family, so one extra covers both. |
-| `lancedb` | `lancedb` | `LanceDBVectorStore`, a RetrievalLoom vector store for dense retrieval. |
-| `ladybugdb` | `retrievalloom[graph]` | RetrievalLoom's `LadybugGraphStore` for the graph channel. |
 | `otel` | OpenTelemetry API and SDK | Export feedback and operation telemetry through the host's configured providers. |
-| `postgres` | `psycopg[binary,pool]`, `psycopg-pool` | Multi-process PostgreSQL [experience, assessment and payload stores](../how-to/background-learning.md#postgresql-stores). |
 | `all` | All of the above | Trying everything. |
 
 ```bash
@@ -44,10 +41,9 @@ Custom Python agents need no extra: use
 
 | Package | Version | Why |
 |---|---|---|
-| [`agxai`](https://pypi.org/project/agxai/) | `>=2.0.1,<3` | Provenance records that feedback can link to. |
+| [`agxai`](https://pypi.org/project/agxai/) | `>=2.0.2,<3` | Provenance records that feedback can link to. |
+| [`learnweave`](https://pypi.org/project/learnweave/) | `>=0.1.0,<0.2` | Learning from feedback and execution experiences. |
 | [`pydantic`](https://pypi.org/project/pydantic/) | `>=2.14.4,<3` | Validated, immutable domain models. |
-| [`resourcera`](https://pypi.org/project/resourcera/) | `>=0.5.0,<0.6` | Lifecycle ownership for injected resources. |
-| [`retrievalloom`](https://pypi.org/project/retrievalloom/) | `>=1.0.0,<2` | The package's retrieval engine; installed automatically with the core package. |
 | [`structlog`](https://pypi.org/project/structlog/) | `>=26.1.0,<27` | Structured log records for the default observability sink. |
 
 Importing `feedback_manager` loads no agent framework. An adapter imports its
@@ -61,7 +57,7 @@ python -c "import feedback_manager; print(feedback_manager.__version__)"
 ```
 
 ```text
-0.3.1
+0.4.0
 ```
 
 ## Running the examples

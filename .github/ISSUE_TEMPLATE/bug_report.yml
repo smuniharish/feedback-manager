@@ -51,8 +51,8 @@ body:
         A minimal, self-contained code sample (ideally a runnable script)
         that reproduces the issue. Include the components passed to
         `FeedbackManager` (for example the default in-memory store or your
-        own `FeedbackStore` subclass, the learning engine and its
-        repositories, and any framework adapter).
+        own `FeedbackStore` subclass, the LearnWeave bridge and its
+        configuration, and any framework adapter).
       render: python
     validations:
       required: true
@@ -68,4 +68,4 @@ body:
     id: context
     attributes:
       label: Additional context
-      description: Anything else that might be relevant (OS, agxai, LangChain or LangGraph version, LanceDB or LadybugDB version, deployment environment).
+      description: Anything else that might be relevant (OS, agxai, LangChain or LangGraph version, LearnWeave version, deployment environment).

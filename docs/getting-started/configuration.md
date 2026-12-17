@@ -1,14 +1,5 @@
 # Configuration
 
-Learning is enabled by default with ephemeral stores. Use `learning=False` for
-feedback-only operation, or configure `learning_engine`, `learning_job_store`,
-`learning_scope_resolver` and optionally `learning_change_source`. Set
-`require_durable_learning=True` to reject a missing durability capability.
-Feedback is quarantined from learning until an independent assessment is
-accepted and enqueued; a trusted namespace and agent must also be supplied.
-See [automatic learning and recovery](../how-to/background-learning.md) for the
-complete startup/shutdown and provider configuration.
-
 `FeedbackManager` is configured entirely through its constructor. Every
 argument is optional and keyword-only, and each one replaces a single default
 with your implementation of a small, typed contract.
@@ -27,10 +18,15 @@ with your implementation of a small, typed contract.
 A wrong type fails fast: passing, say, a router where a store is expected
 raises `FeedbackConfigurationError` from the constructor.
 
+Learning is not a manager argument. Subscribe a `LearnWeaveFeedbackBridge` to
+the manager, or run one as a separate worker over a change feed; see
+[learn from scoped feedback](../how-to/basic-learning.md) and
+[durable learning](../how-to/durable-learning.md).
+
 ## A fully configured manager
 
 ```python
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 
 from feedback_manager import FeedbackEvent, FeedbackLifecycleError, FeedbackManager, FeedbackStatus
 from feedback_manager.contracts import (
@@ -66,7 +62,7 @@ manager = FeedbackManager(
     router=DefaultFeedbackRouter(
         [RoutingRule(by_category("correction"), [AuditFeedbackHandler()], name="audit")]
     ),
-    provenance_provider=AgxaiProvenanceProvider(XAIRuntime(application_id="support-bot")),
+    provenance_provider=AgxaiProvenanceProvider(XAIRuntime(XAIConfig(application_id="support-bot"))),
     lifecycle_policy=ReviewerResolves(),
     redaction_policy=DropEmail(),
     failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import pytest
-from agxai import InMemoryProvenanceStore, ProvenanceStore, XAIRuntime
+from agxai import InMemoryProvenanceStore, ProvenanceStore, XAIConfig, XAIRuntime
 from agxai.testing import ProvenanceStoreContract
 from langgraph.graph import END, START, StateGraph
 
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     from agxai import Execution, ProvenanceLink
     from agxai import ExecutionContext as XaiContext
-    from agxai.core import StoreQuery
+    from agxai.core import RecordLookup, StoreQuery
     from agxai.core.models import CanonicalEvent
 
     type Item = Execution | ProvenanceLink | CanonicalEvent
@@ -41,19 +41,19 @@ class AuditedStore(ProvenanceStore):
     async def write(self, item: Item) -> None:
         await self._records.write(item)
 
-    async def get(self, entity_id: str, *, context: XaiContext) -> Item | None:
-        return await self._records.get(entity_id, context=context)
+    async def get(self, lookup: RecordLookup) -> Item | None:
+        return await self._records.get(lookup)
 
     async def query(self, query: StoreQuery) -> AsyncIterator[Item]:
         self.queries += 1
         async for item in self._records.query(query):
             yield item
 
-    async def parents(self, entity_id: str, *, context: XaiContext) -> Sequence[ProvenanceLink]:
-        return await self._records.parents(entity_id, context=context)
+    async def parents(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
+        return await self._records.parents(lookup)
 
-    async def children(self, entity_id: str, *, context: XaiContext) -> Sequence[ProvenanceLink]:
-        return await self._records.children(entity_id, context=context)
+    async def children(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
+        return await self._records.children(lookup)
 
     async def delete_run(self, context: XaiContext) -> int:
         return await self._records.delete_run(context)
@@ -77,7 +77,7 @@ def _graph() -> Any:
 
 
 def _runtime() -> XAIRuntime:
-    return XAIRuntime(application_id="app", tenant_id="tenant", graph_id="graph")
+    return XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant", graph_id="graph"))
 
 
 async def _feedback_for(manager: FeedbackManager, run_id: str) -> Any:
@@ -94,18 +94,19 @@ async def _feedback_for(manager: FeedbackManager, run_id: str) -> Any:
 async def test_a_store_registered_on_the_runtime_is_used_by_default() -> None:
     xai = _runtime()
     store = AuditedStore()
-    xai.register(ProvenanceStore, store)
+    xai.register(store)
     provider = AgxaiProvenanceProvider(xai)
-    manager = FeedbackManager(provenance_provider=provider, learning=False)
+    manager = FeedbackManager(provenance_provider=provider)
     with xai.collect_runs() as runs:
         await xai.instrument(_graph()).ainvoke({})
+    queries_during_run = store.queries
 
     feedback = await _feedback_for(manager, str(runs[0].run_id))
 
     assert provider.store is store
     assert feedback.provenance is not None
     assert feedback.provenance.execution_id == str(runs[0].execution.id)
-    assert store.queries == 1
+    assert store.queries == queries_during_run + 1
 
 
 async def test_an_explicit_store_takes_precedence_over_the_runtime_store() -> None:
@@ -116,7 +117,7 @@ async def test_an_explicit_store_takes_precedence_over_the_runtime_store() -> No
     await replica.write(runs[0].execution)
     xai.registry.remove(ProvenanceStore)
     provider = AgxaiProvenanceProvider(xai, store=replica)
-    manager = FeedbackManager(provenance_provider=provider, learning=False)
+    manager = FeedbackManager(provenance_provider=provider)
 
     feedback = await _feedback_for(manager, str(runs[0].run_id))
 

@@ -1,15 +1,15 @@
 {
-  "mermaidVersion": "12.0.0",
+  "mermaidVersion": "12.2.0",
   "renderOptions": {
     "scale": 2,
     "background": "white"
   },
   "configChecksum": "ddfe7bd2b8de229efd0daef29f6d7f282c33ff0965b4811ceb884bb4a215cf40",
   "sources": {
-    "architecture-overview.mmd": "74a3c15903f8c6da3d2cd05abd7548d08aeaeebe863307eed04b6dc82f248c6b",
+    "architecture-overview.mmd": "9a2d1e1dca71ea96ab9b38c4c34966ace9291b3027fdc6000c210c0145d00c66",
     "extension-points.mmd": "daab8757e01c16e7ab83d10e6c6556366278d0e856f13ec368d72d11398c2ad9",
     "failure-isolation.mmd": "16cad83a0a62213b975b90229be6e15d435baec28a4231db1d598704227faf2d",
-    "feedback-learning.mmd": "531c920e55cd6631eddb3a15ee3d20fd707adadcce1f778add910c29a86094ea",
+    "feedback-learning.mmd": "f47ded29797c3d24dab91999780538d0c975659115baa333c5948af981aded19",
     "hitl-sequence.mmd": "c82d8e00ec5c8cd35ab844805e875676819cb0320b9bca7d6a5ca12e25c3683d",
     "langchain-capture.mmd": "10bd7d4672f665ccb7e5f59ba8a14dfc5c81a598ffb1a17f0117a63c72d708e2",
     "lifecycle.mmd": "612c5f164924134dbfa049a70d8735f1f2bb2e7560b81fca21dae7028cd9c19e",

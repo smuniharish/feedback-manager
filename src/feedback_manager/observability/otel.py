@@ -39,11 +39,9 @@ _EVENTS = frozenset(
 )
 _OPERATIONS = frozenset(
     {
-        "learning.batch",
-        "learning.job",
-        "learning.projection",
-        "learning.retrieval",
-        "database.artifact.write",
+        "learning.replay",
+        "learning.sync",
+        "learning.sync_changes",
     }
 )
 

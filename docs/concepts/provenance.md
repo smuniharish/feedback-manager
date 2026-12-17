@@ -8,12 +8,12 @@ new piece of feedback gets a `FeedbackProvenanceReference`: a pointer to the
 decision, and evidence it is about.
 
 ```python
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 
 from feedback_manager import FeedbackManager
 from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
 
-xai = XAIRuntime(application_id="support-bot", tenant_id="acme", graph_id="refunds")
+xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="refunds"))
 manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
 graph = xai.instrument(builder.compile())
 ```

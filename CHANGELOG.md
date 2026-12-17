@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - Unreleased
+
+### Changed (breaking)
+
+- Learning is delegated to [LearnWeave](https://pypi.org/project/learnweave/),
+  now a core dependency. Feedback Manager's own learning engine, background
+  learner, artifact and job stores, assessment workflow, experience recorder
+  and RetrievalLoom retrieval were removed, with no compatibility wrappers.
+  `feedback_manager.learning` is now a bridge: `LearnWeaveFeedbackBridge`
+  turns feedback into LearnWeave experiences through public contracts (a
+  subscription, `replay` over a stored query, or `sync_changes` over a change
+  feed), retracts experiences when feedback is rejected or expires, and
+  quarantines feedback without a trusted scope. LearnWeave owns pattern
+  detection, knowledge, review and retrieval. Migrate as follows:
+
+  | Before (0.3.x) | After (0.4.0) |
+  |---|---|
+  | `FeedbackManager(learning=..., learning_engine=..., learning_job_store=..., learning_scope_resolver=..., learning_change_source=..., require_durable_learning=...)` | `FeedbackManager(...)` without learning arguments, plus `manager.subscribe(LearnWeaveFeedbackBridge(learnweave, scope_resolver=...))`, or a worker running `bridge.sync_changes(SyncChangesRequest(...))` |
+  | `LearningEngine`, `BackgroundLearner`, learners, signals, patterns, synthesis, validation and confidence | `learnweave.LearnWeave`: `learning.run`, `knowledge.list`, `governance.review` |
+  | `ArtifactRepository`, `LearningJobStore` and their memory, SQLite and PostgreSQL implementations | LearnWeave storage, `LearnWeaveConfig(storage=StorageConfig(path=...))`; the change-feed cursor replaces job checkpoints |
+  | Artifact review and activation (`CANDIDATE` ? `ACTIVE`) | `learnweave.governance.review(ReviewKnowledgeRequest(...))` with `ReviewDecision.APPROVE` or `REJECT` |
+  | `learning_scope_resolver` function, `FunctionScopeResolver` | `feedback_manager.learning.ScopeResolver` ABC, or `ContextScopeResolver(namespace)` |
+  | `ExperienceRecorder`, `ExperiencePurger`, assessment repositories and payload stores, `LegacyReassessment` | LearnWeave experiences; the bridge records feedback and `ExperienceCallbackHandler` records LangChain and LangGraph runs |
+  | `ExperienceCallbackHandler(recorder, scope, *, max_executions=)` | `ExperienceCallbackHandler(learnweave, scope, *, max_executions=, principal=)` with a `learnweave.Scope` |
+  | `feedback_manager.retrieval`: `LearnedArtifactRetriever`, `RetrievalLoomRetriever`, `RetrievalLoomExperienceRetriever` | `learnweave.knowledge.retrieve(RetrieveKnowledgeRequest(...))`, with `context={"actor": agent_id}` |
+  | `LearnedContextInjector(retriever)`, `adapter.context_injector(retriever)` | `LearnedContextInjector(learnweave, *, max_context_chars=)`, `adapter.context_injector(learnweave)` |
+  | `ArtifactRepositoryContract`, `LearningJobStoreContract`, `ExperienceRepositoryContract`, `AssessmentRepositoryContract`, `PayloadStoreContract` | Removed with their contracts; `FeedbackStoreContract` remains |
+  | `lancedb`, `ladybugdb` and `postgres` extras, the `models` dependency group | Removed. LearnWeave needs no vector or graph database; the PostgreSQL feedback store example is unchanged |
+  | `create_agxai_runtime(..., registry=..., identity kwargs)` | `create_agxai_runtime(config=XAIConfig(application_id=...), store=..., ...)` for agxai 2.0.2 |
+
+- agxai 2.0.2 is required. Its runtime takes an `XAIConfig`, provider
+  registration takes one argument and provenance stores take a
+  `RecordLookup`; `create_agxai_runtime` and `AgxaiProvenanceProvider` follow.
+
+### Added
+
+- `LearnWeaveFeedbackBridge`, `SyncFeedbackRequest`, `ReplayFeedbackRequest`,
+  `SyncChangesRequest` and typed `FeedbackSyncResult` actions (`ingested`,
+  `duplicate`, `conflict`, `retracted`, `ignored`, `quarantined`), with
+  operation telemetry for `learning.sync`, `learning.replay` and
+  `learning.sync_changes`.
+- `ScopeResolver`, `ContextScopeResolver`, `FeedbackExperienceMapper` and
+  `DefaultFeedbackExperienceMapper`, and `FeedbackLearningError`.
+- Example 15, durable learning from a SQLite change journal that resumes from a
+  cursor and replays idempotently; it also drives the container smoke test.
+
+### Dependencies
+
+- Upgraded to the latest releases: agxai 2.0.2, pydantic 2.14.4, pydantic-core
+  2.50.5, structlog 26.1.0, langchain-core 1.9.5, langgraph 1.3.4 and
+  OpenTelemetry 1.46.1, plus the development tools. resourcera and
+  retrievalloom are no longer direct dependencies.
+- The diagram renderer pins Mermaid CLI 12.2.0 and documents rendering with
+  Microsoft Edge.
+
 ## [0.3.1] - 2026-12-03
 
 ### Documentation

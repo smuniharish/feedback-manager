@@ -46,8 +46,8 @@ The tasks cover what agents get wrong without the skill:
 | Skill | Tasks |
 | --- | --- |
 | `feedback-manager` | Record a refund agent's gateway failures and supervisor decisions, with tests; stop duplicate ratings and fix `FeedbackLifecycleError`; link feedback to an existing agxai runtime |
-| `feedback-manager-learning` | Make a support bot learn from reviewed corrections only; make learning durable and recover dead-lettered jobs; find why retrieval returns nothing |
-| `feedback-manager-extend` | Certify and fix an in-house store; write an adapter for CrewAI; move learned artifacts to PostgreSQL for durable learning |
+| `feedback-manager-learning` | Make a support bot learn from reviewed corrections only; make learning durable and recover feedback missed during an outage; find why an approved lesson is not injected |
+| `feedback-manager-extend` | Certify and fix an in-house store; write an adapter for CrewAI; write a scope resolver for the learning bridge |
 
 The near-miss trigger queries keep the three skills apart: many near misses for
 one skill are tasks for another. A test checks that no query is meant to load

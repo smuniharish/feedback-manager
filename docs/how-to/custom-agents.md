@@ -79,8 +79,8 @@ executor = extractor.extract(
 )
 ```
 
-Learned artifacts are scoped by tenant and agent, so each agent retrieves only
-the guidance reviewed for it, plus guidance shared at tenant scope.
+`ContextScopeResolver` gives each agent its own LearnWeave namespace within
+the tenant, so each agent retrieves only the knowledge reviewed for it.
 
 ## Write an adapter for another framework
 

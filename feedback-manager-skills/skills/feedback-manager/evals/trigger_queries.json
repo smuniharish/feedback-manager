@@ -17,7 +17,7 @@
     {"query": "fine-tune llama on our user feedback", "should_trigger": false, "split": "train"},
     {"query": "set up langsmith evaluations for my rag pipeline", "should_trigger": false, "split": "train"},
     {"query": "write a feedback-manager adapter for CrewAI", "should_trigger": false, "split": "train"},
-    {"query": "configure LanceDB hybrid retrieval for learned artifacts", "should_trigger": false, "split": "validation"},
+    {"query": "sync approved feedback into learnweave and review the learned knowledge", "should_trigger": false, "split": "validation"},
     {"query": "send a customer satisfaction survey email after checkout", "should_trigger": false, "split": "validation"},
     {"query": "explain why my langgraph agent routed to manual review", "should_trigger": false, "split": "validation"},
     {"query": "build an OpenTelemetry tracing backend", "should_trigger": false, "split": "validation"}
