@@ -480,6 +480,22 @@ class TestBridgeHardening:
         with pytest.raises(FeedbackConfigurationError, match="must return a FeedbackMapping"):
             await _sync(bridge, await _event())
 
+    async def test_an_unvalidated_retraction_without_an_external_id_is_rejected(
+        self, learnweave: LearnWeave
+    ) -> None:
+        feedback = await _event()
+        experience = _experience(_map(feedback)).model_copy(update={"external_id": None})
+
+        class _Unvalidated(DefaultFeedbackExperienceMapper):
+            def map(self, request: MapFeedbackRequest) -> FeedbackMapping:
+                return FeedbackMapping.model_construct(
+                    disposition=LearningDisposition.RETRACT, experience=experience, reason="x"
+                )
+
+        bridge = _bridge(learnweave, mapper=_Unvalidated())
+        with pytest.raises(FeedbackConfigurationError, match="without an external_id"):
+            await _sync(bridge, feedback)
+
     async def test_retries_and_replays_do_not_duplicate_experiences(
         self, learnweave: LearnWeave
     ) -> None:

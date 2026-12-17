@@ -375,9 +375,14 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
     async def _retract(
         self, feedback: FeedbackEvent, scope: Scope, experience: ExperienceInput, reason: str
     ) -> FeedbackSyncResult:
-        assert experience.external_id is not None  # FeedbackMapping requires it.
+        external_id = experience.external_id
+        if external_id is None:
+            raise FeedbackConfigurationError(
+                "mapper returned an experience without an external_id",
+                feedback_id=feedback.feedback_id,
+            )
         reference = ExternalReference(
-            source_id=experience.provenance.source_id, external_id=experience.external_id
+            source_id=experience.provenance.source_id, external_id=external_id
         )
         result = await self._call(
             self.learnweave.experiences.delete(

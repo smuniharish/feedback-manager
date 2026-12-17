@@ -272,12 +272,12 @@ def _signal(feedback: FeedbackEvent) -> tuple[SignalKind, str, str] | str:
     constraint = _text(payload, "constraint")
     kind: SignalKind
     content: str | None
-    if _is_hitl_decision(feedback):
-        assert feedback.resolution is not None
-        approved = feedback.resolution["approved"] is True
+    resolution = feedback.resolution
+    if resolution is not None and _is_hitl_decision(feedback):
+        approved = resolution["approved"] is True
         kind = SignalKind.APPROVAL if approved else SignalKind.REJECTION
         decision = "approved" if approved else "rejected"
-        content = _text(feedback.resolution, "response") or (
+        content = _text(resolution, "response") or (
             f"Human {decision} {feedback.target.type} {feedback.target.id}"
         )
         source = str(FeedbackSource.HUMAN)
