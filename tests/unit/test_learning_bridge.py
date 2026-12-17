@@ -27,6 +27,7 @@ from feedback_manager import (
     FeedbackValidationError,
     SubmitFeedbackRequest,
 )
+from feedback_manager.contracts.changes import FeedbackChangePage
 from feedback_manager.learning import (
     ContextScopeResolver,
     ContextScopeResolverConfig,
@@ -45,7 +46,7 @@ from feedback_manager.learning import (
 from feedback_manager.learning._ids import identifier
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
     from pathlib import Path
 
     from learnweave.experiences import ExperienceInput
@@ -503,3 +504,109 @@ class TestBridgeHardening:
             await _bridge(learnweave).sync_changes(
                 SyncChangesRequest.model_construct(source=source)
             )
+
+
+class _Recording(ScopeResolver):
+    """Quarantines every event, recording the order they arrive in."""
+
+    def __init__(self, failing: FeedbackEvent | None = None) -> None:
+        self.seen: list[FeedbackEvent] = []
+        self.failing = failing
+
+    async def resolve(self, feedback: FeedbackEvent) -> Scope | None:
+        self.seen.append(feedback)
+        if feedback is self.failing:
+            raise FeedbackValidationError("cannot resolve this feedback")
+        return None
+
+
+class TestBridgeRequestValidation:
+    @pytest.fixture
+    def collaborators(self, learnweave: LearnWeave) -> Iterator[tuple[Any, ...]]:
+        store, source, resolver = AsyncMock(), AsyncMock(), _Recording()
+        ingest = AsyncMock()
+        bridge = LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+        )
+        with patch.object(learnweave.experiences, "ingest", ingest):
+            yield bridge, store, source, resolver, ingest
+
+    @pytest.mark.parametrize("method", ["sync", "replay", "sync_changes"])
+    @pytest.mark.parametrize("make", ["none", "text", "mapping", "other_request"])
+    async def test_malformed_requests_are_rejected_before_any_work(
+        self, collaborators: tuple[Any, ...], method: str, make: str
+    ) -> None:
+        bridge, store, source, resolver, ingest = collaborators
+        feedback = await _event()
+        others: dict[str, Any] = {
+            "sync": ReplayFeedbackRequest.model_construct(store=store),
+            "replay": SyncChangesRequest.model_construct(source=source),
+            "sync_changes": SyncFeedbackRequest(feedback=feedback),
+        }
+        request = {
+            "none": None,
+            "text": "sync everything",
+            "mapping": {"feedback": feedback, "store": store, "source": source},
+            "other_request": others[method],
+        }[make]
+        expected = {
+            "sync": "SyncFeedbackRequest",
+            "replay": "ReplayFeedbackRequest",
+            "sync_changes": "SyncChangesRequest",
+        }[method]
+
+        with pytest.raises(FeedbackValidationError, match=f"^request must be a {expected}, not "):
+            await getattr(bridge, method)(request)
+
+        assert resolver.seen == []
+        assert store.mock_calls == []
+        assert source.mock_calls == []
+        ingest.assert_not_called()
+
+    async def test_valid_requests_still_synchronize(self, collaborators: tuple[Any, ...]) -> None:
+        bridge, store, source, resolver, _ = collaborators
+        feedback = await _event()
+        store.query.return_value = [feedback]
+        source.read_changes.return_value = FeedbackChangePage(events=(feedback,), cursor="1")
+
+        synced = await bridge.sync(SyncFeedbackRequest(feedback=feedback))
+        replayed = await bridge.replay(ReplayFeedbackRequest.model_construct(store=store))
+        changes = await bridge.sync_changes(SyncChangesRequest.model_construct(source=source))
+
+        assert synced.action is LearningAction.QUARANTINED
+        assert [result.action for result in replayed] == [LearningAction.QUARANTINED]
+        assert (changes.cursor, len(changes.results)) == ("1", 1)
+        assert resolver.seen == [feedback, feedback, feedback]
+
+
+class TestBatchSynchronization:
+    async def test_events_are_synced_one_at_a_time_in_order(self, learnweave: LearnWeave) -> None:
+        events = [await _event(), await _event(), await _event()]
+        resolver = _Recording()
+        store = AsyncMock()
+        store.query.return_value = events
+        bridge = LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+        )
+
+        results = await bridge.replay(ReplayFeedbackRequest.model_construct(store=store))
+
+        assert isinstance(results, tuple)
+        assert [result.feedback_id for result in results] == [e.feedback_id for e in events]
+        assert resolver.seen == events
+
+    async def test_the_first_failure_propagates_and_stops_the_batch(
+        self, learnweave: LearnWeave
+    ) -> None:
+        events = [await _event(), await _event(), await _event()]
+        resolver = _Recording(failing=events[1])
+        source = AsyncMock()
+        source.read_changes.return_value = FeedbackChangePage(events=tuple(events), cursor="3")
+        bridge = LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+        )
+
+        with pytest.raises(FeedbackValidationError, match="cannot resolve this feedback"):
+            await bridge.sync_changes(SyncChangesRequest.model_construct(source=source))
+
+        assert resolver.seen == events[:2]

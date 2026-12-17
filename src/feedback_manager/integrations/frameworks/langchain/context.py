@@ -16,6 +16,7 @@ from agxai import RUN_ID_METADATA_KEY
 
 from feedback_manager._compat import deprecated
 from feedback_manager.api.requests import ExtractContextRequest
+from feedback_manager.core._validation import check_mapping
 from feedback_manager.core.context import ExecutionContext
 from feedback_manager.errors import FeedbackValidationError
 from feedback_manager.integrations._values import text_or_none
@@ -75,7 +76,8 @@ def execution_context_from_config(
     still works and warns; it will be removed in 0.5.0.
 
     Raises:
-        FeedbackValidationError: If the source is not a mapping.
+        FeedbackValidationError: If the source, or its ``configurable`` or
+            ``metadata`` entry, is neither a mapping nor ``None``.
     """
     if not isinstance(request, ExtractContextRequest):
         if legacy:
@@ -88,7 +90,7 @@ def execution_context_from_config(
         raise FeedbackValidationError(
             "execution_context_from_config takes an ExtractContextRequest and no other arguments"
         )
-    config = request.source or {}
+    config = {} if request.source is None else request.source
     if not isinstance(config, Mapping):
         raise FeedbackValidationError(
             f"request.source must be a RunnableConfig mapping, not {type(config).__name__}"
@@ -98,8 +100,10 @@ def execution_context_from_config(
     generation_id = request.generation_id
     message_id = request.message_id
     interrupt_id = request.interrupt_id
-    configurable: Mapping[str, Any] = config.get("configurable") or {}
-    metadata: Mapping[str, Any] = config.get("metadata") or {}
+    configurable = (
+        check_mapping(config.get("configurable"), name="request.source['configurable']") or {}
+    )
+    metadata = check_mapping(config.get("metadata"), name="request.source['metadata']") or {}
     return ExecutionContext(
         application_id=text_or_none(metadata.get("xai_application_id")),
         tenant_id=text_or_none(metadata.get("xai_tenant_id")),

@@ -15,6 +15,16 @@
     Identifiers (target IDs, context IDs, idempotency keys) must be non-empty
     and unpadded. Strip user-provided IDs before building a `FeedbackTarget`.
 
+??? question "`FeedbackValidationError: tenant_id must be a non-empty string without surrounding whitespace`"
+    `TenantScopeRequest` and `FeedbackQuery` apply the same rule to tenants.
+    Pass the tenant your host authenticated, unchanged, rather than one taken
+    from user input.
+
+??? question "`FeedbackValidationError: request.source['metadata'] must be a mapping, not str`"
+    `execution_context_from_config` reads `configurable` and `metadata` from a
+    `RunnableConfig`; each must be a mapping or `None`. Pass the config
+    LangGraph gives the node, or `{"metadata": metadata}` in a callback.
+
 ??? question "A retried submission created a second event"
     Only submissions with the same `idempotency_key` are deduplicated. Derive
     the key from what makes the feedback unique in your application, such as

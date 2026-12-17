@@ -36,6 +36,7 @@ from feedback_manager._logging import get_logger
 from feedback_manager.contracts.changes import FeedbackChangeSource, ReadChangesRequest
 from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore
 from feedback_manager.contracts.subscriber import FeedbackSubscriber
+from feedback_manager.core._validation import check_instance
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.errors import (
     FeedbackConfigurationError,
@@ -243,12 +244,14 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
         """Synchronize one feedback event.
 
         Raises:
-            FeedbackValidationError: If the feedback names a tenant other than
+            FeedbackValidationError: If ``request`` is not a
+                `SyncFeedbackRequest`, the feedback names a tenant other than
                 its resolved scope's, or the mapper rejects it.
             FeedbackConfigurationError: If the scope resolver or mapper
                 returns the wrong type.
             FeedbackLearningError: If LearnWeave fails.
         """
+        check_instance(request, SyncFeedbackRequest, name="request")
         with self._observe("learning.sync"):
             return await self._sync(request.feedback)
 
@@ -294,9 +297,12 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
         """Synchronize stored feedback in its current state, for backfill or recovery.
 
         Raises:
+            FeedbackValidationError: If ``request`` is not a
+                `ReplayFeedbackRequest`; the store is not read.
             FeedbackStoreError: If the store fails.
             FeedbackLearningError: If LearnWeave fails.
         """
+        check_instance(request, ReplayFeedbackRequest, name="request")
         with self._observe("learning.replay"):
             events = await _read(lambda: request.store.query(request.query), "feedback query")
             return await self._sync_all(events)
@@ -308,9 +314,12 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
         replays the page; replaying is safe.
 
         Raises:
+            FeedbackValidationError: If ``request`` is not a
+                `SyncChangesRequest`; the change feed is not read.
             FeedbackStoreError: If the change feed fails.
             FeedbackLearningError: If LearnWeave fails.
         """
+        check_instance(request, SyncChangesRequest, name="request")
         with self._observe("learning.sync_changes"):
             page = await _read(
                 lambda: request.source.read_changes(
@@ -322,7 +331,13 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
         return SyncChangesResult(results=results, cursor=page.cursor, has_more=page.has_more)
 
     async def _sync_all(self, events: Iterable[FeedbackEvent]) -> tuple[FeedbackSyncResult, ...]:
-        return tuple([await self._sync(event) for event in events])
+        # Deliberately sequential: each event is synced, in order, before the
+        # next one starts, and the first failure stops the remaining events.
+        # The explicit loop keeps that visible, so PERF401 is suppressed here.
+        synced: list[FeedbackSyncResult] = []
+        for event in events:
+            synced.append(await self._sync(event))  # noqa: PERF401
+        return tuple(synced)
 
     def _observe(self, name: str) -> AbstractContextManager[None]:
         if self.observer is None:

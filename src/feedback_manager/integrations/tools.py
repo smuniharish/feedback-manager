@@ -70,7 +70,7 @@ class CaptureToolFeedbackRequest:
         check_instance(self.classifier, FailureClassifier, name="classifier", optional=True)
 
 
-def tool_feedback_request(
+def _tool_feedback_request(
     request: CaptureToolFeedbackRequest | FeedbackManager | TenantFeedbackManager,
     legacy: dict[str, Any],
     *,
@@ -121,7 +121,7 @@ async def capture_tool_feedback(
     Raises:
         FeedbackValidationError: On entry, if the request is invalid.
     """
-    request = tool_feedback_request(request, legacy, api="capture_tool_feedback")
+    request = _tool_feedback_request(request, legacy, api="capture_tool_feedback")
     manager = request.manager
     tool_call_id = request.tool_call_id
     tool_name = request.tool_name

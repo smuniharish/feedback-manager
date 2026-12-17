@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from feedback_manager.core._validation import (
     check_aware,
     check_bool,
+    check_identifier,
     check_mapping,
     check_text,
     coerce_uuid,
@@ -45,6 +46,8 @@ class FeedbackQuery:
         newest_first: Return the newest events first instead of the oldest.
         limit: Return at most this many events (a positive integer).
         tenant_id: Match the tenant in execution context before applying the limit.
+            A non-empty string without surrounding whitespace, as for
+            `TenantScopeRequest`.
         unscoped_only: Match only records without a tenant; cannot accompany tenant_id.
 
     Raises:
@@ -75,13 +78,15 @@ class FeedbackQuery:
             "target_id",
             "correlation_id",
             "idempotency_key",
-            "tenant_id",
         ):
             check_text(getattr(self, name), name=name)
+        # The same rule as TenantScopeRequest, so a query cannot name a tenant
+        # that FeedbackManager.for_tenant would reject.
+        check_identifier(self.tenant_id, name="tenant_id")
         check_bool(self.newest_first, name="newest_first")
         check_bool(self.unscoped_only, name="unscoped_only")
-        if self.tenant_id is not None and (not self.tenant_id.strip() or self.unscoped_only):
-            raise FeedbackValidationError("tenant_id must be non-empty and cannot be unscoped_only")
+        if self.tenant_id is not None and self.unscoped_only:
+            raise FeedbackValidationError("tenant_id cannot be combined with unscoped_only")
         if self.status is not None:
             try:
                 status = FeedbackStatus(self.status)

@@ -64,9 +64,13 @@ def test_example_runs(script: str, expected: str) -> None:
     assert expected in completed.stdout
 
 
-def test_streamlit_app_submits_and_reviews_feedback() -> None:
+def test_streamlit_app_submits_and_reviews_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("streamlit", reason="needs the examples dependency group")
     from streamlit.testing.v1 import AppTest
+
+    # Like the script examples, start from an empty in-memory store; a shared
+    # PostgreSQL database may already hold feedback from earlier runs.
+    monkeypatch.delenv("FEEDBACK_MANAGER_POSTGRES_DSN", raising=False)
 
     def review(app: AppTest) -> Any:
         (box,) = (box for box in app.selectbox if box.label == "Feedback")

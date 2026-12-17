@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
@@ -142,6 +143,70 @@ class TestExecutionContextFromConfig:
         )
 
         assert (context.thread_id, context.node_id) == ("42", "node")
+
+    @pytest.mark.parametrize(
+        ("source", "field", "kind"),
+        [
+            ({"metadata": "invalid"}, "metadata", "str"),
+            ({"metadata": 123}, "metadata", "int"),
+            ({"metadata": ["thread_id"]}, "metadata", "list"),
+            ({"configurable": ["invalid"]}, "configurable", "list"),
+            ({"configurable": 123}, "configurable", "int"),
+            ({"configurable": ""}, "configurable", "str"),
+            ({"configurable": {"thread_id": "t"}, "metadata": 0}, "metadata", "int"),
+        ],
+    )
+    def test_malformed_nested_mappings_are_rejected(
+        self, source: dict[str, Any], field: str, kind: str
+    ) -> None:
+        message = rf"^request\.source\['{field}'\] must be a mapping, not {kind}$"
+        with pytest.raises(FeedbackValidationError, match=message):
+            execution_context_from_config(ExtractContextRequest(source=source))
+        with pytest.raises(FeedbackValidationError, match=message):
+            execution_context_from_config(source)
+
+    @pytest.mark.parametrize("source", ["", [], 0])
+    def test_falsy_non_mapping_sources_are_rejected(self, source: Any) -> None:
+        with pytest.raises(FeedbackValidationError, match="must be a RunnableConfig mapping"):
+            execution_context_from_config(ExtractContextRequest(source=source))
+
+    @pytest.mark.parametrize(
+        "source",
+        [{}, {"metadata": None}, {"configurable": None}, {"metadata": None, "configurable": None}],
+    )
+    def test_missing_or_none_nested_mappings_are_empty(self, source: dict[str, Any]) -> None:
+        assert execution_context_from_config(source) == ExecutionContext()
+
+    def test_any_mapping_implementation_is_accepted(self) -> None:
+        run = uuid4()
+        source = MappingProxyType(
+            {
+                "configurable": MappingProxyType({"thread_id": "t-1", "checkpoint_id": "cp-1"}),
+                "metadata": MappingProxyType({"langgraph_node": "plan"}),
+                "run_id": run,
+            }
+        )
+
+        context = execution_context_from_config(
+            ExtractContextRequest(
+                source=source,
+                tool_call_id="call-1",
+                generation_id="gen-1",
+                message_id="msg-1",
+                interrupt_id="int-1",
+            )
+        )
+
+        assert context == ExecutionContext(
+            thread_id="t-1",
+            checkpoint_id="cp-1",
+            run_id=str(run),
+            node_id="plan",
+            tool_call_id="call-1",
+            generation_id="gen-1",
+            message_id="msg-1",
+            interrupt_id="int-1",
+        )
 
     async def test_inside_an_instrumented_node_the_xai_run_id_is_used(self) -> None:
         xai = XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant", graph_id="graph"))

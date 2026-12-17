@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from feedback_manager.integrations.frameworks.langchain.failures import CLASSIFIER
-from feedback_manager.integrations.tools import CaptureToolFeedbackRequest, tool_feedback_request
+from feedback_manager.integrations.tools import CaptureToolFeedbackRequest, _tool_feedback_request
 from feedback_manager.integrations.tools import capture_tool_feedback as _capture
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ async def capture_tool_feedback(
     Raises:
         FeedbackValidationError: On entry, if the request is invalid.
     """
-    request = tool_feedback_request(request, legacy, api="capture_tool_feedback")
+    request = _tool_feedback_request(request, legacy, api="capture_tool_feedback")
     if request.classifier is None:
         request = replace(request, classifier=CLASSIFIER)
     async with _capture(request):

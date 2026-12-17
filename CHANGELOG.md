@@ -74,7 +74,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the wrong type raises `FeedbackValidationError` (request fields) or
   `FeedbackConfigurationError` (configuration) before reaching storage,
   routing or LearnWeave. A valid UUID string is accepted and converted.
-  Manager operations reject objects that are not the expected request type.
+  Manager operations reject objects that are not the expected request type,
+  and so do `LearnWeaveFeedbackBridge.sync`, `replay` and `sync_changes`,
+  before reading the store or change feed or calling LearnWeave.
+- `FeedbackQuery.tenant_id` follows the same rule as `TenantScopeRequest`: a
+  non-empty string without surrounding whitespace. A padded tenant such as
+  `" acme"` used to be accepted and silently matched nothing; it now raises
+  `FeedbackValidationError`.
+- `execution_context_from_config` raises `FeedbackValidationError` naming the
+  field when a `RunnableConfig`'s `configurable` or `metadata` entry is not a
+  mapping, instead of an `AttributeError`, or silently ignoring a falsy value.
+  Missing or `None` entries are still treated as empty, and any `Mapping`
+  implementation is accepted.
 - `LearnWeaveFeedbackBridge` enforces tenant isolation itself, rejects a scope
   resolver or mapper that returns the wrong type, and reports store failures
   during `replay` and `sync_changes` as `FeedbackStoreError` without the

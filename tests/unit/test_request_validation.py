@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -157,10 +158,44 @@ class TestTenantScope:
         with pytest.raises(FeedbackValidationError, match="tenant_id"):
             TenantScopeRequest(tenant_id=value)  # type: ignore[arg-type]
 
-    @pytest.mark.parametrize("value", ["", " ", 3])
-    def test_invalid_query_tenants_are_rejected(self, value: object) -> None:
-        with pytest.raises(FeedbackValidationError, match="tenant_id"):
+    @pytest.mark.parametrize(
+        "value", ["", " ", "\t", " acme", "acme ", "acme\n", 3, b"acme", ["acme"]]
+    )
+    def test_queries_and_scopes_reject_the_same_tenants(self, value: object) -> None:
+        with pytest.raises(FeedbackValidationError, match="tenant_id") as scope:
+            TenantScopeRequest(tenant_id=value)  # type: ignore[arg-type]
+        with pytest.raises(FeedbackValidationError, match="tenant_id") as query:
             FeedbackQuery(tenant_id=value)  # type: ignore[arg-type]
+        with warnings.catch_warnings():
+            # The deprecated string form validates through TenantScopeRequest too.
+            warnings.simplefilter("ignore", DeprecationWarning)
+            with pytest.raises(FeedbackValidationError, match="tenant_id"):
+                FeedbackManager().for_tenant(value)  # type: ignore[arg-type]
+        assert str(query.value).endswith(str(scope.value).rsplit("tenant_id", 1)[-1])
+
+    @pytest.mark.parametrize("value", ["acme", "a", "tenant-1", "org/team a", "ünïcode"])
+    def test_queries_and_scopes_accept_the_same_tenants(self, value: str) -> None:
+        assert TenantScopeRequest(tenant_id=value).tenant_id == value
+        assert FeedbackQuery(tenant_id=value).tenant_id == value
+
+    def test_a_tenant_cannot_be_combined_with_unscoped_only(self) -> None:
+        assert FeedbackQuery(unscoped_only=True).unscoped_only
+        with pytest.raises(FeedbackValidationError, match="cannot be combined with unscoped_only"):
+            FeedbackQuery(tenant_id="acme", unscoped_only=True)
+
+    async def test_scoped_queries_stay_isolated(self) -> None:
+        manager = FeedbackManager()
+        alice = manager.for_tenant(TenantScopeRequest(tenant_id="alice"))
+        bob = manager.for_tenant(TenantScopeRequest(tenant_id="bob"))
+        event = await alice.submit(
+            SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
+        )
+
+        assert await alice.query(FeedbackQuery(tenant_id="alice")) == [event]
+        assert await bob.query(FeedbackQuery(tenant_id="alice")) == []
+        assert await bob.query(FeedbackQuery()) == []
+        with pytest.raises(FeedbackValidationError, match="tenant_id"):
+            await alice.query(FeedbackQuery(tenant_id=" alice"))
 
     async def test_tenants_cannot_read_each_others_feedback(self) -> None:
         manager = FeedbackManager()
