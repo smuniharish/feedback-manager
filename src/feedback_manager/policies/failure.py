@@ -10,6 +10,7 @@ not stored cannot be processed.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -17,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from feedback_manager import _logging
 from feedback_manager._compat import deprecated
-from feedback_manager.core._validation import coerce_uuid
+from feedback_manager.core._validation import check_instance, coerce_uuid
 from feedback_manager.errors import (
     FeedbackConfigurationError,
     FeedbackCorrelationError,
@@ -29,7 +30,7 @@ from feedback_manager.errors import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable
     from uuid import UUID
 
 _logger = _logging.get_logger("feedback_manager.policies.failure")
@@ -121,12 +122,13 @@ class FailurePolicy:
         ```
 
     Raises:
-        FeedbackConfigurationError: If ``modes`` names an unknown stage or mode.
+        FeedbackConfigurationError: If ``modes`` is not a mapping or names an unknown stage or mode.
     """
 
     modes: Mapping[FeedbackStage, FailureMode] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        check_instance(self.modes, Mapping, name="modes", error=FeedbackConfigurationError)
         merged = dict.fromkeys(FeedbackStage, FailureMode.BEST_EFFORT)
         for stage, mode in self.modes.items():
             try:

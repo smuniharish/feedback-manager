@@ -259,13 +259,101 @@ class TestSubmit:
     async def test_redaction_runs_before_storage(self, target: FeedbackTarget) -> None:
         class MaskEmail(FeedbackRedactionPolicy):
             def redact(self, feedback: FeedbackEvent) -> FeedbackEvent:
-                return feedback.model_copy(update={"payload": {"email": "***"}})
+                assert feedback.execution_context is not None
+                feedback.target.metadata.clear()
+                feedback.execution_context.metadata.clear()
+                return feedback.model_copy(update={"payload": {"comment": "***"}, "metadata": {}})
 
         manager = FeedbackManager(FeedbackManagerConfig(redaction_policy=MaskEmail()))
+        target = target.model_copy(update={"metadata": {"secret": "target"}})
+        context = ExecutionContext(run_id="run", metadata={"secret": "execution"})
+        event = await _submit(
+            manager,
+            target,
+            payload={"comment": "sensitive"},
+            metadata={"email": "sensitive"},
+            execution_context=context,
+            idempotency_key="key",
+        )
+        replay = await _submit(manager, target, execution_context=context, idempotency_key="key")
 
-        event = await _submit(manager, target, payload={"email": "a@example.com"})
+        assert replay == event
+        assert (event.payload, event.metadata, event.target.metadata) == (
+            {"comment": "***"},
+            {},
+            {},
+        )
+        assert event.execution_context == ExecutionContext(run_id="run")
+        assert target.metadata == {"secret": "target"}
+        assert context.metadata == {"secret": "execution"}
 
-        assert event.payload == {"email": "***"}
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("feedback_id", uuid4()),
+            ("idempotency_key", "different"),
+            ("source", "different"),
+            ("category", "different"),
+            ("feedback_type", "different"),
+            ("target", None),
+            ("target.type", "different"),
+            ("target.id", "different"),
+            ("execution_context", None),
+            ("execution_context", {}),
+            ("execution_context.tenant_id", "foreign"),
+            ("execution_context.run_id", "other-run"),
+            ("execution_context.interrupt_id", "other-interrupt"),
+            ("correlation_id", "other-group"),
+            ("status", FeedbackStatus.RESOLVED),
+            ("resolution", {"approved": True}),
+            ("created_at", datetime(2000, 1, 1, tzinfo=UTC)),
+            ("updated_at", datetime(2000, 1, 1, tzinfo=UTC)),
+        ],
+    )
+    async def test_redaction_cannot_change_identity_or_manager_fields(
+        self, target: FeedbackTarget, field: str, value: object
+    ) -> None:
+        class Rewrite(FeedbackRedactionPolicy):
+            def redact(self, feedback: FeedbackEvent) -> FeedbackEvent:
+                root, _, nested = field.partition(".")
+                if nested:
+                    value_to_set = getattr(feedback, root).model_copy(update={nested: value})
+                else:
+                    value_to_set = value
+                return feedback.model_copy(update={root: value_to_set})
+
+        recorder = Recorder()
+        published: list[FeedbackEvent] = []
+
+        async def receive(feedback: FeedbackEvent) -> None:
+            published.append(feedback)
+
+        router = DefaultFeedbackRouter(DefaultFeedbackRouterConfig(default_handlers=[recorder]))
+        manager = FeedbackManager(FeedbackManagerConfig(router=router, redaction_policy=Rewrite()))
+        manager.subscribe(receive)
+        with pytest.raises(FeedbackConfigurationError) as raised:
+            await _submit(
+                manager,
+                target,
+                idempotency_key="key",
+                execution_context=ExecutionContext(tenant_id="acme", run_id="run"),
+            )
+        assert raised.value.args == (f"redaction policy must not change {field}",)
+        assert await manager.query() == recorder.seen == published == []
+
+    async def test_redaction_cannot_assign_execution_to_unscoped_feedback(
+        self, target: FeedbackTarget
+    ) -> None:
+        class AssignTenant(FeedbackRedactionPolicy):
+            def redact(self, feedback: FeedbackEvent) -> FeedbackEvent:
+                return feedback.model_copy(
+                    update={"execution_context": ExecutionContext(tenant_id="acme")}
+                )
+
+        manager = FeedbackManager(FeedbackManagerConfig(redaction_policy=AssignTenant()))
+        with pytest.raises(FeedbackConfigurationError, match="must not change execution_context"):
+            await _submit(manager, target)
+        assert await manager.query() == []
 
     async def test_redaction_failures_never_store_unredacted_feedback(
         self, target: FeedbackTarget
@@ -296,6 +384,16 @@ class TestSubmit:
 
         for manager in (bug, refusal, wrong):
             assert await manager.query() == []
+
+    async def test_redaction_can_leave_unscoped_feedback_unchanged(
+        self, target: FeedbackTarget
+    ) -> None:
+        class Keep(FeedbackRedactionPolicy):
+            def redact(self, feedback: FeedbackEvent) -> FeedbackEvent:
+                return feedback
+
+        manager = FeedbackManager(FeedbackManagerConfig(redaction_policy=Keep()))
+        assert (await _submit(manager, target)).execution_context is None
 
     async def test_custom_correlators_group_feedback(self, target: FeedbackTarget) -> None:
         class ByConversation(FeedbackCorrelator):

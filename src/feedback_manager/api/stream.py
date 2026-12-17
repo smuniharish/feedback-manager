@@ -21,6 +21,9 @@ class _Signal(enum.Enum):
 class FeedbackStream:
     """Yields feedback events published after the stream was opened.
 
+    Use `FeedbackManager.stream` to open a stream with a `FeedbackQuery`
+    filter, or ``None`` to receive all events.
+
     Every newly received event and every lifecycle change matching the
     stream's query is delivered, in publication order. Events are published
     from whichever task, thread, or event loop changes the feedback, and are

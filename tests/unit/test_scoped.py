@@ -1,3 +1,4 @@
+from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from feedback_manager import (
     SubmitFeedbackRequest,
     TenantScopeRequest,
 )
+from feedback_manager.api.scoped import TenantFeedbackManager
 from feedback_manager.core.targets import FeedbackTarget, FeedbackTargetType
 from feedback_manager.errors import (
     FeedbackNotFoundError,
@@ -22,10 +24,20 @@ from feedback_manager.errors import (
 TARGET = FeedbackTarget(type=FeedbackTargetType.RUN, id="run")
 
 
+@pytest.mark.parametrize("tenant_id", [None, 42, "", " \t", " acme", "acme "])
+def test_direct_and_factory_scopes_reject_the_same_invalid_tenant(tenant_id):
+    manager = FeedbackManager()
+    with pytest.raises(FeedbackValidationError, match=r"^tenant_id") as direct:
+        TenantFeedbackManager(manager, tenant_id)
+    with pytest.raises(FeedbackValidationError, match=r"^tenant_id") as factory:
+        manager.for_tenant(TenantScopeRequest(tenant_id=tenant_id))
+    assert str(direct.value) == str(factory.value)
+
+
 async def test_tenant_idempotency_and_query():
     manager = FeedbackManager()
     alice, bob = (
-        manager.for_tenant(TenantScopeRequest(tenant_id="alice")),
+        TenantFeedbackManager(manager, "alice"),
         manager.for_tenant(TenantScopeRequest(tenant_id="bob")),
     )
     first = await alice.submit(
@@ -162,7 +174,9 @@ async def test_scoped_delivery():
     tenant = manager.for_tenant(TenantScopeRequest(tenant_id="tenant"))
     receive = AsyncMock()
     subscription = tenant.subscribe(receive)
-    stream = tenant.stream()
+    stream = tenant.stream(FeedbackQuery(tenant_id="foreign", category="rating"))
+    await tenant.submit(SubmitFeedbackRequest(source="human", category="comment", target=TARGET))
+    receive.reset_mock()
     await manager.for_tenant(TenantScopeRequest(tenant_id="foreign")).submit(
         SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
     )
@@ -174,3 +188,10 @@ async def test_scoped_delivery():
     subscription.cancel()
     await stream.aclose()
     await manager.aclose()
+
+
+async def test_scoped_queries_validate_the_filter_type():
+    tenant = FeedbackManager().for_tenant(TenantScopeRequest(tenant_id="acme"))
+    invalid: Any = {}
+    with pytest.raises(FeedbackValidationError, match="query must be a FeedbackQuery"):
+        await tenant.query(invalid)

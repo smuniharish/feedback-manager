@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -63,6 +64,11 @@ class TestFailurePolicy:
     def test_invalid_entries_are_configuration_errors(self, modes: dict[object, object]) -> None:
         with pytest.raises(FeedbackConfigurationError, match="invalid failure policy entry"):
             FailurePolicy(modes=modes)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("modes", [None, "", [], [("handler", "blocking")], 3])
+    def test_modes_must_be_a_mapping(self, modes: Any) -> None:
+        with pytest.raises(FeedbackConfigurationError, match="modes must be a Mapping"):
+            FailurePolicy(modes=modes)
 
     async def test_success_returns_the_result(self) -> None:
         assert (

@@ -32,9 +32,12 @@ from feedback_manager.contracts.store import (
 )
 from feedback_manager.contracts.subscriber import FeedbackSubscriber, FunctionSubscriber
 from feedback_manager.core._types import JsonObject
+from feedback_manager.core._validation import check_instance
+from feedback_manager.core.context import ExecutionContext
 from feedback_manager.core.events import FeedbackEvent
 from feedback_manager.core.lifecycle import validate_transition
 from feedback_manager.core.status import FeedbackStatus
+from feedback_manager.core.targets import FeedbackTarget
 from feedback_manager.correlation.correlator import (
     DefaultFeedbackCorrelator,
     default_correlation_id,
@@ -185,6 +188,7 @@ class FeedbackManager:
 
         Raises:
             FeedbackValidationError: If the input is invalid or redaction fails.
+            FeedbackConfigurationError: If the redaction policy changes protected fields.
             FeedbackStoreError: If the store fails.
             FeedbackManagerError: The stage's error type if a ``BLOCKING`` stage fails.
         """
@@ -217,7 +221,6 @@ class FeedbackManager:
                 self._check_submission_tenant(replayed[0], tenant)
                 return replayed[0]
         event = self._redact(event)
-        self._check_submission_tenant(event, tenant)
         on_error = partial(self._report_failure, event)
         correlation_id = await self._failure_policy.run_stage(
             RunStageRequest(
@@ -404,8 +407,10 @@ class FeedbackManager:
         """Open a stream of the events published from now on that match ``query``.
 
         Raises:
+            FeedbackValidationError: If ``query`` is neither a `FeedbackQuery` nor ``None``.
             FeedbackConfigurationError: If called outside a running event loop.
         """
+        check_instance(query, FeedbackQuery, name="query", optional=True)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -445,7 +450,7 @@ class FeedbackManager:
         if self._redaction_policy is None:
             return event
         try:
-            redacted = self._redaction_policy.redact(event)
+            redacted = self._redaction_policy.redact(event.model_copy(deep=True))
         except FeedbackManagerError:
             raise
         except Exception as exc:
@@ -457,6 +462,10 @@ class FeedbackManager:
             raise FeedbackConfigurationError(
                 f"redaction policy must return a FeedbackEvent, not {type(redacted).__name__}",
                 feedback_id=event.feedback_id,
+            )
+        if (field := _redaction_change(event, redacted)) is not None:
+            raise FeedbackConfigurationError(
+                f"redaction policy must not change {field}", feedback_id=event.feedback_id
             )
         return redacted
 
@@ -683,6 +692,55 @@ def _build_event(**fields: Any) -> FeedbackEvent:
 def _expect(request: object, kind: type) -> None:
     if not isinstance(request, kind):
         raise FeedbackValidationError(f"expected a {kind.__name__}, not {type(request).__name__}")
+
+
+def _redaction_change(original: FeedbackEvent, redacted: FeedbackEvent) -> str | None:
+    for field in (
+        "feedback_id",
+        "idempotency_key",
+        "source",
+        "category",
+        "feedback_type",
+        "correlation_id",
+        "provenance",
+        "status",
+        "resolution",
+        "created_at",
+        "updated_at",
+    ):
+        if getattr(original, field) != getattr(redacted, field):
+            return field
+    target = redacted.target
+    if not isinstance(target, FeedbackTarget):
+        return "target"
+    if target.type != original.target.type:
+        return "target.type"
+    if target.id != original.target.id:
+        return "target.id"
+    context = redacted.execution_context
+    previous = original.execution_context
+    if context is None:
+        return None if previous is None else "execution_context"
+    if previous is None or not isinstance(context, ExecutionContext):
+        return "execution_context"
+    for field in (
+        "application_id",
+        "tenant_id",
+        "graph_id",
+        "agent_id",
+        "thread_id",
+        "run_id",
+        "checkpoint_id",
+        "node_id",
+        "task_id",
+        "message_id",
+        "tool_call_id",
+        "generation_id",
+        "interrupt_id",
+    ):
+        if getattr(previous, field) != getattr(context, field):
+            return f"execution_context.{field}"
+    return None
 
 
 def _resolution(resolution: Mapping[str, Any] | None, reason: str | None) -> JsonObject | None:

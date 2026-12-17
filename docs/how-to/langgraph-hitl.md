@@ -71,10 +71,11 @@ request = await bridge.request(
 )
 ```
 
-The request is `SYSTEM` feedback in the `request_for_human` category, with the
-interrupt's value as its `payload["prompt"]` and the interrupt ID in its
-execution context. Pass `prompt=` to record a different prompt, `category=` for
-another category, and `metadata=` for your own details.
+The request is `SYSTEM` feedback with subtype `human_input` and defaults to
+the `request_for_human` category. It includes the interrupt's value as
+`payload["prompt"]` and the interrupt ID in its execution context. Pass
+`prompt=` to record a different prompt, `category=` for another category, and
+`metadata=` for your own details.
 
 !!! warning "Record the request outside the node"
     Call `request` after the graph paused, not inside the node before
@@ -102,6 +103,9 @@ decision.resolution  # {'response': 'approved', 'approved': True}
   request, moving it through `ACKNOWLEDGED` and `HANDLED` as needed.
 - `approved=False` rejects it.
 - Calling `resolve` again with the same decision returns the closed request.
+- `resolve` rejects unrelated feedback before making a lifecycle transition.
+  Older system requests without a subtype still work if they carry the
+  original prompt envelope.
 
 ## 4. Resume the graph
 

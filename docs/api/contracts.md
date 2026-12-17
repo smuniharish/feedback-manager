@@ -13,7 +13,7 @@ instead of on the first event.
 | Extension point | Replaces | Contract tests |
 | --- | --- | --- |
 | `FeedbackStore` | Feedback persistence | `FeedbackStoreContract` |
-| `FeedbackChangeSource` | The durable change feed that a learning worker reads | |
+| `FeedbackChangeSource` | The durable change feed that a learning worker reads | `FeedbackChangeSourceContract` (includes store tests) |
 | `FeedbackRouter`, `FeedbackHandler` | Routing and handling | |
 | `FeedbackCorrelator` | Correlation IDs | |
 | `FeedbackLifecyclePolicy`, `FeedbackRedactionPolicy` | Lifecycle and redaction rules | |

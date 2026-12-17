@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.callbacks import AsyncCallbackHandler
@@ -41,6 +42,8 @@ if TYPE_CHECKING:
 _logger = get_logger("feedback_manager.integrations.langchain.experience")
 _MAX_STEPS = 200
 _MAX_TOOLS = 200
+_MAX_ACTIVE_CHILDREN = 1_024
+_MAX_RECENT_CHILDREN = 1_024
 _CATEGORY = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
@@ -52,14 +55,18 @@ class _Execution:
     started_at: datetime
     steps: list[str] = field(default_factory=list)
     tools: dict[str, dict[str, JsonValue]] = field(default_factory=dict)
+    children: set[UUID] = field(default_factory=set)
+    completed: dict[UUID, _Run] = field(default_factory=dict)
     interrupted: bool = False
+    finishing: bool = False
+    children_at_capacity: bool = False
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _Run:
     root: UUID
-    name: str | None
-    tool_call_id: str | None
+    tool_call_id: str | None = None
+    error_seen: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -120,14 +127,18 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
     host-authenticated LearnWeave scope for every run this handler sees.
 
     LangGraph interrupts are control flow, not failures: an interrupted run is
-    not recorded; its resumed run is. Each callback is handled once, even if
-    LangChain reports it again.
+    not recorded; its resumed run is. Duplicate terminal callbacks cannot
+    record a root twice. Active children are tracked until completion; a
+    bounded history per active root suppresses recently completed child starts
+    and lets a late tool error take precedence over a reported success.
 
     At most ``max_executions`` top-level runs are tracked at once. An active
     run is never evicted: a new top-level run that arrives at capacity is not
     captured, is counted in ``declined_executions``, and is logged as
-    ``experience capture declined``. A run's state is released once its
-    top-level run ends or fails, including when recording it fails.
+    ``experience capture declined``. Attach the handler at the root: children
+    of untracked runs are ignored. Excess simultaneous children are declined
+    and logged without evicting their root. Root state is released when the
+    run ends or fails, including when recording it fails.
 
     Raises:
         FeedbackConfigurationError: If ``config`` is not an `ExperienceCallbackConfig`.
@@ -147,10 +158,11 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
         self.principal = config.principal
         self.max_executions = config.max_executions
         self.declined_executions = 0
+        self._lock = Lock()
         self._runs: dict[UUID, _Run] = {}
         self._executions: dict[UUID, _Execution] = {}
-        self._declined: set[UUID] = set()
-        self._seen: set[tuple[UUID, str]] = set()
+        self._declined: dict[UUID, None] = {}
+        self._seen: dict[UUID, _Run] = {}
 
     async def on_chain_start(
         self,
@@ -164,18 +176,17 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Track a top-level run, or record a LangGraph node as a step."""
-        if not self._first(run_id, "start"):
-            return
-        name = _name(serialized, kwargs)
-        if parent_run_id is None or parent_run_id not in self._runs:
-            self._start(run_id, name, metadata)
-            return
-        root = self._runs[parent_run_id].root
-        self._runs[run_id] = _Run(root, name, None)
-        node = text_or_none((metadata or {}).get("langgraph_node"))
-        execution = self._executions.get(root)
-        if node is not None and node == name and execution is not None:
-            _step(execution, f"node:{node}")
+        with self._lock:
+            if not self._first(run_id):
+                return
+            name = _name(serialized, kwargs)
+            if parent_run_id is None:
+                self._start(run_id, name, metadata)
+                return
+            execution = self._start_child(run_id, parent_run_id)
+            node = text_or_none((metadata or {}).get("langgraph_node"))
+            if execution is not None and node is not None and node == name:
+                _step(execution, f"node:{node}")
 
     async def on_chain_end(
         self,
@@ -187,16 +198,7 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Record the experience when the top-level run ends, unless it was interrupted."""
-        execution = self._executions.get(run_id)
-        if execution is None:
-            if run_id in self._declined:
-                self._forget(run_id)
-            return
-        try:
-            if not execution.interrupted:
-                await self._record(execution, OutcomeStatus.SUCCESS, None)
-        finally:
-            self._forget(run_id)
+        await self._finish_chain(run_id, parent_run_id, None)
 
     async def on_chain_error(
         self,
@@ -208,21 +210,7 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Record a failed top-level run; interrupts are not failures."""
-        execution = self._executions.get(run_id)
-        if execution is None:
-            if run_id in self._declined:
-                self._forget(run_id)
-                return
-            run = self._runs.get(run_id)
-            root = None if run is None else self._executions.get(run.root)
-            if root is not None and not CLASSIFIER.is_reportable(error):
-                root.interrupted = True
-            return
-        try:
-            if CLASSIFIER.is_reportable(error):
-                await self._record(execution, OutcomeStatus.FAILURE, error)
-        finally:
-            self._forget(run_id)
+        await self._finish_chain(run_id, parent_run_id, error)
 
     async def on_tool_start(
         self,
@@ -237,22 +225,17 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Record the tool call as a step."""
-        if parent_run_id not in self._runs or not self._first(run_id, "start"):
-            return
-        run = _Run(
-            self._runs[parent_run_id].root,
-            _name(serialized, kwargs) or "tool",
-            text_or_none(kwargs.get("tool_call_id")) or str(run_id),
-        )
-        self._runs[run_id] = run
-        execution = self._executions.get(run.root)
-        if execution is not None:
-            _step(execution, f"tool:{run.name}")
+        with self._lock:
+            if parent_run_id is None or not self._first(run_id):
+                return
+            call_id = text_or_none(kwargs.get("tool_call_id")) or str(run_id)
+            execution = self._start_child(run_id, parent_run_id, tool_call_id=call_id)
+            if execution is None:
+                return
+            name = _name(serialized, kwargs) or "tool"
+            _step(execution, f"tool:{name}")
             if len(execution.tools) < _MAX_TOOLS:
-                execution.tools[run.tool_call_id or str(run_id)] = {
-                    "tool": run.name,
-                    "status": "running",
-                }
+                execution.tools[call_id] = {"tool": name, "status": "running"}
 
     async def on_tool_end(
         self,
@@ -264,8 +247,7 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Mark the tool call as succeeded."""
-        if run_id in self._runs and self._first(run_id, "end"):
-            self._tool(run_id, status="succeeded")
+        self._finish_tool(run_id, None)
 
     async def on_tool_error(
         self,
@@ -277,17 +259,13 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Mark the tool call as failed, with its error type."""
-        if run_id in self._runs and self._first(run_id, "error"):
-            self._tool(
-                run_id,
-                status=str(CLASSIFIER.category(error)),
-                error_type=type(error).__name__,
-            )
+        self._finish_tool(run_id, error)
 
     def _start(self, run_id: UUID, name: str | None, metadata: Mapping[str, Any] | None) -> None:
-        self._runs[run_id] = _Run(run_id, name, None)
         if len(self._executions) >= self.max_executions:
-            self._declined.add(run_id)
+            if len(self._declined) == _MAX_RECENT_CHILDREN:
+                del self._declined[next(iter(self._declined))]
+            self._declined[run_id] = None
             self.declined_executions += 1
             _logger.warning(
                 "experience capture declined",
@@ -299,6 +277,7 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
         context = execution_context_from_config(
             ExtractContextRequest(source={"metadata": metadata or {}, "run_id": run_id})
         )
+        self._runs[run_id] = _Run(run_id)
         self._executions[run_id] = _Execution(
             execution_id=context.run_id or str(run_id),
             name=name,
@@ -306,13 +285,96 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
             started_at=_now(),
         )
 
-    def _tool(self, run_id: UUID, **values: str) -> None:
-        execution = self._executions.get(self._runs[run_id].root)
-        if execution is None:
+    def _start_child(
+        self, run_id: UUID, parent_id: UUID, *, tool_call_id: str | None = None
+    ) -> _Execution | None:
+        parent = self._runs.get(parent_id)
+        if parent is None:
+            return None
+        execution = self._executions[parent.root]
+        if execution.finishing:
+            return None
+        if len(execution.children) == _MAX_ACTIVE_CHILDREN:
+            if not execution.children_at_capacity:
+                execution.children_at_capacity = True
+                _logger.warning("experience child capture declined", reason="capacity")
+            return None
+        self._runs[run_id] = _Run(parent.root, tool_call_id)
+        execution.children.add(run_id)
+        return execution
+
+    async def _finish_chain(
+        self, run_id: UUID, parent_id: UUID | None, error: BaseException | None
+    ) -> None:
+        with self._lock:
+            execution = self._executions.get(run_id)
+            if execution is None:
+                self._declined.pop(run_id, None)
+                self._finish_child_chain(run_id, parent_id, error)
+                return
+            if execution.finishing:
+                return
+            execution.finishing = True
+        try:
+            if error is not None:
+                if CLASSIFIER.is_reportable(error):
+                    await self._record(execution, OutcomeStatus.FAILURE, error)
+            elif not execution.interrupted:
+                await self._record(execution, OutcomeStatus.SUCCESS, None)
+        finally:
+            with self._lock:
+                self._forget(run_id)
+
+    def _finish_child_chain(
+        self, run_id: UUID, parent_id: UUID | None, error: BaseException | None
+    ) -> None:
+        run = self._runs.get(run_id) or self._seen.get(run_id)
+        if run is None:
+            parent = None if parent_id is None else self._runs.get(parent_id)
+            if parent is not None and error is not None:
+                execution = self._executions[parent.root]
+                if execution.children_at_capacity and not execution.finishing:
+                    execution.interrupted |= not CLASSIFIER.is_reportable(error)
             return
-        call = execution.tools.get(self._runs[run_id].tool_call_id or str(run_id))
-        if call is not None:
-            call.update(values)
+        execution = self._executions[run.root]
+        if run.tool_call_id is not None or execution.finishing:
+            return
+        if error is not None and not run.error_seen:
+            run.error_seen = True
+            execution.interrupted |= not CLASSIFIER.is_reportable(error)
+        self._complete_child(execution, run_id, run)
+
+    def _finish_tool(self, run_id: UUID, error: BaseException | None) -> None:
+        with self._lock:
+            run = self._runs.get(run_id) or self._seen.get(run_id)
+            if run is None or run.tool_call_id is None:
+                return
+            execution = self._executions[run.root]
+            if execution.finishing or run.error_seen:
+                return
+            if error is None and run_id in self._seen:
+                return
+            call = execution.tools.get(run.tool_call_id)
+            if error is not None:
+                run.error_seen = True
+                if call is not None:
+                    call.update(
+                        status=str(CLASSIFIER.category(error)), error_type=type(error).__name__
+                    )
+            elif call is not None:
+                call["status"] = "succeeded"
+            self._complete_child(execution, run_id, run)
+
+    def _complete_child(self, execution: _Execution, run_id: UUID, run: _Run) -> None:
+        if self._runs.pop(run_id, None) is None:
+            return
+        execution.children.remove(run_id)
+        if len(execution.completed) == _MAX_RECENT_CHILDREN:
+            oldest = next(iter(execution.completed))
+            del execution.completed[oldest]
+            del self._seen[oldest]
+        execution.completed[run_id] = run
+        self._seen[run_id] = run
 
     async def _record(
         self, execution: _Execution, status: OutcomeStatus, error: BaseException | None
@@ -375,21 +437,18 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
             _logger.error("experience capture failed", error_type=type(exc).__name__)
             raise FeedbackLearningError("LearnWeave rejected the execution experience") from exc
 
-    def _first(self, run_id: UUID, event: str) -> bool:
-        key = (run_id, event)
-        if key in self._seen:
-            return False
-        self._seen.add(key)
-        return True
+    def _first(self, run_id: UUID) -> bool:
+        return (
+            run_id not in self._runs and run_id not in self._seen and run_id not in self._declined
+        )
 
     def _forget(self, root: UUID) -> None:
-        self._executions.pop(root, None)
-        self._declined.discard(root)
-        members = {run_id for run_id, run in self._runs.items() if run.root == root}
-        for run_id in members:
-            self._runs.pop(run_id, None)
-        members.add(root)
-        self._seen = {key for key in self._seen if key[0] not in members}
+        execution = self._executions.pop(root)
+        del self._runs[root]
+        for run_id in execution.children:
+            del self._runs[run_id]
+        for run_id in execution.completed:
+            del self._seen[run_id]
 
 
 def _step(execution: _Execution, step: str) -> None:

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from feedback_manager.storage import InMemoryFeedbackStore
-from feedback_manager.testing import FeedbackStoreContract
+from feedback_manager.testing import FeedbackChangeSourceContract, FeedbackStoreContract
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -29,11 +29,20 @@ class TestInMemoryFeedbackStore(FeedbackStoreContract):
         return InMemoryFeedbackStore()
 
 
-class TestSQLiteFeedbackStoreExample(UsesTmpPath, FeedbackStoreContract):
+class TestSQLiteFeedbackStoreExample(UsesTmpPath, FeedbackChangeSourceContract):
     async def make_store(self) -> FeedbackStore:
         from examples.sqlite_feedback_store import SQLiteFeedbackStore
 
         return SQLiteFeedbackStore(self.directory / "feedback.db")
+
+
+def test_change_feed_kit_requires_a_change_source() -> None:
+    class Kit(FeedbackChangeSourceContract):
+        async def make_store(self) -> FeedbackStore:
+            return InMemoryFeedbackStore()
+
+    with pytest.raises(AssertionError, match="make_store must return a FeedbackChangeSource"):
+        Kit().test_change_feed_replays_ordered_committed_snapshots()
 
 
 class Closable:

@@ -7,7 +7,7 @@ never reaches a store, router, policy, or the LearnWeave bridge.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -37,20 +37,23 @@ def coerce_uuid(value: object, *, name: str) -> UUID:
         raise FeedbackValidationError(f"{name} is not a valid UUID") from None
 
 
-def check_identifier(value: object, *, name: str) -> str | None:
+def check_identifier(
+    value: object,
+    *,
+    name: str,
+    error: type[FeedbackValidationError | FeedbackConfigurationError] = FeedbackValidationError,
+) -> str | None:
     """Return ``value`` if it is ``None`` or a non-empty string without padding.
 
     Raises:
-        FeedbackValidationError: Otherwise.
+        FeedbackValidationError: Or ``error``, otherwise.
     """
     if value is None:
         return None
     if not isinstance(value, str):
-        raise FeedbackValidationError(f"{name} must be a string, not {type(value).__name__}")
+        raise error(f"{name} must be a string, not {type(value).__name__}")
     if not value or value.isspace() or value != value.strip():
-        raise FeedbackValidationError(
-            f"{name} must be a non-empty string without surrounding whitespace"
-        )
+        raise error(f"{name} must be a non-empty string without surrounding whitespace")
     return value
 
 
@@ -91,7 +94,13 @@ def check_aware(value: object, *, name: str) -> datetime | None:
     return value
 
 
-def check_bool(value: object, *, name: str, optional: bool = False) -> bool | None:
+def check_bool(
+    value: object,
+    *,
+    name: str,
+    optional: bool = False,
+    error: type[FeedbackValidationError | FeedbackConfigurationError] = FeedbackValidationError,
+) -> bool | None:
     """Return ``value`` if it is a bool, or ``None`` when ``optional``.
 
     Raises:
@@ -99,7 +108,7 @@ def check_bool(value: object, *, name: str, optional: bool = False) -> bool | No
     """
     if (value is None and optional) or isinstance(value, bool):
         return value
-    raise FeedbackValidationError(f"{name} must be a bool, not {type(value).__name__}")
+    raise error(f"{name} must be a bool, not {type(value).__name__}")
 
 
 def coerce_open[V: OpenStringValue](value: object, kind: type[V]) -> V:
@@ -141,3 +150,16 @@ def check_collaborator[T](value: object, expected: type[T], *, name: str) -> T |
     return check_instance(
         value, expected, name=name, optional=True, error=FeedbackConfigurationError
     )
+
+
+def check_sequence[T](values: Sequence[T], expected: type[T], *, name: str) -> tuple[T, ...]:
+    """Snapshot a configuration sequence and validate each member."""
+    if isinstance(values, str | bytes | bytearray) or not isinstance(values, Sequence):
+        raise FeedbackConfigurationError(f"{name} must be a sequence")
+    snapshot = tuple(values)
+    for value in snapshot:
+        if not isinstance(value, expected):
+            raise FeedbackConfigurationError(
+                f"{name} must contain {expected.__name__} objects, not {type(value).__name__}"
+            )
+    return snapshot

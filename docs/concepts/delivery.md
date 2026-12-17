@@ -79,6 +79,9 @@ a queue. A failing subscriber does not affect the others: its failure follows th
 `manager.stream(query)` opens a `FeedbackStream` of the events published from
 then on that match `query`; `limit` and `newest_first` do not apply to streams.
 
+- Use a `FeedbackQuery` or omit it (equivalent to `None`) to receive all
+  events. Other values raise `FeedbackValidationError` before the stream is
+  registered. A tenant-scoped stream always filters to its authenticated tenant.
 - Open it from a running event loop, and consume it on that loop. Changes made
   from other tasks, threads, or event loops are delivered to it safely.
 - Close it with `aclose()`, an `async with` block, or `manager.aclose()`, which

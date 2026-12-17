@@ -8,12 +8,15 @@ from feedback_manager.core.events import FeedbackEvent
 
 
 class ReadChangesRequest(BaseModel):
-    """Read at most ``limit`` changes strictly after the opaque ``after`` position."""
+    """Read changes strictly after the opaque ``after`` position.
+
+    ``limit`` is an integer from 1 to 1,000 inclusive; it defaults to 100.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     after: str | None = None
-    limit: int = Field(default=100, strict=True)
+    limit: int = Field(default=100, strict=True, ge=1, le=1_000)
 
 
 class FeedbackChangePage(BaseModel):

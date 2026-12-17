@@ -27,7 +27,11 @@ from feedback_manager import (
     FeedbackValidationError,
     SubmitFeedbackRequest,
 )
-from feedback_manager.contracts.changes import FeedbackChangePage
+from feedback_manager.contracts.changes import (
+    FeedbackChangePage,
+    FeedbackChangeSource,
+    ReadChangesRequest,
+)
 from feedback_manager.learning import (
     ContextScopeResolver,
     ContextScopeResolverConfig,
@@ -610,3 +614,54 @@ class TestBatchSynchronization:
             await bridge.sync_changes(SyncChangesRequest.model_construct(source=source))
 
         assert resolver.seen == events[:2]
+
+
+class TestChangeFeedLimits:
+    @pytest.mark.parametrize(("limit", "expected"), [(None, 100), (1, 1), (1_000, 1_000)])
+    async def test_boundaries_are_shared_by_the_feed_and_bridge(
+        self, learnweave: LearnWeave, limit: int | None, expected: int
+    ) -> None:
+        source = AsyncMock(spec=FeedbackChangeSource)
+        source.read_changes.return_value = FeedbackChangePage(events=(), cursor="prior")
+        if limit is None:
+            page_request = ReadChangesRequest()
+            request = SyncChangesRequest(source=source, after="prior")
+        else:
+            page_request = ReadChangesRequest(limit=limit)
+            request = SyncChangesRequest(source=source, after="prior", limit=limit)
+
+        assert page_request.limit == request.limit == expected
+        result = await _bridge(learnweave).sync_changes(request)
+        assert result.cursor == "prior"
+        assert result.results == ()
+        source.read_changes.assert_awaited_once_with(
+            ReadChangesRequest(after="prior", limit=expected)
+        )
+
+    @pytest.mark.parametrize("limit", [0, -1, True, 1.0, "1", 1_001])
+    async def test_invalid_limits_never_read_the_source(
+        self, learnweave: LearnWeave, limit: Any
+    ) -> None:
+        source = AsyncMock(spec=FeedbackChangeSource)
+        with pytest.raises(ValidationError, match="limit"):
+            ReadChangesRequest(limit=limit)
+        with pytest.raises(ValidationError, match="limit"):
+            SyncChangesRequest(source=source, limit=limit)
+        with pytest.raises(FeedbackValidationError, match="invalid change-feed cursor or limit"):
+            await _bridge(learnweave).sync_changes(
+                SyncChangesRequest.model_construct(source=source, limit=limit)
+            )
+        source.read_changes.assert_not_called()
+
+    async def test_change_source_failure_propagates_with_its_cause(
+        self, learnweave: LearnWeave
+    ) -> None:
+        failure = OSError("private diagnostic")
+        source = AsyncMock(spec=FeedbackChangeSource)
+        source.read_changes.side_effect = failure
+        with pytest.raises(
+            FeedbackStoreError, match=r"^change feed read failed: OSError$"
+        ) as caught:
+            await _bridge(learnweave).sync_changes(SyncChangesRequest(source=source, after="retry"))
+        assert caught.value.__cause__ is failure
+        source.read_changes.assert_awaited_once_with(ReadChangesRequest(after="retry"))

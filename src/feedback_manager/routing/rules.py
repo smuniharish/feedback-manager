@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from feedback_manager.contracts.handler import FeedbackHandler
+from feedback_manager.core._validation import check_identifier, check_sequence
+from feedback_manager.errors import FeedbackConfigurationError
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from feedback_manager.contracts.handler import FeedbackHandler
     from feedback_manager.core.events import FeedbackEvent
 
 type RoutingPredicate = Callable[[FeedbackEvent], bool]
@@ -21,10 +25,13 @@ class RoutingRule:
     """Pairs a predicate with the handlers to run when it matches.
 
     Attributes:
-        predicate: Decides whether the rule applies to an event.
+        predicate: A synchronous callable accepting one event and returning a bool.
         handlers: The handlers to run, in order. Any sequence is accepted and
             stored as a tuple.
         name: A label for the rule, used in logs and debugging.
+
+    Raises:
+        FeedbackConfigurationError: If the predicate, handlers, or name is invalid.
     """
 
     predicate: RoutingPredicate
@@ -32,7 +39,29 @@ class RoutingRule:
     name: str = "rule"
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "handlers", tuple(self.handlers))
+        if not callable(self.predicate):
+            raise FeedbackConfigurationError("predicate must be callable")
+        if inspect.iscoroutinefunction(self.predicate) or inspect.iscoroutinefunction(
+            type(self.predicate).__call__
+        ):
+            raise FeedbackConfigurationError("predicate must be synchronous")
+        try:
+            signature = inspect.signature(self.predicate)
+        except (TypeError, ValueError):
+            # Some native callables do not expose a signature.
+            signature = None
+        if signature is not None:
+            try:
+                signature.bind(object())
+            except TypeError as exc:
+                raise FeedbackConfigurationError(
+                    "predicate must accept one feedback event"
+                ) from exc
+        if check_identifier(self.name, name="name", error=FeedbackConfigurationError) is None:
+            raise FeedbackConfigurationError("name is required")
+        object.__setattr__(
+            self, "handlers", check_sequence(self.handlers, FeedbackHandler, name="handlers")
+        )
 
 
 def by_source(source: str) -> RoutingPredicate:

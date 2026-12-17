@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import inspect
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from feedback_manager._compat import deprecated, resolve_config
 from feedback_manager.contracts.handler import FeedbackHandler
 from feedback_manager.contracts.router import FeedbackRouter
+from feedback_manager.core._validation import check_bool, check_instance, check_sequence
 from feedback_manager.errors import FeedbackConfigurationError
 from feedback_manager.routing.rules import RoutingRule
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from feedback_manager.core.events import FeedbackEvent
 
 
@@ -34,16 +37,12 @@ class DefaultFeedbackRouterConfig:
     default_handlers: Sequence[FeedbackHandler] = ()
 
     def __post_init__(self) -> None:
-        for name, kind in (("rules", RoutingRule), ("default_handlers", FeedbackHandler)):
-            values = getattr(self, name)
-            if isinstance(values, str | bytes) or not isinstance(values, Sequence):
-                raise FeedbackConfigurationError(f"{name} must be a sequence")
-            for value in values:
-                if not isinstance(value, kind):
-                    raise FeedbackConfigurationError(
-                        f"{name} must contain {kind.__name__} objects, not {type(value).__name__}"
-                    )
-            object.__setattr__(self, name, tuple(values))
+        object.__setattr__(self, "rules", check_sequence(self.rules, RoutingRule, name="rules"))
+        object.__setattr__(
+            self,
+            "default_handlers",
+            check_sequence(self.default_handlers, FeedbackHandler, name="default_handlers"),
+        )
 
 
 class DefaultFeedbackRouter(FeedbackRouter):
@@ -87,13 +86,17 @@ class DefaultFeedbackRouter(FeedbackRouter):
 
     def add_rule(self, rule: RoutingRule) -> None:
         """Append ``rule``; it is evaluated after every existing rule."""
+        check_instance(rule, RoutingRule, name="rule", error=FeedbackConfigurationError)
         self._rules.append(rule)
 
     async def route(self, feedback: FeedbackEvent) -> Sequence[FeedbackHandler]:
         """Return the handlers of every matching rule, or the default handlers."""
         matched: dict[int, FeedbackHandler] = {}
         for rule in tuple(self._rules):
-            if rule.predicate(feedback):
+            applies: object = rule.predicate(feedback)
+            if inspect.iscoroutine(applies):
+                applies.close()
+            if check_bool(applies, name="predicate result", error=FeedbackConfigurationError):
                 for handler in rule.handlers:
                     matched.setdefault(id(handler), handler)
         return tuple(matched.values()) if matched else self._default_handlers

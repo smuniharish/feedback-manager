@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from feedback_manager.api.requests import FeedbackIdRequest
 from feedback_manager.contracts.store import FeedbackQuery
+from feedback_manager.core._validation import check_identifier, check_instance
 from feedback_manager.core.context import ExecutionContext
 from feedback_manager.errors import (
     FeedbackNotFoundError,
@@ -31,13 +32,15 @@ class TenantFeedbackManager:
 
     This is data isolation, not authentication. Never let an agent choose this
     tenant identifier. The unscoped manager remains available for trusted admins.
+    Prefer `FeedbackManager.for_tenant` with a `TenantScopeRequest` to create
+    this facade.
     """
 
     def __init__(self, manager: FeedbackManager, tenant_id: str) -> None:
-        if not tenant_id.strip():
-            raise FeedbackValidationError("tenant_id must not be blank")
+        if (tenant := check_identifier(tenant_id, name="tenant_id")) is None:
+            raise FeedbackValidationError("tenant_id is required")
         self.manager = manager
-        self.tenant_id = tenant_id
+        self.tenant_id = tenant
 
     def _owns(self, event: FeedbackEvent) -> bool:
         return (
@@ -56,7 +59,7 @@ class TenantFeedbackManager:
 
     async def query(self, query: FeedbackQuery | None = None) -> Sequence[FeedbackEvent]:
         """Query within the tenant, failing explicitly on a non-conforming store."""
-        scoped = replace(query or FeedbackQuery(), tenant_id=self.tenant_id, unscoped_only=False)
+        scoped = self._scoped_query(query)
         results = await self.manager.query(scoped)
         if any(not self._owns(event) for event in results):
             raise FeedbackStoreError("feedback store returned a record from another tenant")
@@ -108,9 +111,15 @@ class TenantFeedbackManager:
         return await self.manager.expire(request)
 
     def stream(self, query: FeedbackQuery | None = None) -> FeedbackStream:
-        """Stream only this tenant's feedback and lifecycle changes."""
-        return self.manager.stream(
-            replace(query or FeedbackQuery(), tenant_id=self.tenant_id, unscoped_only=False)
+        """Stream this tenant's changes; ``query`` must be a `FeedbackQuery` or ``None``."""
+        return self.manager.stream(self._scoped_query(query))
+
+    def _scoped_query(self, query: FeedbackQuery | None) -> FeedbackQuery:
+        validated = check_instance(query, FeedbackQuery, name="query", optional=True)
+        return replace(
+            FeedbackQuery() if validated is None else validated,
+            tenant_id=self.tenant_id,
+            unscoped_only=False,
         )
 
     def subscribe(

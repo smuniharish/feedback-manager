@@ -67,6 +67,11 @@ The repository's SQLite example store
 (`examples/sqlite_feedback_store.py`) implements the change feed. The bundled
 `InMemoryFeedbackStore` has no change feed.
 
+`SyncChangesRequest` and the underlying `ReadChangesRequest` default to
+100 changes per page. Both accept only integers from 1 through 1,000, not
+booleans, numeric strings, or floats. A cursor remains an opaque position:
+persist and reuse it unchanged after successful synchronization.
+
 ## Guarantees and limits
 
 - **At least once.** A crash between synchronizing a page and saving the cursor

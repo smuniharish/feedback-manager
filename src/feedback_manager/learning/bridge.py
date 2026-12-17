@@ -29,7 +29,7 @@ from learnweave.experiences import (
     IngestExperiencesRequest,
     IngestStatus,
 )
-from pydantic import BaseModel, ConfigDict, Field, InstanceOf, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, InstanceOf, ValidationError
 
 from feedback_manager._compat import article
 from feedback_manager._logging import get_logger
@@ -126,20 +126,18 @@ class ReplayFeedbackRequest(BaseModel):
     query: InstanceOf[FeedbackQuery] = Field(default_factory=FeedbackQuery)
 
 
-class SyncChangesRequest(BaseModel):
+class SyncChangesRequest(ReadChangesRequest):
     """One page of a change feed for `LearnWeaveFeedbackBridge.sync_changes`.
 
     Attributes:
         source: The store's change feed.
         after: The cursor returned by the previous call; ``None`` starts at the beginning.
-        limit: The maximum number of changes to read.
+        limit: An integer from 1 to 1,000 inclusive (default 100).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     source: FeedbackChangeSource
-    after: str | None = None
-    limit: PositiveInt = Field(default=100, le=1_000)
 
 
 class SyncChangesResult(BaseModel):
@@ -314,18 +312,19 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
         replays the page; replaying is safe.
 
         Raises:
-            FeedbackValidationError: If ``request`` is not a
-                `SyncChangesRequest`; the change feed is not read.
+            FeedbackValidationError: If ``request`` is not a `SyncChangesRequest`
+                or its cursor or limit is invalid; the change feed is not read.
             FeedbackStoreError: If the change feed fails.
             FeedbackLearningError: If LearnWeave fails.
         """
         check_instance(request, SyncChangesRequest, name="request")
+        try:
+            page_request = ReadChangesRequest(after=request.after, limit=request.limit)
+        except ValidationError as exc:
+            raise FeedbackValidationError("invalid change-feed cursor or limit") from exc
         with self._observe("learning.sync_changes"):
             page = await _read(
-                lambda: request.source.read_changes(
-                    ReadChangesRequest(after=request.after, limit=request.limit)
-                ),
-                "change feed read",
+                lambda: request.source.read_changes(page_request), "change feed read"
             )
             results = await self._sync_all(page.events)
         return SyncChangesResult(results=results, cursor=page.cursor, has_more=page.has_more)

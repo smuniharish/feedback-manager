@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
@@ -11,6 +12,7 @@ from feedback_manager import ExecutionContext, FeedbackEvent, FeedbackTarget
 from feedback_manager._logging import get_logger
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
 from feedback_manager.correlation import DefaultFeedbackCorrelator, default_correlation_id
+from feedback_manager.errors import FeedbackConfigurationError
 from feedback_manager.handlers import AuditFeedbackHandler
 from feedback_manager.observability import (
     FEEDBACK_FAILED,
@@ -30,6 +32,9 @@ from feedback_manager.routing import (
     by_source,
     by_target_type,
 )
+
+if TYPE_CHECKING:
+    from inspect import Signature
 
 
 def _event(**overrides: object) -> FeedbackEvent:
@@ -99,6 +104,92 @@ class TestRouting:
         router.add_rule(RoutingRule(predicate=by_source("human"), handlers=(handler,)))
 
         assert await router.route(_event()) == (handler,)
+
+    @pytest.mark.parametrize(
+        ("values", "message"),
+        [
+            ({"predicate": 42}, "predicate must be callable"),
+            ({"predicate": lambda: True}, "must accept one feedback event"),
+            ({"predicate": lambda event, required: True}, "must accept one feedback event"),
+            ({"handlers": {}}, "handlers must be a sequence"),
+            ({"handlers": ""}, "handlers must be a sequence"),
+            ({"handlers": [object()]}, "handlers must contain FeedbackHandler"),
+            ({"name": 1}, "name must be a string"),
+            ({"name": " padded "}, "name must be a non-empty string"),
+            ({"name": None}, "name is required"),
+        ],
+    )
+    def test_invalid_rules_fail_at_construction(self, values: dict[str, Any], message: str) -> None:
+        options: dict[str, Any] = {"predicate": by_source("human"), "handlers": (), **values}
+        with pytest.raises(FeedbackConfigurationError, match=message):
+            RoutingRule(**options)
+
+    def test_async_predicates_are_not_routing_predicates(self) -> None:
+        async def predicate(event: FeedbackEvent) -> bool:
+            return bool(event)
+
+        class AsyncPredicate:
+            __call__ = staticmethod(predicate)
+
+        for invalid in (predicate, AsyncPredicate()):
+            options: dict[str, Any] = {"predicate": invalid, "handlers": ()}
+            with pytest.raises(FeedbackConfigurationError, match="predicate must be synchronous"):
+                RoutingRule(**options)
+
+    @pytest.mark.parametrize("rules", [None, {}, [object()]])
+    def test_router_rules_must_be_a_sequence_of_rules(self, rules: Any) -> None:
+        with pytest.raises(FeedbackConfigurationError, match=r"^rules must "):
+            DefaultFeedbackRouterConfig(rules=rules)
+
+    async def test_rejected_add_rule_leaves_routing_unchanged(self) -> None:
+        class OpaquePredicate:
+            @property
+            def __signature__(self) -> Signature:
+                raise ValueError("signature unavailable")
+
+            def __call__(self, event: FeedbackEvent) -> bool:
+                return event.source == "human"
+
+        first, last = Handler("first"), Handler("last")
+        router = DefaultFeedbackRouter(
+            DefaultFeedbackRouterConfig(
+                rules=[RoutingRule(predicate=OpaquePredicate(), handlers=(first,))]
+            )
+        )
+        invalid: Any = object()
+        with pytest.raises(FeedbackConfigurationError, match="rule must be a RoutingRule"):
+            router.add_rule(invalid)
+        router.add_rule(
+            RoutingRule(predicate=lambda event: event.category == "correction", handlers=[last])
+        )
+        assert await router.route(_event()) == (first, last)
+
+    @pytest.mark.parametrize("result", ["yes", 1])
+    async def test_predicates_must_return_a_bool(self, result: Any) -> None:
+        router = DefaultFeedbackRouter(
+            DefaultFeedbackRouterConfig(
+                rules=[RoutingRule(predicate=lambda event: result, handlers=())]
+            )
+        )
+        with pytest.raises(FeedbackConfigurationError, match="predicate result must be a bool"):
+            await router.route(_event())
+
+    async def test_predicate_returning_a_coroutine_is_rejected_without_awaiting_it(self) -> None:
+        async def late_result() -> bool:
+            raise AssertionError("an asynchronous result is not a predicate")
+
+        def predicate(event: FeedbackEvent) -> Any:
+            return late_result()
+
+        rule = RoutingRule(predicate=predicate, handlers=())
+        router = DefaultFeedbackRouter(DefaultFeedbackRouterConfig(rules=[rule]))
+        with pytest.raises(FeedbackConfigurationError, match="predicate result must be a bool"):
+            await router.route(_event())
+
+    @pytest.mark.parametrize("handled", [None, "", "true", 0, 1])
+    def test_handler_results_require_boolean_handled(self, handled: Any) -> None:
+        with pytest.raises(FeedbackConfigurationError, match="handled must be a bool"):
+            FeedbackHandlerResult(handled=handled)
 
 
 class TestCorrelation:

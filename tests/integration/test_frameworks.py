@@ -208,6 +208,71 @@ class TestEveryAdapter:
 
 
 class TestHumanInTheLoopBridge:
+    @pytest.mark.parametrize("approved", [True, False])
+    @pytest.mark.parametrize(
+        ("source", "subtype", "payload"),
+        [
+            ("system", None, {"result": "not a prompt"}),
+            ("human", "human_input", {"prompt": "not a system request"}),
+            ("system", "prompt_trace", {"prompt": "merely logged"}),
+        ],
+    )
+    async def test_unrelated_records_cannot_be_resolved_as_human_input(
+        self, approved: bool, source: Any, subtype: str | None, payload: dict[str, str]
+    ) -> None:
+        manager = FeedbackManager()
+        bridge = CustomAgentAdapter().human_in_the_loop(manager)
+        unrelated = await manager.submit(
+            SubmitFeedbackRequest(
+                source=source,
+                category=FeedbackCategory.REQUEST_FOR_HUMAN,
+                feedback_type=subtype,
+                target=TARGET,
+                payload=payload,
+            )
+        )
+        with pytest.raises(FeedbackValidationError, match="not a human-input request"):
+            await bridge.resolve(
+                HumanResponseRequest(
+                    feedback_id=unrelated.feedback_id, response="yes", approved=approved
+                )
+            )
+        assert await manager.get(FeedbackIdRequest(feedback_id=unrelated.feedback_id)) == unrelated
+
+    async def test_custom_human_input_categories_remain_eligible(self) -> None:
+        manager = FeedbackManager()
+        bridge = CustomAgentAdapter().human_in_the_loop(manager)
+        pending = await bridge.request(
+            HumanInputRequest(target=TARGET, prompt="Review?", category="peer_review")
+        )
+        assert pending.feedback_type == "human_input"
+        resolved = await bridge.resolve(
+            HumanResponseRequest(feedback_id=pending.feedback_id, response="yes")
+        )
+        assert (resolved.status, resolved.category) == (FeedbackStatus.RESOLVED, "peer_review")
+
+    @pytest.mark.parametrize(
+        ("category", "payload"),
+        [
+            ("peer_review", {"prompt": "Review?"}),
+            ("request_for_human", {"prompt": "Review?", "hint": "old redactor"}),
+        ],
+    )
+    async def test_legacy_human_input_records_are_still_eligible(
+        self, category: str, payload: dict[str, str]
+    ) -> None:
+        manager = FeedbackManager()
+        bridge = CustomAgentAdapter().human_in_the_loop(manager)
+        pending = await manager.submit(
+            SubmitFeedbackRequest(
+                source="system", category=category, target=TARGET, payload=payload
+            )
+        )
+        answer = HumanResponseRequest(feedback_id=pending.feedback_id, response="yes")
+        resolved = await bridge.resolve(answer)
+        assert resolved.status is FeedbackStatus.RESOLVED
+        assert await bridge.resolve(answer) == resolved
+
     async def test_a_request_needs_an_interrupt_or_a_prompt(self) -> None:
         bridge = CustomAgentAdapter().human_in_the_loop(FeedbackManager())
 

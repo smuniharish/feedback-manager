@@ -6,6 +6,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from feedback_manager.core._validation import check_bool
+from feedback_manager.errors import FeedbackConfigurationError
+
 if TYPE_CHECKING:
     from feedback_manager.core.events import FeedbackEvent
 
@@ -22,6 +25,9 @@ class FeedbackHandlerResult:
 
     handled: bool
     detail: str | None = None
+
+    def __post_init__(self) -> None:
+        check_bool(self.handled, name="handled", error=FeedbackConfigurationError)
 
 
 class FeedbackHandler(ABC):

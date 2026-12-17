@@ -55,7 +55,7 @@ How feedback-manager addresses each one:
 | Feedback in many places | One immutable, typed event for corrections, approvals, tool failures, evaluator scores and interruptions, captured where they happen |
 | Detached from its subject | Every event carries its target and execution context, is correlated with related feedback, and links to [agxai](https://pypi.org/project/agxai/) provenance |
 | No owner for follow-up | Routing to your handlers, and an explicit lifecycle whose transitions are compare-and-set, so concurrent updates never overwrite each other |
-| Repeated mistakes | A learning engine turns scoped feedback into versioned lessons that only reach an agent after human review and explicit activation |
+| Repeated mistakes | Feedback Manager sends scoped feedback to LearnWeave, which synthesizes candidate knowledge and governs what approved, active knowledge agents can retrieve |
 
 feedback-manager doesn't run your agents or replace your tracing. Your
 framework keeps owning execution, LangSmith and OpenTelemetry keep showing what

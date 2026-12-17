@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from typing import Any
 
 import pytest
 
@@ -16,9 +17,16 @@ from feedback_manager import (
     FeedbackStatus,
     FeedbackTarget,
     SubmitFeedbackRequest,
+    TenantScopeRequest,
 )
-from feedback_manager.errors import FeedbackConfigurationError, FeedbackSubscriberError
+from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
+from feedback_manager.errors import (
+    FeedbackConfigurationError,
+    FeedbackSubscriberError,
+    FeedbackValidationError,
+)
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
+from feedback_manager.routing import DefaultFeedbackRouter, DefaultFeedbackRouterConfig
 
 
 async def _submit(
@@ -108,6 +116,41 @@ class TestStreams:
     def test_streams_need_a_running_event_loop(self, manager: FeedbackManager) -> None:
         with pytest.raises(FeedbackConfigurationError, match="running event loop"):
             manager.stream()
+
+    @pytest.mark.parametrize("query", [{}, "correction", 0, object()])
+    async def test_invalid_queries_leave_no_stream_or_delivery_side_effects(
+        self, target: FeedbackTarget, query: Any
+    ) -> None:
+        handled: list[FeedbackEvent] = []
+        published: list[FeedbackEvent] = []
+
+        class Handler(FeedbackHandler):
+            async def handle(self, feedback: FeedbackEvent) -> FeedbackHandlerResult:
+                handled.append(feedback)
+                return FeedbackHandlerResult(handled=False)
+
+        async def publish(feedback: FeedbackEvent) -> None:
+            published.append(feedback)
+
+        router = DefaultFeedbackRouter(DefaultFeedbackRouterConfig(default_handlers=[Handler()]))
+        manager = FeedbackManager(FeedbackManagerConfig(router=router))
+        manager.subscribe(publish)
+        tenant = manager.for_tenant(TenantScopeRequest(tenant_id="acme"))
+        for owner in (manager, tenant):
+            with pytest.raises(FeedbackValidationError, match="query must be a FeedbackQuery"):
+                owner.stream(query)
+        assert not manager._streams
+        assert await manager.query() == []
+        assert handled == published == []
+
+        async with manager.stream(None) as all_feedback, tenant.stream(FeedbackQuery()) as scoped:
+            event = await tenant.submit(
+                SubmitFeedbackRequest(source="human", category="rating", target=target)
+            )
+            await manager.aclose()
+            assert [item async for item in all_feedback] == [event]
+            assert [item async for item in scoped] == [event]
+        assert await manager.query() == handled == published == [event]
 
     async def test_events_published_after_opening_are_delivered(
         self, manager: FeedbackManager, target: FeedbackTarget

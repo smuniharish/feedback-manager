@@ -101,6 +101,10 @@ outputs, prompts, error messages and hidden reasoning are never recorded.
 When the graph is instrumented with agxai, the agxai run ID is the execution
 ID, so feedback, experiences and provenance line up.
 
+Attach the experience handler to the root invocation. It releases completed
+child callbacks while retaining tool outcomes and bounded duplicate history.
+It does not evict an active root when new runs exceed capture capacity.
+
 ## Learning, review and activation
 
 LearnWeave turns accumulated experiences into **candidates**. Its governance

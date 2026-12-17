@@ -39,6 +39,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from feedback_manager.contracts.changes import FeedbackChangeSource, ReadChangesRequest
 from feedback_manager.contracts.store import (
     FeedbackQuery,
     FeedbackStore,
@@ -58,7 +59,7 @@ from feedback_manager.errors import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
 
-__all__ = ["FeedbackStoreContract"]
+__all__ = ["FeedbackChangeSourceContract", "FeedbackStoreContract"]
 
 _EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -301,5 +302,43 @@ class FeedbackStoreContract(_Contract[FeedbackStore]):
                 expected = expected[: query.limit]
                 found = list(await store.query(query))
                 _check(found == expected, f"{query!r} returned {found!r}, expected {expected!r}")
+
+        self._run(scenario)
+
+
+class FeedbackChangeSourceContract(FeedbackStoreContract):
+    """Certify a store with a durable feed, in addition to the basic store tests."""
+
+    def test_change_feed_replays_ordered_committed_snapshots(self) -> None:
+        """Page across creates and transitions; failed writes must not advance the cursor."""
+
+        async def scenario(store: FeedbackStore) -> None:
+            if not isinstance(store, FeedbackChangeSource):
+                raise AssertionError("make_store must return a FeedbackChangeSource")
+            first = await store.create(_feedback())
+            second = await store.create(_feedback())
+            changed = await store.transition(
+                TransitionFeedbackRequest(
+                    feedback_id=first.feedback_id,
+                    expected=first.status,
+                    status=FeedbackStatus.ACKNOWLEDGED,
+                )
+            )
+            beginning = ReadChangesRequest(limit=2)
+            page = await store.read_changes(beginning)
+            _check(page.events == (first, second), "changes must be in commit order")
+            _check(page.has_more and page.cursor is not None, "page must have a continuation")
+            continuation = ReadChangesRequest(after=page.cursor, limit=2)
+            tail = await store.read_changes(continuation)
+            _check(tail.events == (changed,) and not tail.has_more, "missing final transition")
+            _check(tail.cursor != page.cursor, "cursor did not advance")
+            await _raises(FeedbackStoreError, store.create(first), "duplicate write must fail")
+            empty = await store.read_changes(ReadChangesRequest(after=tail.cursor))
+            _check(
+                not empty.events and empty.cursor == tail.cursor and not empty.has_more,
+                "failed writes must not change the feed or advance its cursor",
+            )
+            _check(await store.read_changes(beginning) == page, "the first page must replay")
+            _check(await store.read_changes(continuation) == tail, "the tail page must replay")
 
         self._run(scenario)

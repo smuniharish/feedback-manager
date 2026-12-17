@@ -54,7 +54,14 @@ class FeedbackLifecyclePolicy(ABC):
 
 
 class FeedbackRedactionPolicy(ABC):
-    """Removes or masks sensitive data before feedback is correlated and stored."""
+    """Removes or masks sensitive content before feedback is correlated and stored.
+
+    Redact the payload or metadata on the event, target, or execution
+    context. Preserve the target and execution identifiers, all other event
+    fields (including idempotency, correlation and provenance), and whether
+    an execution context is present. A policy that changes any protected
+    field raises `FeedbackConfigurationError` at submission.
+    """
 
     @abstractmethod
     def redact(self, feedback: FeedbackEvent) -> FeedbackEvent:

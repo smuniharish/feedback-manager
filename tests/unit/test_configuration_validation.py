@@ -105,7 +105,10 @@ async def test_context_injectors_require_a_learnweave_config() -> None:
 def test_requests_reject_invalid_options() -> None:
     with pytest.raises(FeedbackValidationError, match="on_error must be callable"):
         RunStageRequest(stage=FeedbackStage.HANDLER, operation=_noop, on_error=3)  # type: ignore[arg-type]
-    with pytest.raises(FeedbackValidationError, match="tenant_id must not be blank"):
+    with pytest.raises(
+        FeedbackValidationError,
+        match=r"^tenant_id must be a non-empty string without surrounding whitespace$",
+    ):
         TenantFeedbackManager(FeedbackManager(), " ")
 
 

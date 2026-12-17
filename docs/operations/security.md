@@ -39,9 +39,9 @@ handlers.
 
 ## Redact before anything else sees it
 
-A `FeedbackRedactionPolicy` runs first in `submit`, before correlation,
-provenance, storage, publication, and routing, so nothing downstream ever sees
-the unredacted event:
+A `FeedbackRedactionPolicy` runs for new submissions before correlation,
+provenance, storage writes, publication, and routing. A retry that finds an
+existing idempotency key returns the stored record without applying redaction again:
 
 ```python
 from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackManagerConfig
@@ -61,8 +61,18 @@ class DropContactDetails(FeedbackRedactionPolicy):
 manager = FeedbackManager(FeedbackManagerConfig(redaction_policy=DropContactDetails()))
 ```
 
-If the policy fails, `submit` raises `FeedbackValidationError` and nothing is
-stored: unredacted data is never an acceptable fallback.
+Redact the event payload or metadata on the event, target, or execution
+context. Keep the `prompt` key on legacy human-input requests that have no
+`human_input` subtype; its value can be masked. A policy must preserve
+feedback ID, idempotency key, source, category
+and subtype, target type and ID, execution context presence and identifiers
+(including tenant, run and interrupt), correlation and provenance, and
+manager-owned status, resolution, and timestamps.
+
+`submit` rejects a redaction policy that returns the wrong type or changes a
+protected field with `FeedbackConfigurationError`. A policy exception that
+isn't already a package error raises `FeedbackValidationError`. In neither
+case is the event stored or routed.
 
 Identifiers, such as target IDs, idempotency keys, and execution context IDs,
 are not redacted and appear in logs and observability events. Keep personal

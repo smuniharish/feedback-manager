@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | `FeedbackManager(learning=..., learning_engine=..., learning_job_store=..., learning_scope_resolver=..., learning_change_source=..., require_durable_learning=...)` | `FeedbackManager(FeedbackManagerConfig(...))` without learning arguments, plus `manager.subscribe(LearnWeaveFeedbackBridge(LearnWeaveFeedbackBridgeConfig(learnweave=..., scope_resolver=...)))`, or a worker running `bridge.sync_changes(SyncChangesRequest(...))` |
   | `LearningEngine`, `BackgroundLearner`, learners, signals, patterns, synthesis, validation and confidence | `learnweave.LearnWeave`: `learning.run`, `knowledge.list`, `governance.review` |
   | `ArtifactRepository`, `LearningJobStore` and their memory, SQLite and PostgreSQL implementations | LearnWeave storage, `LearnWeaveConfig(storage=StorageConfig(path=...))`; the change-feed cursor replaces job checkpoints |
-  | Artifact review and activation (`CANDIDATE` ? `ACTIVE`) | `learnweave.governance.review(ReviewKnowledgeRequest(...))` with `ReviewDecision.APPROVE` or `REJECT` |
+  | Artifact review and activation (`CANDIDATE` → `ACTIVE`) | `learnweave.governance.review(ReviewKnowledgeRequest(...))` with `ReviewDecision.APPROVE` or `REJECT` |
   | `learning_scope_resolver` function, `FunctionScopeResolver` | `feedback_manager.learning.ScopeResolver` ABC, or `ContextScopeResolver(ContextScopeResolverConfig(namespace=...))` |
   | `ExperienceRecorder`, `ExperiencePurger`, assessment repositories and payload stores, `LegacyReassessment` | LearnWeave experiences; the bridge records feedback and `ExperienceCallbackHandler` records LangChain and LangGraph runs |
   | `ExperienceCallbackHandler(recorder, scope, *, max_executions=)` | `ExperienceCallbackHandler(ExperienceCallbackConfig(learnweave=..., scope=..., max_executions=, principal=))` with a `learnweave.Scope` |
@@ -92,6 +92,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   underlying message.
 - `AgxaiRuntimeConfig.plugins` also accepts `agxai.PluginRegistration`, so
   plugins can be registered under a chosen name.
+
+### Fixed
+
+- Global and tenant streams reject invalid queries before registering a stream.
+  Direct tenant facade construction applies the same identifier rules as
+  `TenantScopeRequest`.
+- Redaction may change payload and metadata, not event identity, execution
+  identifiers, or manager-owned fields. Contract violations are rejected
+  before the event is written or routed.
+- LangChain and LangGraph experience capture releases completed child runs
+  during the root run, bounds duplicate-callback history, and handles
+  overlapping root terminal callbacks without recording twice.
+- Routing rules and router mutations reject invalid collaborators.
+  Failure policies require a mapping, handler results require a boolean,
+  and human-in-the-loop resolution rejects non-request records.
+- Both change-feed request types accept only integer limits from 1 to 1,000.
+  The testing kit includes ordered pagination, replay, and failed-write checks
+  for stores implementing `FeedbackChangeSource`.
 
 ### Added
 

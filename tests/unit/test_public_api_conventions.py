@@ -13,7 +13,8 @@ The public API is:
 A callable violates the convention when it takes more than one parameter
 (``self`` and ``cls`` aside), or when its single parameter is a scalar such as
 ``str``, ``Optional[str]``, ``Annotated[str, ...]`` or ``datetime.datetime``
-where a request object belongs.
+where a request object belongs. A union with any scalar member also violates
+the convention unless that specific call form is deprecated.
 
 Structural exemptions follow contracts the package does not control:
 
@@ -109,6 +110,9 @@ class Exemption:
 
 
 EXEMPTIONS: dict[str, Exemption] = {
+    "api.manager.FeedbackManager.for_tenant": Exemption(
+        Kind.DEPRECATED, f"accepts a legacy tenant string; removed in {REMOVAL_VERSION}"
+    ),
     "policies.retention.RetentionPolicy.is_expired": Exemption(
         Kind.DEPRECATED, f"keeps the 0.3 `now=` keyword until {REMOVAL_VERSION}"
     ),
@@ -226,12 +230,6 @@ def _is_scalar_name(node: ast.expr) -> bool:
     )
 
 
-def _union_members(node: ast.expr) -> list[ast.expr]:
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return [*_union_members(node.left), *_union_members(node.right)]
-    return [node]
-
-
 def _is_scalar(annotation: ast.expr | None) -> bool:
     """Whether ``annotation`` describes a scalar, possibly optional or annotated."""
     if annotation is None:
@@ -250,22 +248,11 @@ def _is_scalar(annotation: ast.expr | None) -> bool:
         if wrapper == "Literal":
             return True
         if wrapper in {"Optional", "Union"}:
-            return _all_scalar(arguments)
+            return any(_is_scalar(member) for member in arguments)
         return False
-    if isinstance(annotation, ast.BinOp):
-        return _all_scalar(_union_members(annotation))
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return _is_scalar(annotation.left) or _is_scalar(annotation.right)
     return _is_scalar_name(annotation)
-
-
-def _all_scalar(members: list[ast.expr]) -> bool:
-    named = [member for member in members if not _is_none(member)]
-    return bool(named) and all(_is_scalar(member) for member in named)
-
-
-def _is_none(node: ast.expr) -> bool:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        node = ast.parse(node.value, mode="eval").body
-    return isinstance(node, ast.Constant) and node.value is None
 
 
 def _check(callable_: PublicCallable, shims: Mapping[str, str]) -> Violation | None:
@@ -508,6 +495,8 @@ def unexported(name: str, retries: int) -> None: ...
 
 def with_legacy(request: "Request", legacy: bool) -> None: ...
 
+def legacy_parameter(legacy_options: "Request | str") -> None: ...
+
 def with_catch_all(request: "Request", **legacy: object) -> None: ...
 
 class Client:
@@ -535,6 +524,7 @@ def test_noncompliant_apis_are_detected() -> None:
         "lookup": "takes the bare scalar parameter 'key'",
         "unexported": "takes 2 parameters (name, retries)",
         "with_legacy": "takes 2 parameters (request, legacy)",
+        "legacy_parameter": "takes the bare scalar parameter 'legacy_options'",
         "with_catch_all": "takes 2 parameters (request, legacy)",
         "Client.__init__": "takes 2 parameters (host, port)",
         "Hidden.get": "takes the bare scalar parameter 'key'",
@@ -648,9 +638,14 @@ class Handler(BaseCallbackHandler):
         ("FeedbackQuery", False),
         ("FeedbackQuery | None", False),
         ("Optional[FeedbackQuery]", False),
-        ("Union[FeedbackQuery, str]", False),
+        ("Union[FeedbackQuery, str]", True),
+        ("TenantScopeRequest | str", True),
+        ("typing.Union[FeedbackQuery, builtins.str]", True),
+        ("typing.Annotated[typing.Optional[FeedbackQuery | uuid.UUID], 'doc']", True),
+        ("typing.Union[FeedbackQuery, OtherRequest, None]", False),
+        ("Mapping[str, Any] | list[bytes]", False),
         ("Annotated[FeedbackQuery, 'doc']", False),
-        ("'TenantScopeRequest | str'", False),
+        ("'TenantScopeRequest | str'", True),
         ("RunStageRequest[T]", False),
         ("Mapping[str, Any]", False),
         ("list[str]", False),
