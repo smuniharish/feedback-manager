@@ -68,11 +68,12 @@ RetrieveKnowledgeRequest(
   Compute it on the host from authenticated identity, never from model output.
 - **Context `actor` is required** for knowledge learned from preferences:
   its applicability condition is `actor == agent_id`. Without it the item is
-  excluded with `UNKNOWN_APPLICABILITY`; with another actor, `NOT_APPLICABLE`.
+  excluded with `UNKNOWN_APPLICABILITY`, and `result.warnings` names the
+  missing attribute; with another actor, `NOT_APPLICABLE`.
   Add other context attributes your knowledge conditions on.
 - **Query** is matched against claim text by the default offline index, which
   behaves lexically: a query sharing no words with the claim returns nothing,
-  with no exclusion. Use the user's task text, or configure a semantic
+  with a `retrieval lexical_only` warning and no exclusion. Use the user's task text, or configure a semantic
   `Components(retrieval_engine=...)`.
 
 ## Consumer policy

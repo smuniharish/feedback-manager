@@ -97,7 +97,8 @@ class FeedbackMapping(BaseModel):
     """The experience a piece of feedback maps to, or why it maps to none.
 
     A ``RETRACT`` mapping carries the experience recorded for the feedback
-    earlier, so the bridge can identify it.
+    earlier, so the bridge can identify it. Every experience needs an
+    ``external_id`` so that replays are idempotent and retraction can find it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -113,6 +114,8 @@ class FeedbackMapping(BaseModel):
                 raise ValueError("an ignored mapping requires a reason and no experience")
         elif self.experience is None:
             raise ValueError(f"a {self.disposition.value} mapping requires an experience")
+        elif self.experience.external_id is None:
+            raise ValueError(f"a {self.disposition.value} mapping requires an external_id")
         return self
 
 

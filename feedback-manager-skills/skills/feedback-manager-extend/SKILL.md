@@ -43,7 +43,8 @@ Handlers, routers, policies, subscribers, sinks, observers, and the bridge's
 extension points are covered in
 [references/components.md](references/components.md). LearnWeave's own
 storage, retrieval engine, and access policy are LearnWeave components,
-injected with `learnweave.Components`.
+injected with `learnweave.Components`; write and contract-test them with the
+learnweave-extend skill (`npx skills add smuniharish/learnweave`).
 
 ## Workflow: a storage backend
 

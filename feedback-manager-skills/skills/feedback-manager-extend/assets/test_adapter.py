@@ -33,7 +33,7 @@ from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBr
 from adapter_template import Pause, Resume, RunInfo, ToyAdapter  # Replace.
 
 RUN = RunInfo(session_id="session-1", run_id="run-1", agent_name="planner", step="plan")
-LESSON = "Check opening hours before booking."
+LESSON = "Check opening hours before booking"
 SCOPE = Scope(tenant_id="tenant", namespace="trips:agent:planner")
 REQUEST = RetrieveKnowledgeRequest(
     scope=SCOPE, query="booking opening hours", context={"actor": "planner"}

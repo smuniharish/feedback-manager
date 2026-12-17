@@ -115,7 +115,7 @@ preferences on five runs make one candidate; a single correction does not.
 Critical categories (`safety`, `failure`) may be meaningful once.
 
 The resulting claim is templated, for example
-`Actor support-bot prefers Cite the policy. (5 of 5 preference statements).`,
+`Actor support-bot prefers "Cite the policy" (5 of 5 preference statements).`,
 with the applicability condition `actor == support-bot`.
 
 ## Governance policy
@@ -186,12 +186,12 @@ retraction: the bridge deletes the experience with
 knowledge from `ACTIVE` back to `PENDING_REVIEW`, so it is no longer
 retrieved.
 
-Known LearnWeave 0.1 behavior: the withdrawn artifact keeps its old claim
-text and its evidence strength drops to 0, and later learning runs do not
-re-derive it from the remaining experiences, so re-approval fails with
-`GovernanceError`. Plan to reject the stranded artifact and let a new
-candidate form from fresh evidence. Re-syncing already-retracted feedback
-returns `IGNORED` with "no experience is recorded for it".
+LearnWeave rebuilds the withdrawn knowledge from the surviving experiences
+in the same deletion: its claim, evidence, and confidence are current (for
+example "5 of 5" instead of "6 of 6"), and a reviewer can approve it again
+immediately. Knowledge with no surviving support is retired. Re-syncing
+already-retracted feedback returns `IGNORED` with "no experience is recorded
+for it".
 
 ## Custom mappers and resolvers
 

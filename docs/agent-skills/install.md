@@ -101,7 +101,7 @@ test the skills, so you can leave them out.
     PASS  Python 3.12.16 (<3.15,>=3.12 required)
     PASS  feedback-manager 0.4.0
     PASS  agxai 2.0.2 (<3,>=2.0.2 required)
-    PASS  learnweave 0.1.0 (<0.2,>=0.1.0 required)
+    PASS  learnweave 0.2.1 (<0.3,>=0.2.1 required)
     PASS  pydantic 2.14.4 (<3,>=2.14.4 required)
     PASS  pydantic-core 2.50.5 (<3,>=2.50.5 required)
     PASS  structlog 26.1.0 (<27,>=26.1.0 required)

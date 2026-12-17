@@ -131,6 +131,11 @@ class TestFeedbackMapping:
         with pytest.raises(ValidationError):
             FeedbackMapping(disposition=LearningDisposition.LEARN)
 
+    async def test_experiences_require_an_external_id(self) -> None:
+        experience = _experience(_map(await _event())).model_copy(update={"external_id": None})
+        with pytest.raises(ValidationError, match="requires an external_id"):
+            FeedbackMapping(disposition=LearningDisposition.RETRACT, experience=experience)
+
 
 class TestDefaultFeedbackExperienceMapper:
     async def test_feedback_for_another_tenant_is_rejected(self) -> None:

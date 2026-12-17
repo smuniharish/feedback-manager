@@ -253,7 +253,7 @@ and [bring your own components](https://feedback-manager.readthedocs.io/en/lates
 
 ## Benchmarks
 
-Submitting feedback takes about 0.2 ms at the median, and about 1 ms with a
+Submitting feedback takes about 0.1 ms at the median, and under 1 ms with a
 subscribed LearnWeave bridge, on the reference machine. See
 [Benchmarks](https://feedback-manager.readthedocs.io/en/latest/benchmarks/) for
 every scenario, the methodology and the command to reproduce them.

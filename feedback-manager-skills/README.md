@@ -21,6 +21,10 @@ The [`skills.sh.json`](../skills.sh.json) file at the repository root points
 the `skills` CLI at this directory. Other installation options are in the
 [documentation](https://feedback-manager.readthedocs.io/en/latest/agent-skills/).
 
+LearnWeave publishes its own `learnweave` and `learnweave-extend` skills for
+LearnWeave on its own; install them alongside these with
+`npx skills add smuniharish/learnweave`.
+
 ## Layout
 
 Each skill directory has the same shape:

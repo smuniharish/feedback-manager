@@ -110,6 +110,13 @@ own Agent Skills. Install them only if your application uses agxai directly:
 `npx skills add smuniharish/agxai` adds `agxai`, for adding agxai to an
 application, and `agxai-extend`, for writing instrumentors and stores.
 
+[LearnWeave](https://learnweave.readthedocs.io/en/latest/agent-skills/)
+publishes `learnweave`, for using LearnWeave on its own, and
+`learnweave-extend`, for writing pattern detectors, repositories, access
+policies, event sinks, and model providers. Install them with
+`npx skills add smuniharish/learnweave` when you work with LearnWeave beyond
+the bridge, for example its governance policies or a custom repository.
+
 ## Use them
 
 Once installed, describe the task. The agent loads a skill when the task

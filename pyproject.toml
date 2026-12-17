@@ -37,7 +37,7 @@ classifiers = [
 ]
 dependencies = [
     "agxai>=2.0.2,<3",
-    "learnweave>=0.1.0,<0.2",
+    "learnweave>=0.2.1,<0.3",
     "pydantic>=2.14.4,<3",
     "pydantic-core>=2.50.5,<3",
     "structlog>=26.1.0,<27",
@@ -90,7 +90,7 @@ source-include = [
 [dependency-groups]
 test = [
     "feedback-manager[langchain]",
-    "hypothesis>=6.177.0",
+    "hypothesis>=6.177.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",

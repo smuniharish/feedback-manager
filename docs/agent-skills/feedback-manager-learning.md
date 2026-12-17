@@ -87,7 +87,7 @@ pieces of feedback to reviewed knowledge that reaches only the right agent and
 tenant, and back out again when feedback is rejected:
 
 ```text
-PASS  learnweave is installed (0.1.0)
+PASS  learnweave is installed (0.2.1)
 PASS  accepted feedback becomes LearnWeave experiences (ingested)
 PASS  redelivered feedback is a duplicate
 PASS  feedback without a tenant is quarantined

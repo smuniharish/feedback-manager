@@ -42,7 +42,7 @@ Custom Python agents need no extra: use
 | Package | Version | Why |
 |---|---|---|
 | [`agxai`](https://pypi.org/project/agxai/) | `>=2.0.2,<3` | Provenance records that feedback can link to. |
-| [`learnweave`](https://pypi.org/project/learnweave/) | `>=0.1.0,<0.2` | Learning from feedback and execution experiences. |
+| [`learnweave`](https://pypi.org/project/learnweave/) | `>=0.2.1,<0.3` | Learning from feedback and execution experiences. |
 | [`pydantic`](https://pypi.org/project/pydantic/) | `>=2.14.4,<3` | Validated, immutable domain models. |
 | [`structlog`](https://pypi.org/project/structlog/) | `>=26.1.0,<27` | Structured log records for the default observability sink. |
 

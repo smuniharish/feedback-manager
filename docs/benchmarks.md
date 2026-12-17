@@ -14,12 +14,12 @@ workflow.
 
 | Scenario | p50 ms | p95 ms | p99 ms | Peak memory |
 | --- | ---: | ---: | ---: | ---: |
-| `submit`: no subscribers | 0.18 | 0.35 | 0.47 | 3.5 MiB |
-| `submit+learnweave`: with `LearnWeaveFeedbackBridge` subscribed | 1.04 | 1.76 | 2.20 | 8.3 MiB |
-| `lifecycle`: acknowledge, handle, resolve | 0.19 | 0.39 | 0.59 | 1.4 MiB |
-| `retrieve`: `TextContextInjector` over LearnWeave | 39.7 | 85.4 | 140.9 | 1.1 MiB |
+| `submit`: no subscribers | 0.12 | 0.22 | 0.39 | 3.5 MiB |
+| `submit+learnweave`: with `LearnWeaveFeedbackBridge` subscribed | 0.77 | 1.16 | 1.75 | 8.4 MiB |
+| `lifecycle`: acknowledge, handle, resolve | 0.14 | 0.21 | 0.29 | 1.4 MiB |
+| `retrieve`: `TextContextInjector` over LearnWeave | 19.0 | 36.4 | 52.1 | 0.9 MiB |
 
-- **Recording feedback costs about 0.2 ms at p50.** Validation, correlation,
+- **Recording feedback costs about 0.1 ms at p50.** Validation, correlation,
   storage, publication and routing all happen inside that call.
 - **The subscribed bridge adds under 1 ms per submission.** That time is the
   LearnWeave ingest of one experience, inline in `submit`. To keep it off the
@@ -40,7 +40,7 @@ workflow.
 | CPU | Intel Core Ultra 7 265HX |
 | OS | Windows 11 |
 | Python | 3.12.16 |
-| Packages | feedback-manager 0.4.0, learnweave 0.1.0, agxai 2.0.2, pydantic 2.14.4 |
+| Packages | feedback-manager 0.4.0, learnweave 0.2.1, agxai 2.0.2, pydantic 2.14.4 |
 
 Timings are taken with `tracemalloc` running, which slows every scenario by a
 similar amount. Compare scenarios with each other, not with numbers from

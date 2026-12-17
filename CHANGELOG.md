@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - agxai 2.0.2 is required. Its runtime takes an `XAIConfig`, provider
   registration takes one argument and provenance stores take a
   `RecordLookup`; `create_agxai_runtime` and `AgxaiProvenanceProvider` follow.
+- A `FeedbackMapping` that learns or retracts must carry
+  `experience.external_id`, so a retraction can name the experience it
+  withdraws.
 
 ### Added
 
@@ -52,12 +55,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DefaultFeedbackExperienceMapper`, and `FeedbackLearningError`.
 - Example 15, durable learning from a SQLite change journal that resumes from a
   cursor and replays idempotently; it also drives the container smoke test.
+- Rejecting or withdrawing feedback retracts its experience by external
+  reference. LearnWeave rebuilds the affected knowledge from the experiences
+  that remain, so it can be reviewed and approved again.
 
 ### Dependencies
 
+- learnweave 0.2.1 or later (below 0.3) is required: 0.2.0 adds deletion by
+  external reference, and 0.2.1 makes experience digests independent of
+  `PYTHONHASHSEED`, so replaying feedback in a new process reports
+  `duplicate` rather than `conflict`.
 - Upgraded to the latest releases: agxai 2.0.2, pydantic 2.14.4, pydantic-core
   2.50.5, structlog 26.1.0, langchain-core 1.9.5, langgraph 1.3.4 and
-  OpenTelemetry 1.46.1, plus the development tools. resourcera and
+  OpenTelemetry 1.46.1, plus the development tools (hypothesis 6.177.1). resourcera and
   retrievalloom are no longer direct dependencies.
 - The diagram renderer pins Mermaid CLI 12.2.0 and documents rendering with
   Microsoft Edge.

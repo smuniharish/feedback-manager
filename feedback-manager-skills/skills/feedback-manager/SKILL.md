@@ -13,7 +13,7 @@ description: >-
   (use feedback-manager-extend), or to build a tracing platform, an evaluation
   framework, or a UI.
 license: Apache-2.0
-compatibility: Python 3.12–3.14 with feedback-manager 0.4.x from PyPI, which brings agxai 2.x and LearnWeave 0.1.x; the LangChain and LangGraph adapter needs the feedback-manager[langchain] extra. scripts/verify_setup.py runs offline in the project's Python environment.
+compatibility: Python 3.12–3.14 with feedback-manager 0.4.x from PyPI, which brings agxai 2.x and LearnWeave 0.2.x; the LangChain and LangGraph adapter needs the feedback-manager[langchain] extra. scripts/verify_setup.py runs offline in the project's Python environment.
 metadata:
   version: "0.4.0"
   documentation: "https://feedback-manager.readthedocs.io"
@@ -170,6 +170,8 @@ Common causes:
   at runtime. FeedbackManager itself never learns.
 - feedback-manager-extend: write and certify your own store, change feed,
   adapter, learning scope resolver, or agxai component.
+- learnweave and learnweave-extend (`npx skills add smuniharish/learnweave`):
+  LearnWeave itself, without feedback-manager.
 
 ## References
 

@@ -24,7 +24,7 @@ from typing import Any
 
 TENANT = "verify-tenant"
 AGENT = "verify-agent"
-LESSON = "Validate tool results before acting."
+LESSON = "Validate tool results before acting"
 QUERY = "validate tool results"
 
 

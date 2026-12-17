@@ -11,10 +11,11 @@ description: >-
   when no knowledge is learned, knowledge never becomes active, retrieval
   returns nothing, or feedback is quarantined. Do not use it to fine-tune or
   train models, to capture or route feedback (use feedback-manager), or to
-  write a new store, scope resolver, or adapter (use feedback-manager-extend).
+  write a new store, scope resolver, or adapter (use feedback-manager-extend),
+  or for LearnWeave on its own (use learnweave or learnweave-extend).
 license: Apache-2.0
 compatibility: >-
-  Python 3.12–3.14 with feedback-manager 0.4.x and learnweave 0.1.x (a core
+  Python 3.12–3.14 with feedback-manager 0.4.x and learnweave 0.2.x (a core
   dependency). ExperienceCallbackHandler needs the langchain extra; tracing
   needs the otel extra. scripts/verify_learning.py runs offline in memory.
 metadata:
@@ -179,18 +180,28 @@ context, and empty results; and
 ## Gotchas
 
 - Retrieval without `context={"actor": agent_id}` excludes preference
-  knowledge as `UNKNOWN_APPLICABILITY`.
+  knowledge as `UNKNOWN_APPLICABILITY`; `result.warnings` names the missing
+  attribute.
 - The default offline index matches words: a query sharing no words with the
-  claim returns nothing and reports no exclusion.
+  claim returns nothing, with a `retrieval lexical_only` warning.
 - Re-delivered feedback returns `DUPLICATE`; that is idempotency working.
 - Rejecting one supporting feedback item returns its knowledge to
-  `PENDING_REVIEW` with zero evidence, and LearnWeave 0.1 does not re-derive
-  it from the remaining evidence; reject it and let fresh evidence form a new
-  candidate.
+  `PENDING_REVIEW`, rebuilt from the remaining evidence ("5 of 5" instead of
+  "6 of 6"). Review it again to reactivate it.
 - Re-syncing already-retracted feedback returns `IGNORED` ("no experience is
   recorded for it").
 - Knowledge for agent `support-bot` is not retrieved for another agent or
   tenant. That is isolation working.
+
+## Related skills
+
+- feedback-manager: capture, correlate, and resolve the feedback the bridge
+  learns from.
+- feedback-manager-extend: write a scope resolver, mapper, change feed, or
+  adapter.
+- learnweave and learnweave-extend (`npx skills add smuniharish/learnweave`):
+  LearnWeave governance, storage, deletion, and custom detectors,
+  repositories, access policies, and event sinks.
 
 ## Files
 

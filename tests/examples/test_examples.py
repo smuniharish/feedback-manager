@@ -32,8 +32,8 @@ SELF_CONTAINED = {
     "09_override_defaults.py": "lifecycle_policy:   assign a reviewer before resolving",
     "10_full_matrix_feedback.py": "Distinct combinations stored: 1560 of 1560",
     "sqlite_feedback_store.py": "After reopening: resolved, resolution={'reviewed': True}",
-    "13_basic_learning.py": "prefers Cite the refund policy section in every answer.",
-    "14_custom_agent.py": "prefers Retry search once before asking a person.",
+    "13_basic_learning.py": 'prefers "Cite the refund policy section in every answer"',
+    "14_custom_agent.py": 'prefers "Retry search once before asking a person"',
     "15_durable_learning.py": "Replay after restart: {'duplicate': 5}",
 }
 

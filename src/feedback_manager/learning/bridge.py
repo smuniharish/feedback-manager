@@ -20,10 +20,10 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from learnweave import LearnWeaveError, Scope
-from learnweave.core.models import stable_id
 from learnweave.experiences import (
     DeleteExperiencesRequest,
     DeletionReason,
+    ExternalReference,
     IngestExperiencesRequest,
     IngestStatus,
 )
@@ -275,14 +275,15 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
     async def _retract(
         self, feedback: FeedbackEvent, scope: Scope, experience: ExperienceInput, reason: str
     ) -> FeedbackSyncResult:
-        experience_id = stable_id(
-            "exp", scope.key, experience.provenance.source_id, experience.external_id
+        assert experience.external_id is not None  # FeedbackMapping requires it.
+        reference = ExternalReference(
+            source_id=experience.provenance.source_id, external_id=experience.external_id
         )
         result = await self._call(
             self.learnweave.experiences.delete(
                 DeleteExperiencesRequest(
                     scope=scope,
-                    experience_ids=frozenset({experience_id}),
+                    external_refs=frozenset({reference}),
                     reason=DeletionReason.INCORRECT_DATA,
                     principal=self.principal,
                 )
@@ -295,6 +296,7 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
                 scope=scope,
                 reason=f"{reason}; no experience is recorded for it",
             )
+        experience_id = result.deleted[0]
         _logger.info(
             "learning experience retracted",
             feedback_id=str(feedback.feedback_id),

@@ -58,7 +58,7 @@ pytestmark = pytest.mark.asyncio
 TENANT = "acme"
 AGENT = "support-bot"
 NAMESPACE = "support"
-LESSON = "Cite the refund policy section in every refund answer."
+LESSON = "Cite the refund policy section in every refund answer"
 QUERY = "refund answer policy"
 
 # Replace: your configuration. LearnWeave's default policy wants evidence

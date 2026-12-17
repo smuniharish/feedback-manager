@@ -80,15 +80,10 @@ authenticated reviewers instead.
 
 **Withdrawal retracts.** When feedback is rejected, cancelled or expired, the
 bridge deletes the experience recorded for it, and LearnWeave returns any
-knowledge derived from it to review. A rejected human-in-the-loop *decision*
-is different: the person's "no" is itself the signal and is kept.
-
-!!! warning "LearnWeave 0.1.0: retracted evidence strands knowledge"
-    After a retraction, LearnWeave 0.1.0 returns the derived knowledge to
-    review with no remaining evidence and does not re-derive it from the
-    experiences that are left, so approving it again fails. Reject the
-    stranded knowledge; the next learning run forms a fresh candidate from the
-    remaining evidence.
+knowledge derived from it to review, rebuilt from the experiences that remain:
+the reviewer sees the current claim and evidence and can approve it again. A
+rejected human-in-the-loop *decision* is different: the person's "no" is
+itself the signal and is kept.
 
 **At least once, idempotent.** Each feedback ID maps to one stable experience
 identity, so re-delivery is reported as `DUPLICATE`, and different content for
