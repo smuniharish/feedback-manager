@@ -38,6 +38,7 @@ from feedback_manager.contracts import (
     FeedbackLifecyclePolicy,
     FeedbackRedactionPolicy,
     FeedbackRouter,
+    ProvenanceProvider,
 )
 from feedback_manager.contracts.store import GetFeedbackRequest, TransitionFeedbackRequest
 from feedback_manager.core.provenance import FeedbackProvenanceReference
@@ -58,6 +59,17 @@ if TYPE_CHECKING:
     from feedback_manager.contracts.policy import AuthorizeTransitionRequest
     from feedback_manager.core import JsonObject
     from tests.conftest import RecordingSink
+
+# Redaction results missing a field: (event field, nested attribute or None).
+_ABSENT_REDACTION_FIELDS: dict[str, tuple[str, str | None]] = {
+    "missing_source": ("source", None),
+    "missing_target": ("target", None),
+    "missing_target_id": ("target", "id"),
+    "missing_target_metadata": ("target", "metadata"),
+    "missing_context_unscoped": ("execution_context", None),
+    "missing_context_scoped": ("execution_context", None),
+    "missing_context_tenant": ("execution_context", "tenant_id"),
+}
 
 
 class Recorder(FeedbackHandler):
@@ -356,7 +368,7 @@ class TestSubmit:
             "target.metadata",
             "execution_context.metadata",
             "construct",
-            "missing_source",
+            *_ABSENT_REDACTION_FIELDS,
         ],
     )
     async def test_invalid_redaction_never_enters_delivery(
@@ -369,10 +381,17 @@ class TestSubmit:
                 root, _, nested = field.partition(".")
                 if field == "construct":
                     return FeedbackEvent.model_construct(**(vars(feedback) | {"payload": secret}))
-                if field == "missing_source":
-                    fields = vars(feedback).copy()
-                    del fields["source"]
-                    return FeedbackEvent.model_construct(**fields)
+                if field in _ABSENT_REDACTION_FIELDS:
+                    # model_construct fills defaults, so drop the attribute afterwards.
+                    name, attribute = _ABSENT_REDACTION_FIELDS[field]
+                    event = FeedbackEvent.model_construct(**vars(feedback))
+                    if attribute is None:
+                        del event.__dict__[name]
+                        return event
+                    model = getattr(feedback, name)
+                    partial = type(model).model_construct(**vars(model))
+                    del partial.__dict__[attribute]
+                    return event.model_copy(update={name: partial})
                 if nested:
                     model = getattr(feedback, root)
                     return feedback.model_copy(
@@ -383,6 +402,7 @@ class TestSubmit:
         written: list[FeedbackEvent] = []
         routed: list[FeedbackEvent] = []
         published: list[FeedbackEvent] = []
+        resolved: list[FeedbackEvent] = []
 
         class Store(InMemoryFeedbackStore):
             async def create(self, feedback: FeedbackEvent) -> FeedbackEvent:
@@ -396,6 +416,15 @@ class TestSubmit:
                 routed.append(feedback)
                 return [recorder]
 
+        class Correlator(FeedbackCorrelator):
+            async def correlate(self, feedback: FeedbackEvent) -> str:
+                resolved.append(feedback)
+                return "correlation"
+
+        class Provenance(ProvenanceProvider):
+            async def resolve(self, feedback: FeedbackEvent) -> None:
+                resolved.append(feedback)
+
         async def receive(feedback: FeedbackEvent) -> None:
             published.append(feedback)
 
@@ -403,17 +432,22 @@ class TestSubmit:
             FeedbackManagerConfig(
                 store=Store(),
                 router=Router(),
+                correlator=Correlator(),
+                provenance_provider=Provenance(),
                 observability_sink=sink,
                 redaction_policy=InvalidRedaction(),
             )
         )
         manager.subscribe(receive)
-        message = "must not change source" if field == "missing_source" else "invalid FeedbackEvent"
-        with pytest.raises(FeedbackConfigurationError, match=message) as raised:
-            await _submit(manager, target, execution_context=ExecutionContext(run_id="run"))
+        stream = manager.stream()
+        context = None if field == "missing_context_unscoped" else ExecutionContext(run_id="run")
+        with pytest.raises(FeedbackConfigurationError, match="invalid FeedbackEvent") as raised:
+            await _submit(manager, target, execution_context=context)
+        await stream.aclose()
 
         assert secret not in "".join(format_exception(raised.value))
-        assert written == routed == published == recorder.seen == sink.names == []
+        assert written == routed == published == resolved == recorder.seen == sink.names == []
+        assert [event async for event in stream] == []
 
     async def test_redaction_cannot_assign_execution_to_unscoped_feedback(
         self, target: FeedbackTarget

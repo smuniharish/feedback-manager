@@ -468,19 +468,27 @@ class FeedbackManager:
             raise FeedbackConfigurationError(
                 f"redaction policy must not change {field}", feedback_id=event.feedback_id
             )
+        invalid = FeedbackConfigurationError(
+            "redaction policy returned an invalid FeedbackEvent", feedback_id=event.feedback_id
+        )
         # Validate raw fields, not model instances (which Pydantic trusts by default)
         # or serialized values (which may conceal an invalid field value).
         data = vars(redacted).copy()
-        for field in ("target", "execution_context", "provenance"):
-            nested = data.get(field)
-            if isinstance(nested, BaseModel):
-                data[field] = vars(nested)
+        nested = {
+            field: model
+            for field in ("target", "execution_context", "provenance")
+            if isinstance(model := data.get(field), BaseModel)
+        }
+        complete = all(map(_has_all_fields, (redacted, *nested.values())))
+        data |= {field: vars(model) for field, model in nested.items()}
         try:
-            return FeedbackEvent.model_validate(data)
+            validated = FeedbackEvent.model_validate(data)
         except ValidationError:
-            raise FeedbackConfigurationError(
-                "redaction policy returned an invalid FeedbackEvent", feedback_id=event.feedback_id
-            ) from None
+            raise invalid from None
+        # Validation would silently default fields absent from an unvalidated instance.
+        if not complete:
+            raise invalid
+        return validated
 
     async def _correlate(self, event: FeedbackEvent) -> str:
         correlation_id = await self._correlator.correlate(event)
@@ -707,6 +715,19 @@ def _expect(request: object, kind: type) -> None:
         raise FeedbackValidationError(f"expected a {kind.__name__}, not {type(request).__name__}")
 
 
+def _has_all_fields(model: BaseModel) -> bool:
+    return type(model).model_fields.keys() <= vars(model).keys()
+
+
+_ABSENT = object()
+
+
+def _differs(original: object, redacted: object, field: str) -> bool:
+    # Absent fields are left to schema revalidation, which always rejects them.
+    value = getattr(redacted, field, _ABSENT)
+    return value is not _ABSENT and value != getattr(original, field)
+
+
 def _redaction_change(original: FeedbackEvent, redacted: FeedbackEvent) -> str | None:
     for field in (
         "feedback_id",
@@ -721,17 +742,19 @@ def _redaction_change(original: FeedbackEvent, redacted: FeedbackEvent) -> str |
         "created_at",
         "updated_at",
     ):
-        if getattr(original, field) != getattr(redacted, field, None):
+        if _differs(original, redacted, field):
             return field
-    target = getattr(redacted, "target", None)
-    if not isinstance(target, FeedbackTarget):
-        return "target"
-    if getattr(target, "type", None) != original.target.type:
-        return "target.type"
-    if getattr(target, "id", None) != original.target.id:
-        return "target.id"
-    context = redacted.execution_context
+    target = getattr(redacted, "target", _ABSENT)
+    if target is not _ABSENT:
+        if not isinstance(target, FeedbackTarget):
+            return "target"
+        for field in ("type", "id"):
+            if _differs(original.target, target, field):
+                return f"target.{field}"
+    context = getattr(redacted, "execution_context", _ABSENT)
     previous = original.execution_context
+    if context is _ABSENT:
+        return None
     if context is None:
         return None if previous is None else "execution_context"
     if previous is None or not isinstance(context, ExecutionContext):
@@ -751,7 +774,7 @@ def _redaction_change(original: FeedbackEvent, redacted: FeedbackEvent) -> str |
         "generation_id",
         "interrupt_id",
     ):
-        if getattr(previous, field) != getattr(context, field):
+        if _differs(previous, context, field):
             return f"execution_context.{field}"
     return None
 
