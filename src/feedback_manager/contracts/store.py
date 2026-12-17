@@ -6,6 +6,13 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from feedback_manager.core._validation import (
+    check_aware,
+    check_bool,
+    check_mapping,
+    check_text,
+    coerce_uuid,
+)
 from feedback_manager.core.status import FeedbackStatus
 from feedback_manager.errors import FeedbackValidationError
 
@@ -41,8 +48,9 @@ class FeedbackQuery:
         unscoped_only: Match only records without a tenant; cannot accompany tenant_id.
 
     Raises:
-        FeedbackValidationError: If a status is unknown, a time is naive or
-            the time range is empty, or ``limit`` is not a positive integer.
+        FeedbackValidationError: If a string filter is not a string, a status
+            is unknown, a time is naive or the time range is empty, a flag is
+            not a bool, or ``limit`` is not a positive integer.
     """
 
     source: str | None = None
@@ -60,6 +68,18 @@ class FeedbackQuery:
     unscoped_only: bool = False
 
     def __post_init__(self) -> None:
+        for name in (
+            "source",
+            "category",
+            "target_type",
+            "target_id",
+            "correlation_id",
+            "idempotency_key",
+            "tenant_id",
+        ):
+            check_text(getattr(self, name), name=name)
+        check_bool(self.newest_first, name="newest_first")
+        check_bool(self.unscoped_only, name="unscoped_only")
         if self.tenant_id is not None and (not self.tenant_id.strip() or self.unscoped_only):
             raise FeedbackValidationError("tenant_id must be non-empty and cannot be unscoped_only")
         if self.status is not None:
@@ -69,9 +89,7 @@ class FeedbackQuery:
                 raise FeedbackValidationError(f"unknown feedback status {self.status!r}") from None
             object.__setattr__(self, "status", status)
         for name in ("created_after", "created_before"):
-            value: datetime | None = getattr(self, name)
-            if value is not None and value.utcoffset() is None:
-                raise FeedbackValidationError(f"{name} must be timezone-aware")
+            check_aware(getattr(self, name), name=name)
         if (
             self.created_after is not None
             and self.created_before is not None
@@ -115,10 +133,16 @@ class GetFeedbackRequest:
     """Read one event with `FeedbackStore.get`.
 
     Attributes:
-        feedback_id: The event to read.
+        feedback_id: The event to read; a UUID string is converted.
+
+    Raises:
+        FeedbackValidationError: If ``feedback_id`` is not a UUID or UUID string.
     """
 
     feedback_id: UUID
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "feedback_id", coerce_uuid(self.feedback_id, name="feedback_id"))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -132,7 +156,8 @@ class TransitionFeedbackRequest:
         resolution: Details recorded with the move, if any.
 
     Raises:
-        FeedbackValidationError: If a status is unknown.
+        FeedbackValidationError: If ``feedback_id`` is not a UUID or UUID
+            string, a status is unknown, or ``resolution`` is not a mapping.
     """
 
     feedback_id: UUID
@@ -141,6 +166,8 @@ class TransitionFeedbackRequest:
     resolution: JsonObject | None = None
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "feedback_id", coerce_uuid(self.feedback_id, name="feedback_id"))
+        check_mapping(self.resolution, name="resolution")
         for name in ("status", "expected"):
             value = getattr(self, name)
             try:

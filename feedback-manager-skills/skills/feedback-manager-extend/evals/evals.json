@@ -31,13 +31,13 @@
     {
       "id": 3,
       "prompt": "Our hosts authenticate an organization ID, not a tenant ID in ExecutionContext, and our bots share lessons per team. Write a scope resolver for the LearnWeave learning bridge that maps feedback to the right learning scope and never leaks lessons between organizations.",
-      "expected_output": "A ScopeResolver subclass from feedback_manager.learning whose async resolve(feedback) looks up the host-authenticated organization and team, returns a learnweave Scope with that tenant and a team namespace, and returns None (quarantine) when the organization or team is unknown; wired with LearnWeaveFeedbackBridge(learnweave, scope_resolver=...) and covered by unit tests for the scoped and quarantined cases plus a bridge round trip.",
+      "expected_output": "A ScopeResolver subclass from feedback_manager.learning whose async resolve(feedback) looks up the host-authenticated organization and team, returns a learnweave Scope with that tenant and a team namespace, and returns None (quarantine) when the organization or team is unknown; wired with LearnWeaveFeedbackBridge(LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=...)) and covered by unit tests for the scoped and quarantined cases plus a bridge round trip.",
       "files": [],
       "assertions": [
         "Subclasses feedback_manager.learning.ScopeResolver and implements async resolve(feedback)",
         "Returns a learnweave Scope whose tenant comes from host-authenticated data, not from the feedback payload",
         "Returns None for unknown organizations or teams instead of a shared default scope",
-        "Passes the resolver to LearnWeaveFeedbackBridge(learnweave, scope_resolver=...)",
+        "Passes the resolver to LearnWeaveFeedbackBridge(LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=...))",
         "A test shows unknown scope yields LearningAction.QUARANTINED",
         "A test shows feedback from one organization is never retrieved for another"
       ]

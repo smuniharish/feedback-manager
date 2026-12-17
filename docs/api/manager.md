@@ -2,6 +2,10 @@
 
 ::: feedback_manager.FeedbackManager
 
+::: feedback_manager.FeedbackManagerConfig
+
+::: feedback_manager.TenantScopeRequest
+
 `FeedbackManager.stream` and `FeedbackManager.subscribe` create the following
 handles; applications do not construct them.
 

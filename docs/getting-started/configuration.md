@@ -1,24 +1,28 @@
 # Configuration
 
-`FeedbackManager` is configured entirely through its constructor. Every
-argument is optional and keyword-only, and each one replaces a single default
-with your implementation of a small, typed contract.
+`FeedbackManager` is configured entirely through the one
+`FeedbackManagerConfig` passed to its constructor. Every field is optional, and
+each one replaces a single default with your implementation of a small, typed
+contract.
 
-| Argument | Contract | Default | Learn more |
+| Field | Contract | Default | Learn more |
 |---|---|---|---|
 | `store` | [`FeedbackStore`](../api/contracts.md#feedback_manager.contracts.FeedbackStore) | `InMemoryFeedbackStore()` | [Storage](../concepts/storage.md) |
 | `router` | [`FeedbackRouter`](../api/contracts.md#feedback_manager.contracts.FeedbackRouter) | `DefaultFeedbackRouter()`, which routes nothing | [Routing](../concepts/routing.md) |
 | `correlator` | [`FeedbackCorrelator`](../api/contracts.md#feedback_manager.contracts.FeedbackCorrelator) | `DefaultFeedbackCorrelator()`: run, then thread, then checkpoint | [Correlation](../concepts/correlation.md) |
-| `provenance_provider` | [`ProvenanceProvider`](../api/contracts.md#feedback_manager.contracts.ProvenanceProvider), such as `AgxaiProvenanceProvider(XAIRuntime(...))` | None: no provenance | [Provenance](../concepts/provenance.md) |
+| `provenance_provider` | [`ProvenanceProvider`](../api/contracts.md#feedback_manager.contracts.ProvenanceProvider), such as `AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))` | None: no provenance | [Provenance](../concepts/provenance.md) |
 | `lifecycle_policy` | [`FeedbackLifecyclePolicy`](../api/contracts.md#feedback_manager.contracts.FeedbackLifecyclePolicy) | None: every legal move is allowed | [Lifecycle](../concepts/lifecycle.md) |
 | `redaction_policy` | [`FeedbackRedactionPolicy`](../api/contracts.md#feedback_manager.contracts.FeedbackRedactionPolicy) | None: nothing is redacted | [Security](../operations/security.md) |
 | `failure_policy` | [`FailurePolicy`](../api/policies.md#feedback_manager.policies.FailurePolicy) | Best-effort for every stage | [Failure isolation](../how-to/failure-isolation.md) |
 | `observability_sink` | [`ObservabilitySink`](../api/observability.md#feedback_manager.observability.ObservabilitySink) | `LoggingObservabilitySink()` | [Observability](../concepts/observability.md) |
 
 A wrong type fails fast: passing, say, a router where a store is expected
-raises `FeedbackConfigurationError` from the constructor.
+raises `FeedbackConfigurationError` from `FeedbackManagerConfig`. The 0.3 form,
+keyword arguments to `FeedbackManager`, still works but warns with
+`DeprecationWarning` and is removed in 0.5.0; see
+[Migrating to 0.4](migration.md).
 
-Learning is not a manager argument. Subscribe a `LearnWeaveFeedbackBridge` to
+Learning is not a manager option. Subscribe a `LearnWeaveFeedbackBridge` to
 the manager, or run one as a separate worker over a change feed; see
 [learn from scoped feedback](../how-to/basic-learning.md) and
 [durable learning](../how-to/durable-learning.md).
@@ -28,17 +32,31 @@ the manager, or run one as a separate worker over a change feed; see
 ```python
 from agxai import XAIConfig, XAIRuntime
 
-from feedback_manager import FeedbackEvent, FeedbackLifecycleError, FeedbackManager, FeedbackStatus
+from feedback_manager import (
+    FeedbackEvent,
+    FeedbackLifecycleError,
+    FeedbackManager,
+    FeedbackManagerConfig,
+    FeedbackStatus,
+)
 from feedback_manager.contracts import (
     AuthorizeTransitionRequest,
     FeedbackLifecyclePolicy,
     FeedbackRedactionPolicy,
 )
 from feedback_manager.handlers import AuditFeedbackHandler
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 from feedback_manager.observability import LoggingObservabilitySink
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
-from feedback_manager.routing import DefaultFeedbackRouter, RoutingRule, by_category
+from feedback_manager.routing import (
+    DefaultFeedbackRouter,
+    DefaultFeedbackRouterConfig,
+    RoutingRule,
+    by_category,
+)
 from feedback_manager.storage import InMemoryFeedbackStore
 
 
@@ -57,16 +75,23 @@ class ReviewerResolves(FeedbackLifecyclePolicy):
             raise FeedbackLifecycleError("assign a reviewer before resolving")
 
 
+xai = XAIRuntime(XAIConfig(application_id="support-bot"))
 manager = FeedbackManager(
-    store=InMemoryFeedbackStore(),  # (1)!
-    router=DefaultFeedbackRouter(
-        [RoutingRule(by_category("correction"), [AuditFeedbackHandler()], name="audit")]
-    ),
-    provenance_provider=AgxaiProvenanceProvider(XAIRuntime(XAIConfig(application_id="support-bot"))),
-    lifecycle_policy=ReviewerResolves(),
-    redaction_policy=DropEmail(),
-    failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
-    observability_sink=LoggingObservabilitySink("myapp.feedback"),
+    FeedbackManagerConfig(
+        store=InMemoryFeedbackStore(),  # (1)!
+        router=DefaultFeedbackRouter(
+            DefaultFeedbackRouterConfig(
+                rules=[
+                    RoutingRule(by_category("correction"), [AuditFeedbackHandler()], name="audit")
+                ]
+            )
+        ),
+        provenance_provider=AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai)),
+        lifecycle_policy=ReviewerResolves(),
+        redaction_policy=DropEmail(),
+        failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
+        observability_sink=LoggingObservabilitySink("myapp.feedback"),
+    )
 )
 ```
 

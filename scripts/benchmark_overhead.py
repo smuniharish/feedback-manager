@@ -44,12 +44,19 @@ from feedback_manager import (
     ExecutionContext,
     FeedbackIdRequest,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackTarget,
     FeedbackTargetType,
     SubmitFeedbackRequest,
+    TenantScopeRequest,
 )
-from feedback_manager.integrations import TextContextInjector
-from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+from feedback_manager.integrations import ContextInjectorConfig, TextContextInjector
+from feedback_manager.learning import (
+    ContextScopeResolver,
+    ContextScopeResolverConfig,
+    LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
+)
 from feedback_manager.observability import NoOpObservabilitySink
 
 if TYPE_CHECKING:
@@ -112,10 +119,17 @@ async def _traced(name: str, call: Callable[[], Awaitable[Any]], runs: int, warm
 
 
 def _manager(learnweave: LearnWeave | None = None) -> FeedbackManager:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     if learnweave is not None:
         manager.subscribe(
-            LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver(NAMESPACE))
+            LearnWeaveFeedbackBridge(
+                LearnWeaveFeedbackBridgeConfig(
+                    learnweave=learnweave,
+                    scope_resolver=ContextScopeResolver(
+                        ContextScopeResolverConfig(namespace=NAMESPACE)
+                    ),
+                )
+            )
         )
     return manager
 
@@ -123,7 +137,7 @@ def _manager(learnweave: LearnWeave | None = None) -> FeedbackManager:
 async def _submit(
     manager: FeedbackManager, number: int, text: str = "Check the input first."
 ) -> UUID:
-    feedback = await manager.for_tenant(TENANT).submit(
+    feedback = await manager.for_tenant(TenantScopeRequest(tenant_id=TENANT)).submit(
         SubmitFeedbackRequest(
             source="human",
             category="comment",
@@ -199,7 +213,7 @@ async def retrieval_overhead(runs: int, warmup: int) -> Result:
     """Time building learned context from reviewed knowledge."""
     async with LearnWeave(CONFIG) as learnweave:
         await _teach(learnweave)
-        injector = TextContextInjector(learnweave)
+        injector = TextContextInjector(ContextInjectorConfig(learnweave=learnweave))
         request = RetrieveKnowledgeRequest(
             scope=SCOPE, query="verify the account", context={"actor": AGENT}
         )

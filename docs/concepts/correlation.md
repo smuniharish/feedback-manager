@@ -30,7 +30,7 @@ Any object with an `async correlate(feedback) -> str` method is a correlator.
 It must return a non-empty string without leading or trailing whitespace.
 
 ```python
-from feedback_manager import FeedbackEvent, FeedbackManager
+from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackManagerConfig
 
 
 class ByConversation:
@@ -43,7 +43,7 @@ class ByConversation:
         return str(feedback.feedback_id)
 
 
-manager = FeedbackManager(correlator=ByConversation())
+manager = FeedbackManager(FeedbackManagerConfig(correlator=ByConversation()))
 ```
 
 If the correlator raises, or returns an invalid ID, the `CORRELATION` stage's

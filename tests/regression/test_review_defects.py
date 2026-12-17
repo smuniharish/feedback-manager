@@ -24,10 +24,12 @@ from langgraph.types import interrupt
 from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
+    ExtractContextRequest,
     FeedbackEvent,
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackManagerError,
     FeedbackQuery,
     FeedbackStatus,
@@ -38,16 +40,26 @@ from feedback_manager import (
     SubmitFeedbackRequest,
 )
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
+from feedback_manager.integrations import CaptureToolFeedbackRequest
 from feedback_manager.integrations.frameworks.langchain import (
     FeedbackCallbackHandler,
     LangGraphHumanInTheLoopBridge,
     capture_tool_feedback,
     execution_context_from_config,
 )
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 from feedback_manager.observability import ObservabilitySink
-from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage, RetentionPolicy
-from feedback_manager.routing import DefaultFeedbackRouter
+from feedback_manager.policies import (
+    ExpiryCheckRequest,
+    FailureMode,
+    FailurePolicy,
+    FeedbackStage,
+    RetentionPolicy,
+)
+from feedback_manager.routing import DefaultFeedbackRouter, DefaultFeedbackRouterConfig
 from feedback_manager.storage import InMemoryFeedbackStore
 
 if TYPE_CHECKING:
@@ -77,7 +89,7 @@ async def test_illegal_closing_moves_do_not_persist_a_resolution() -> None:
 
 
 async def test_repeated_moves_neither_republish_nor_overwrite(sink: RecordingSink) -> None:
-    manager = FeedbackManager(observability_sink=sink)
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=sink))
     event = await _submit(manager)
     await manager.reject(CloseFeedbackRequest(feedback_id=event.feedback_id, reason="first"))
 
@@ -90,7 +102,7 @@ async def test_repeated_moves_neither_republish_nor_overwrite(sink: RecordingSin
 
 
 async def test_each_terminal_status_has_its_own_event_name(sink: RecordingSink) -> None:
-    manager = FeedbackManager(observability_sink=sink)
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=sink))
     await manager.reject(CloseFeedbackRequest(feedback_id=(await _submit(manager)).feedback_id))
     await manager.cancel(CloseFeedbackRequest(feedback_id=(await _submit(manager)).feedback_id))
     await manager.expire(FeedbackIdRequest(feedback_id=(await _submit(manager)).feedback_id))
@@ -108,12 +120,14 @@ async def test_failures_surface_as_typed_package_errors() -> None:
             raise RuntimeError("boom")
 
     with pytest.raises(FeedbackManagerError):
-        FeedbackManager(store="not a store")  # type: ignore[arg-type]
+        FeedbackManager(FeedbackManagerConfig(store="not a store"))  # type: ignore[arg-type]
     with pytest.raises(FeedbackManagerError):
         await _submit(FeedbackManager(), payload="not a mapping")
     blocking = FeedbackManager(
-        router=DefaultFeedbackRouter(default_handlers=(Broken(),)),
-        failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
+        FeedbackManagerConfig(
+            router=DefaultFeedbackRouter(DefaultFeedbackRouterConfig(default_handlers=(Broken(),))),
+            failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
+        )
     )
     with pytest.raises(FeedbackManagerError):
         await _submit(blocking)
@@ -132,7 +146,10 @@ async def test_stage_failures_emit_feedback_failed(sink: RecordingSink) -> None:
             raise RuntimeError("boom")
 
     manager = FeedbackManager(
-        router=DefaultFeedbackRouter(default_handlers=(Broken(),)), observability_sink=sink
+        FeedbackManagerConfig(
+            router=DefaultFeedbackRouter(DefaultFeedbackRouterConfig(default_handlers=(Broken(),))),
+            observability_sink=sink,
+        )
     )
 
     await _submit(manager)
@@ -158,10 +175,12 @@ def test_config_extraction_handles_uuids_and_agxai_metadata() -> None:
     thread, run = uuid.uuid4(), uuid.uuid4()
 
     context = execution_context_from_config(
-        {
-            "configurable": {"thread_id": thread},
-            "metadata": {"langgraph_node": "plan", "agxai_run_id": str(run)},
-        }
+        ExtractContextRequest(
+            source={
+                "configurable": {"thread_id": thread},
+                "metadata": {"langgraph_node": "plan", "agxai_run_id": str(run)},
+            }
+        )
     )
 
     assert (context.thread_id, context.run_id, context.node_id) == (str(thread), str(run), "plan")
@@ -218,12 +237,19 @@ async def test_tool_capture_ignores_process_exits_and_never_masks_tool_errors() 
 
     manager = FeedbackManager()
     with pytest.raises(KeyboardInterrupt):
-        async with capture_tool_feedback(manager, tool_call_id="c-1"):
+        async with capture_tool_feedback(
+            CaptureToolFeedbackRequest(manager=manager, tool_call_id="c-1")
+        ):
             raise KeyboardInterrupt
     assert await manager.query() == []
 
     with pytest.raises(TimeoutError):
-        async with capture_tool_feedback(FeedbackManager(store=DownStore()), tool_call_id="c-2"):
+        async with capture_tool_feedback(
+            CaptureToolFeedbackRequest(
+                manager=FeedbackManager(FeedbackManagerConfig(store=DownStore())),
+                tool_call_id="c-2",
+            )
+        ):
             raise TimeoutError("tool timed out")
 
 
@@ -251,7 +277,13 @@ async def test_post_run_provenance_finds_the_run_by_its_run_id() -> None:
         await xai.instrument(graph.compile()).ainvoke({})
 
     event = await _submit(
-        FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai)),
+        FeedbackManager(
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                )
+            )
+        ),
         execution_context=ExecutionContext(run_id=str(runs[0].run_id)),
     )
 
@@ -283,7 +315,7 @@ async def test_a_failing_observability_sink_does_not_fail_stored_feedback() -> N
         def emit(self, event: object) -> None:
             raise ConnectionError("collector down")
 
-    manager = FeedbackManager(observability_sink=BrokenSink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=BrokenSink()))
 
     event = await _submit(manager)
 
@@ -300,7 +332,12 @@ def test_handled_feedback_is_not_considered_expired() -> None:
         created_at=now - timedelta(days=30),
     )
 
-    assert RetentionPolicy(max_pending_age=timedelta(days=1)).is_expired(handled, now=now) is False
+    assert (
+        RetentionPolicy(max_pending_age=timedelta(days=1)).is_expired(
+            ExpiryCheckRequest(feedback=handled, now=now)
+        )
+        is False
+    )
 
 
 async def test_non_finite_numbers_are_rejected() -> None:

@@ -33,11 +33,14 @@ except ImportError:  # pragma: no cover - depends on the environment
 from feedback_manager import (
     CloseFeedbackRequest,
     FeedbackIdRequest,
+    FeedbackManagerConfig,
     HumanInputRequest,
     HumanResponseRequest,
     SubmitFeedbackRequest,
 )
 from feedback_manager.api.requests import ResumeCommandRequest
+from feedback_manager.integrations import CaptureToolFeedbackRequest
+from feedback_manager.integrations.provenance import AgxaiProvenanceProviderConfig
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -131,7 +134,7 @@ async def check_lifecycle() -> None:
     )
     from feedback_manager.observability import NoOpObservabilitySink
 
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     fields: dict[str, Any] = {
         "source": "human",
         "category": "correction",
@@ -173,13 +176,15 @@ async def check_custom_tool_capture() -> None:
     from feedback_manager.integrations import capture_tool_feedback
     from feedback_manager.observability import NoOpObservabilitySink
 
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     try:
         async with capture_tool_feedback(
-            manager,
-            tool_call_id="call-1",
-            tool_name="lookup",
-            execution_context=ExecutionContext(run_id="verify-setup"),
+            CaptureToolFeedbackRequest(
+                manager=manager,
+                tool_call_id="call-1",
+                tool_name="lookup",
+                execution_context=ExecutionContext(run_id="verify-setup"),
+            )
         ):
             raise TimeoutError("lookup timed out")
     except TimeoutError:
@@ -226,7 +231,7 @@ async def check_failure_capture() -> None:
     builder.add_edge("plan", "tools")
     builder.add_edge("tools", END)
 
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     config: Any = {
         "callbacks": [FeedbackCallbackHandler(manager)],
         "configurable": {"thread_id": "verify-setup"},
@@ -273,7 +278,7 @@ async def check_human_in_the_loop() -> None:
     builder.add_edge("confirm", END)
     graph = builder.compile(checkpointer=InMemorySaver())
 
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     bridge = LangGraphHumanInTheLoopBridge(manager)
     config: Any = {"configurable": {"thread_id": "verify-setup"}}
     (pending,) = extract_interrupts(await graph.ainvoke({"action": "refund"}, config))
@@ -315,7 +320,10 @@ async def check_provenance() -> None:
 
     xai = XAIRuntime(XAIConfig(application_id="verify-setup", tenant_id="local", graph_id="review"))
     manager = FeedbackManager(
-        provenance_provider=AgxaiProvenanceProvider(xai), observability_sink=NoOpObservabilitySink()
+        FeedbackManagerConfig(
+            provenance_provider=AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai)),
+            observability_sink=NoOpObservabilitySink(),
+        )
     )
     in_run: list[Any] = []
 

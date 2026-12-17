@@ -4,6 +4,8 @@
 
 ::: feedback_manager.routing.DefaultFeedbackRouter
 
+::: feedback_manager.routing.DefaultFeedbackRouterConfig
+
 ::: feedback_manager.routing.RoutingRule
 
 ::: feedback_manager.routing.RoutingPredicate

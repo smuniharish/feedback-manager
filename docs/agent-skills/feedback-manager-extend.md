@@ -46,8 +46,9 @@ retrieval, it hands over to the
        new, empty store on a disposable database.
     3. Run the contract, or `scripts/check_component.py`. Fix the first broken
        promise and rerun until every promise holds.
-    4. Inject it: `FeedbackManager(store=PostgresFeedbackStore(...))`. For
-       durable learning, also implement `FeedbackChangeSource` on the same
+    4. Inject it:
+       `FeedbackManager(FeedbackManagerConfig(store=PostgresFeedbackStore(...)))`.
+       For durable learning, also implement `FeedbackChangeSource` on the same
        store, so a worker can run `LearnWeaveFeedbackBridge.sync_changes`
        over it.
 

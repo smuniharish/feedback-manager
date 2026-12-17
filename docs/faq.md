@@ -16,9 +16,8 @@
 
 ??? question "Do I need agxai?"
     It is installed as a dependency, but provenance is optional. Feedback only
-    gets provenance when you pass
-    `provenance_provider=AgxaiProvenanceProvider(runtime)` to `FeedbackManager`,
-    and the runtime can use [your own provenance store](how-to/customize-components.md#agxai-provenance).
+    gets provenance when you set `provenance_provider` on
+    `FeedbackManagerConfig` to an `AgxaiProvenanceProvider`, and the runtime can use [your own provenance store](how-to/customize-components.md#agxai-provenance).
 
 ??? question "Is there a synchronous API?"
     No: storage and delivery are asynchronous. From synchronous code, call

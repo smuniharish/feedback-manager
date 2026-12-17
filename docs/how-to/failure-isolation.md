@@ -22,11 +22,13 @@ Every stage is `BEST_EFFORT` by default. Override the ones you need; the
 others keep the default:
 
 ```python
-from feedback_manager import FeedbackManager
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
 
 manager = FeedbackManager(
-    failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING})
+    FeedbackManagerConfig(
+        failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING})
+    )
 )
 ```
 

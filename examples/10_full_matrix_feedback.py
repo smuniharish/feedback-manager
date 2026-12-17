@@ -22,6 +22,7 @@ from postgres_feedback_store import DSN_VARIABLE, PostgresFeedbackStore, run
 from feedback_manager import (
     FeedbackCategory,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
@@ -58,7 +59,7 @@ async def submit_matrix(manager: FeedbackManager, run_tag: str) -> int:
 async def main() -> None:
     dsn = os.environ.get(DSN_VARIABLE)
     store = await PostgresFeedbackStore.open(dsn, table="feedback_matrix") if dsn else None
-    manager = FeedbackManager(store=store)
+    manager = FeedbackManager(FeedbackManagerConfig(store=store))
     run_tag = f"matrix-{time.time_ns()}"
     print(f"Store: {'PostgreSQL' if store else 'in-memory'}")
 

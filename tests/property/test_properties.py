@@ -13,10 +13,12 @@ from pydantic import ValidationError
 from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
+    ExtractContextRequest,
     FeedbackCategory,
     FeedbackEvent,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackManagerError,
     FeedbackQuery,
     FeedbackSource,
@@ -32,8 +34,15 @@ from feedback_manager.core import LEGAL_TRANSITIONS, is_legal_transition
 from feedback_manager.correlation import default_correlation_id
 from feedback_manager.integrations.frameworks.langchain import execution_context_from_config
 from feedback_manager.observability import NoOpObservabilitySink
-from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage, RetentionPolicy
-from feedback_manager.routing import DefaultFeedbackRouter, RoutingRule
+from feedback_manager.policies import (
+    ExpiryCheckRequest,
+    FailureMode,
+    FailurePolicy,
+    FeedbackStage,
+    RetentionPolicy,
+    RunStageRequest,
+)
+from feedback_manager.routing import DefaultFeedbackRouter, DefaultFeedbackRouterConfig, RoutingRule
 from feedback_manager.storage import InMemoryFeedbackStore
 from tests import strategies as fs
 
@@ -73,7 +82,7 @@ def test_events_round_trip_through_json(event: FeedbackEvent) -> None:
 async def test_non_finite_numbers_are_rejected_because_json_cannot_hold_them(
     number: float,
 ) -> None:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     target = FeedbackTarget(type="run", id="r")
 
     with pytest.raises(FeedbackValidationError):
@@ -171,7 +180,7 @@ def test_time_range_filters_are_half_open(
 
 @given(submissions=st.integers(min_value=1, max_value=8), key=fs.identifiers)
 async def test_retries_with_one_idempotency_key_store_one_event(submissions: int, key: str) -> None:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     target = FeedbackTarget(type="run", id="r")
 
     results = await asyncio.gather(
@@ -231,10 +240,12 @@ def test_config_identifiers_are_normalized(
     thread: Any, checkpoint: Any, run: Any, node: Any
 ) -> None:
     context = execution_context_from_config(
-        {
-            "configurable": {"thread_id": thread, "checkpoint_id": checkpoint},
-            "metadata": {"xai_run_id": run, "langgraph_node": node},
-        }
+        ExtractContextRequest(
+            source={
+                "configurable": {"thread_id": thread, "checkpoint_id": checkpoint},
+                "metadata": {"xai_run_id": run, "langgraph_node": node},
+            }
+        )
     )
 
     assert context.thread_id == _normalized(thread)
@@ -264,11 +275,13 @@ async def test_routing_collects_matching_handlers_in_order_without_duplicates(
     rules: list[tuple[bool, list[NamedHandler]]], defaults: list[NamedHandler]
 ) -> None:
     router = DefaultFeedbackRouter(
-        [
-            RoutingRule(predicate=lambda _, matches=matches: matches, handlers=handlers)
-            for matches, handlers in rules
-        ],
-        default_handlers=defaults,
+        DefaultFeedbackRouterConfig(
+            rules=[
+                RoutingRule(predicate=lambda _, matches=matches: matches, handlers=handlers)
+                for matches, handlers in rules
+            ],
+            default_handlers=defaults,
+        )
     )
     expected: list[NamedHandler] = []
     for matches, handlers in rules:
@@ -298,9 +311,9 @@ def test_retention_expires_exactly_the_overdue_expirable_events(
         FeedbackStatus.ACKNOWLEDGED,
     }
 
-    assert RetentionPolicy(max_pending_age=age).is_expired(event, now=now) is (
-        expirable and elapsed > age
-    )
+    assert RetentionPolicy(max_pending_age=age).is_expired(
+        ExpiryCheckRequest(feedback=event, now=now)
+    ) is (expirable and elapsed > age)
 
 
 @given(stage=st.sampled_from(FeedbackStage), mode=st.sampled_from(FailureMode), fails=st.booleans())
@@ -314,7 +327,9 @@ async def test_failure_modes(stage: FeedbackStage, mode: FailureMode, fails: boo
 
     if fails and mode is FailureMode.BLOCKING:
         with pytest.raises(FeedbackManagerError) as raised:
-            await policy.run_stage(stage, operation)
+            await policy.run_stage(RunStageRequest(stage=stage, operation=operation))
         assert isinstance(raised.value.__cause__, RuntimeError)
     else:
-        assert await policy.run_stage(stage, operation) == (None if fails else "done")
+        assert await policy.run_stage(RunStageRequest(stage=stage, operation=operation)) == (
+            None if fails else "done"
+        )

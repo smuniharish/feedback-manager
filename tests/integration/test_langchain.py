@@ -22,11 +22,13 @@ from feedback_manager import (
     FeedbackCategory,
     FeedbackEvent,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackSource,
     FeedbackStoreError,
     FeedbackTargetType,
     FeedbackValidationError,
 )
+from feedback_manager.integrations import CaptureToolFeedbackRequest
 from feedback_manager.integrations.frameworks.langchain import (
     FeedbackCallbackHandler,
     callbacks,
@@ -505,10 +507,12 @@ class TestCaptureToolFeedback:
 
         with pytest.raises(TimeoutError, match="slow"):
             async with capture_tool_feedback(
-                manager,
-                tool_call_id="call-1",
-                tool_name="search",
-                execution_context=ExecutionContext(thread_id="thread-1", tool_call_id="stale"),
+                CaptureToolFeedbackRequest(
+                    manager=manager,
+                    tool_call_id="call-1",
+                    tool_name="search",
+                    execution_context=ExecutionContext(thread_id="thread-1", tool_call_id="stale"),
+                )
             ):
                 raise TimeoutError("slow")
 
@@ -523,10 +527,14 @@ class TestCaptureToolFeedback:
     async def test_success_and_control_flow_record_nothing(self) -> None:
         manager = FeedbackManager()
 
-        async with capture_tool_feedback(manager, tool_call_id="call-1"):
+        async with capture_tool_feedback(
+            CaptureToolFeedbackRequest(manager=manager, tool_call_id="call-1")
+        ):
             pass
         with pytest.raises(GraphInterrupt):
-            async with capture_tool_feedback(manager, tool_call_id="call-2"):
+            async with capture_tool_feedback(
+                CaptureToolFeedbackRequest(manager=manager, tool_call_id="call-2")
+            ):
                 raise GraphInterrupt(())
 
         assert await _events(manager) == []
@@ -535,7 +543,9 @@ class TestCaptureToolFeedback:
         manager = FeedbackManager()
 
         with pytest.raises(asyncio.CancelledError):
-            async with capture_tool_feedback(manager, tool_call_id="call-1"):
+            async with capture_tool_feedback(
+                CaptureToolFeedbackRequest(manager=manager, tool_call_id="call-1")
+            ):
                 raise asyncio.CancelledError
 
         assert await _events(manager) == []
@@ -543,7 +553,9 @@ class TestCaptureToolFeedback:
     async def test_invalid_tool_call_ids_fail_before_the_tool_runs(self) -> None:
         ran = False
         with pytest.raises(FeedbackValidationError):
-            async with capture_tool_feedback(FeedbackManager(), tool_call_id=""):
+            async with capture_tool_feedback(
+                CaptureToolFeedbackRequest(manager=FeedbackManager(), tool_call_id="")
+            ):
                 ran = True
         assert not ran
 
@@ -554,7 +566,7 @@ class TestCaptureToolFeedback:
             async def create(self, feedback: FeedbackEvent) -> FeedbackEvent:
                 raise ConnectionError("db down")
 
-        manager = FeedbackManager(store=DownStore())
+        manager = FeedbackManager(FeedbackManagerConfig(store=DownStore()))
 
         with (
             caplog.at_level(
@@ -562,7 +574,9 @@ class TestCaptureToolFeedback:
             ),
             pytest.raises(ValueError, match="bad input") as raised,
         ):
-            async with capture_tool_feedback(manager, tool_call_id="call-1"):
+            async with capture_tool_feedback(
+                CaptureToolFeedbackRequest(manager=manager, tool_call_id="call-1")
+            ):
                 raise ValueError("bad input")
 
         assert any(FeedbackStoreError.__name__ in note for note in raised.value.__notes__)

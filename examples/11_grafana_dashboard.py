@@ -32,6 +32,7 @@ from feedback_manager import (
     FeedbackCategory,
     FeedbackIdRequest,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
@@ -261,7 +262,7 @@ def provision_dashboard(datasource_uid: str) -> str:
 async def record_lifecycle(dsn: str, sink: GrafanaAnnotationSink) -> None:
     """Submit feedback and take it through its lifecycle, annotating each step."""
     async with await PostgresFeedbackStore.open(dsn) as store:
-        manager = FeedbackManager(store=store, observability_sink=sink)
+        manager = FeedbackManager(FeedbackManagerConfig(store=store, observability_sink=sink))
         feedback = await manager.submit(
             SubmitFeedbackRequest(
                 source=FeedbackSource.EVALUATOR,

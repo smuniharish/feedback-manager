@@ -1,8 +1,8 @@
 # Contracts
 
 Every extension point is an abstract base class. Subclass one, implement its
-abstract methods, and pass an instance to `FeedbackManager`,
-`LearnWeaveFeedbackBridge`, or a framework integration. `FeedbackManager`
+abstract methods, and set an instance on `FeedbackManagerConfig`,
+`LearnWeaveFeedbackBridgeConfig`, or a framework integration. The configuration
 checks each collaborator with `isinstance` and raises
 `FeedbackConfigurationError` for anything else, so a mistake fails at start-up
 instead of on the first event.

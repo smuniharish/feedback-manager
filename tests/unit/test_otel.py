@@ -8,10 +8,14 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from feedback_manager import SubmitFeedbackRequest
+from feedback_manager import FeedbackManagerConfig, SubmitFeedbackRequest
+from feedback_manager.learning import ContextScopeResolverConfig, LearnWeaveFeedbackBridgeConfig
 from feedback_manager.observability.hooks import ObservabilityEvent
 from feedback_manager.observability.operations import ObserveOperationRequest, OperationObserver
-from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
+from feedback_manager.observability.otel import (
+    OpenTelemetryObservabilitySink,
+    OpenTelemetrySinkConfig,
+)
 
 
 def test_telemetry_excludes_sensitive_contents_and_cardinality():
@@ -21,7 +25,9 @@ def test_telemetry_excludes_sensitive_contents_and_cardinality():
     reader = InMemoryMetricReader()
     meter = MeterProvider(metric_readers=[reader])
     try:
-        sink = OpenTelemetryObservabilitySink(tracer_provider=tracer, meter_provider=meter)
+        sink = OpenTelemetryObservabilitySink(
+            OpenTelemetrySinkConfig(tracer_provider=tracer, meter_provider=meter)
+        )
         assert OperationObserver.observe(sink, ObserveOperationRequest(name="test")) is None
         event = ObservabilityEvent(
             name="feedback.failed",
@@ -48,7 +54,9 @@ def test_telemetry_excludes_sensitive_contents_and_cardinality():
             if point.attributes is not None
         )
         with_ids = OpenTelemetryObservabilitySink(
-            tracer_provider=tracer, meter_provider=meter, include_identifiers=True
+            OpenTelemetrySinkConfig(
+                tracer_provider=tracer, meter_provider=meter, include_identifiers=True
+            )
         )
         with_ids.emit(event)
         attributes = exporter.get_finished_spans()[-1].attributes
@@ -81,14 +89,22 @@ async def test_learning_operation_traces_and_safe_failure_timing():
     tracer.add_span_processor(SimpleSpanProcessor(exporter))
     reader = InMemoryMetricReader()
     meter = MeterProvider(metric_readers=[reader])
-    sink = OpenTelemetryObservabilitySink(tracer_provider=tracer, meter_provider=meter)
+    sink = OpenTelemetryObservabilitySink(
+        OpenTelemetrySinkConfig(tracer_provider=tracer, meter_provider=meter)
+    )
     store = InMemoryFeedbackStore()
     try:
         async with LearnWeave() as learnweave:
             bridge = LearnWeaveFeedbackBridge(
-                learnweave, scope_resolver=ContextScopeResolver("support"), observer=sink
+                LearnWeaveFeedbackBridgeConfig(
+                    learnweave=learnweave,
+                    scope_resolver=ContextScopeResolver(
+                        ContextScopeResolverConfig(namespace="support")
+                    ),
+                    observer=sink,
+                )
             )
-            manager = FeedbackManager(store=store, observability_sink=sink)
+            manager = FeedbackManager(FeedbackManagerConfig(store=store, observability_sink=sink))
             manager.subscribe(bridge)
             await manager.submit(
                 SubmitFeedbackRequest(

@@ -30,8 +30,10 @@ from langgraph.types import interrupt
 
 from feedback_manager import (
     ExecutionContext,
+    ExtractContextRequest,
     FeedbackEvent,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackTarget,
     HumanInputRequest,
     SubmitFeedbackRequest,
@@ -44,7 +46,10 @@ from feedback_manager.integrations.frameworks.langchain import (
     execution_context_from_snapshot,
     extract_interrupts,
 )
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
 from tests.conftest import RecordingSink
 
@@ -96,7 +101,13 @@ async def echo(text: str) -> str:
 class TestLiveRuns:
     async def test_feedback_carries_the_latest_decision_and_its_evidence(self) -> None:
         xai = _runtime()
-        manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+        manager = FeedbackManager(
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                )
+            )
+        )
         recorded: dict[str, UUID] = {}
         submitted: list[FeedbackEvent] = []
 
@@ -119,7 +130,9 @@ class TestLiveRuns:
             return {"step": "decided"}
 
         async def review(state: State, config: RunnableConfig) -> State:
-            context = execution_context_from_config(config, node_id="decide")
+            context = execution_context_from_config(
+                ExtractContextRequest(source=config, node_id="decide")
+            )
             submitted.append(await _submit(manager, context))
             return {}
 
@@ -139,7 +152,13 @@ class TestLiveRuns:
 
     async def test_without_a_decision_all_recorded_evidence_is_referenced(self) -> None:
         xai = _runtime()
-        manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+        manager = FeedbackManager(
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                )
+            )
+        )
         submitted: list[FeedbackEvent] = []
 
         async def gather(state: State) -> State:
@@ -162,7 +181,13 @@ class TestLiveRuns:
 
     async def test_non_uuid_run_ids_fall_back_to_the_active_run(self) -> None:
         xai = _runtime()
-        manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+        manager = FeedbackManager(
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                )
+            )
+        )
         inside: list[FeedbackEvent] = []
 
         async def node(state: State) -> State:
@@ -181,7 +206,13 @@ class TestLiveRuns:
 class TestCompletedRuns:
     async def test_feedback_after_a_run_resolves_from_the_store(self) -> None:
         xai = _runtime()
-        manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+        manager = FeedbackManager(
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                )
+            )
+        )
 
         def agent(state: State) -> State:
             call = {"name": "echo", "args": {"text": "hi"}, "id": "call-9"}
@@ -211,7 +242,13 @@ class TestCompletedRuns:
 
     async def test_another_runs_feedback_from_inside_a_run_uses_that_run(self) -> None:
         xai = _runtime()
-        manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+        manager = FeedbackManager(
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                )
+            )
+        )
         with xai.collect_runs() as earlier:
             await xai.instrument(_chain(("first", lambda state: {}))).ainvoke({})
         submitted: list[FeedbackEvent] = []
@@ -230,7 +267,13 @@ class TestCompletedRuns:
 
     async def test_unknown_runs_and_missing_stores_have_no_provenance(self) -> None:
         xai = _runtime()
-        manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+        manager = FeedbackManager(
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                )
+            )
+        )
 
         assert (await _submit(manager, ExecutionContext(run_id=str(uuid4())))).provenance is None
         xai.registry.remove(ProvenanceStore)
@@ -242,7 +285,7 @@ class TestCompletedRuns:
         assert store is not None
         run_id = uuid4()
         await store.write(_execution(run_id, application_id="other", tenant_id="acme"))
-        adapter = AgxaiProvenanceProvider(xai)
+        adapter = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))
 
         scoped = await adapter.resolve(
             _event(ExecutionContext(run_id=str(run_id), application_id="other", tenant_id="acme"))
@@ -262,9 +305,9 @@ class TestCompletedRuns:
         for execution in executions:
             await store.write(execution)
 
-        reference = await AgxaiProvenanceProvider(xai).resolve(
-            _event(ExecutionContext(run_id=str(run_id)))
-        )
+        reference = await AgxaiProvenanceProvider(
+            AgxaiProvenanceProviderConfig(runtime=xai)
+        ).resolve(_event(ExecutionContext(run_id=str(run_id))))
 
         assert reference is not None
         assert reference.execution_id == str(executions[-1].id)
@@ -285,9 +328,9 @@ class TestCompletedRuns:
         execution = _execution(run_id)
         await store.write(execution)
 
-        reference = await AgxaiProvenanceProvider(xai).resolve(
-            _event(ExecutionContext(run_id=str(run_id)))
-        )
+        reference = await AgxaiProvenanceProvider(
+            AgxaiProvenanceProviderConfig(runtime=xai)
+        ).resolve(_event(ExecutionContext(run_id=str(run_id))))
 
         assert reference is not None
         assert reference.execution_id == str(execution.id)
@@ -296,7 +339,13 @@ class TestCompletedRuns:
 class TestHumanInTheLoop:
     async def test_requests_and_resumed_runs_link_to_their_interactions(self) -> None:
         xai = _runtime()
-        manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+        manager = FeedbackManager(
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                )
+            )
+        )
         bridge = LangGraphHumanInTheLoopBridge(manager)
 
         def ask(state: State) -> State:
@@ -347,13 +396,24 @@ class TestFailures:
 
         isolated = await _submit(
             FeedbackManager(
-                provenance_provider=AgxaiProvenanceProvider(xai), observability_sink=sink
+                FeedbackManagerConfig(
+                    provenance_provider=AgxaiProvenanceProvider(
+                        AgxaiProvenanceProviderConfig(runtime=xai)
+                    ),
+                    observability_sink=sink,
+                )
             ),
             context,
         )
         strict = FeedbackManager(
-            provenance_provider=AgxaiProvenanceProvider(xai),
-            failure_policy=FailurePolicy(modes={FeedbackStage.PROVENANCE: FailureMode.BLOCKING}),
+            FeedbackManagerConfig(
+                provenance_provider=AgxaiProvenanceProvider(
+                    AgxaiProvenanceProviderConfig(runtime=xai)
+                ),
+                failure_policy=FailurePolicy(
+                    modes={FeedbackStage.PROVENANCE: FailureMode.BLOCKING}
+                ),
+            )
         )
 
         assert isolated.provenance is None

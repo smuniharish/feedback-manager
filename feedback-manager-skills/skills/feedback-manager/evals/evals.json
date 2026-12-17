@@ -33,12 +33,12 @@
     {
       "id": 3,
       "prompt": "Our auditors want each piece of feedback linked to the agxai decision it is about. Our LangGraph app is already instrumented with an agxai XAIRuntime. Wire it up so feedback carries provenance, and prove it in a test.",
-      "expected_output": "Reuses the application's existing XAIRuntime in AgxaiProvenanceProvider(runtime), passes it to FeedbackManager(provenance_provider=...), submits feedback with the run's execution context during or after the instrumented run, and asserts feedback.provenance in a test.",
+      "expected_output": "Reuses the application's existing XAIRuntime in AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=...)), passes it to FeedbackManager(FeedbackManagerConfig(provenance_provider=...)), submits feedback with the run's execution context during or after the instrumented run, and asserts feedback.provenance in a test.",
       "files": [],
       "assertions": [
         "Reuses the existing XAIRuntime instead of creating a second runtime or store",
         "Uses AgxaiProvenanceProvider from feedback_manager.integrations.provenance",
-        "Passes the provider to FeedbackManager(provenance_provider=...)",
+        "Passes the provider to FeedbackManager(FeedbackManagerConfig(provenance_provider=...))",
         "Submits feedback with an ExecutionContext whose run_id matches the instrumented run",
         "A test asserts feedback.provenance is not None"
       ]

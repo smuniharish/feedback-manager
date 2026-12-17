@@ -26,6 +26,7 @@ from feedback_manager import (
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackQuery,
     FeedbackStatus,
     FeedbackTarget,
@@ -43,7 +44,12 @@ from feedback_manager.integrations.frameworks.langchain import (
 )
 from feedback_manager.observability import ObservabilitySink
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
-from feedback_manager.routing import DefaultFeedbackRouter, RoutingRule, by_category
+from feedback_manager.routing import (
+    DefaultFeedbackRouter,
+    DefaultFeedbackRouterConfig,
+    RoutingRule,
+    by_category,
+)
 
 if TYPE_CHECKING:
     from feedback_manager.observability import ObservabilityEvent
@@ -72,7 +78,7 @@ def sink() -> RecordingSink:
 @pytest.fixture
 def manager(sink: RecordingSink) -> FeedbackManager:
     # Replace with how your application builds its manager; keep STRICT.
-    return FeedbackManager(failure_policy=STRICT, observability_sink=sink)
+    return FeedbackManager(FeedbackManagerConfig(failure_policy=STRICT, observability_sink=sink))
 
 
 def correction(**overrides: Any) -> dict[str, Any]:
@@ -214,8 +220,12 @@ class ReviewQueue(FeedbackHandler):
 
 async def test_corrections_reach_the_review_queue(sink: RecordingSink) -> None:
     queue = ReviewQueue()
-    router = DefaultFeedbackRouter([RoutingRule(by_category("correction"), [queue])])
-    manager = FeedbackManager(router=router, failure_policy=STRICT, observability_sink=sink)
+    router = DefaultFeedbackRouter(
+        DefaultFeedbackRouterConfig(rules=[RoutingRule(by_category("correction"), [queue])])
+    )
+    manager = FeedbackManager(
+        FeedbackManagerConfig(router=router, failure_policy=STRICT, observability_sink=sink)
+    )
 
     feedback = await manager.submit(SubmitFeedbackRequest(**correction()))
     await manager.submit(
@@ -232,8 +242,14 @@ class BrokenHandler(FeedbackHandler):
 
 
 async def test_handler_failures_surface_in_tests(sink: RecordingSink) -> None:
-    router = DefaultFeedbackRouter([RoutingRule(by_category("correction"), [BrokenHandler()])])
-    manager = FeedbackManager(router=router, failure_policy=STRICT, observability_sink=sink)
+    router = DefaultFeedbackRouter(
+        DefaultFeedbackRouterConfig(
+            rules=[RoutingRule(by_category("correction"), [BrokenHandler()])]
+        )
+    )
+    manager = FeedbackManager(
+        FeedbackManagerConfig(router=router, failure_policy=STRICT, observability_sink=sink)
+    )
 
     with pytest.raises(FeedbackHandlerError) as caught:
         await manager.submit(SubmitFeedbackRequest(**correction()))

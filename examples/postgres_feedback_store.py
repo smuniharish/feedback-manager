@@ -37,6 +37,7 @@ from feedback_manager import (
     FeedbackEvent,
     FeedbackIdRequest,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackNotFoundError,
     FeedbackQuery,
     FeedbackStatus,
@@ -310,7 +311,7 @@ async def main() -> None:
     if not dsn:
         sys.exit(f"Set {DSN_VARIABLE} to a PostgreSQL connection string first.")
     async with await PostgresFeedbackStore.open(dsn) as store:
-        manager = FeedbackManager(store=store)
+        manager = FeedbackManager(FeedbackManagerConfig(store=store))
         target = FeedbackTarget(type=FeedbackTargetType.GENERATION, id="postgres-self-check")
 
         feedback = await manager.submit(

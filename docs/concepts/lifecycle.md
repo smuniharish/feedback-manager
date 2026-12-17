@@ -84,7 +84,12 @@ The state machine decides which moves are structurally legal. A
 assigned reviewer may resolve feedback":
 
 ```python
-from feedback_manager import FeedbackLifecycleError, FeedbackStatus
+from feedback_manager import (
+    FeedbackLifecycleError,
+    FeedbackManager,
+    FeedbackManagerConfig,
+    FeedbackStatus,
+)
 from feedback_manager.contracts import AuthorizeTransitionRequest, FeedbackLifecyclePolicy
 
 
@@ -97,7 +102,7 @@ class ReviewerResolves(FeedbackLifecyclePolicy):
             raise FeedbackLifecycleError("assign a reviewer before resolving")
 
 
-manager = FeedbackManager(lifecycle_policy=ReviewerResolves())
+manager = FeedbackManager(FeedbackManagerConfig(lifecycle_policy=ReviewerResolves()))
 ```
 
 The policy sees the event's current state before every move. A policy that

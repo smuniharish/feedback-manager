@@ -54,11 +54,11 @@ same agent-side code works for every framework:
 from feedback_manager.integrations import FrameworkAdapter
 
 
-def wire(adapter: FrameworkAdapter, manager, engine):
+def wire(adapter: FrameworkAdapter, manager, learnweave):
     extractor = adapter.context_extractor()
     classifier = adapter.failure_classifier()
     bridge = adapter.human_in_the_loop(manager)
-    injector = adapter.context_injector(engine)
+    injector = adapter.context_injector(learnweave)
     return extractor, classifier, bridge, injector
 ```
 
@@ -92,6 +92,7 @@ subclasses the contracts for that framework's types:
 from typing import Any, ClassVar
 
 from feedback_manager.integrations import (
+    ContextInjectorConfig,
     ExecutionContextExtractor,
     FailureClassifier,
     FrameworkAdapter,
@@ -141,8 +142,8 @@ class MyFrameworkAdapter(FrameworkAdapter):
     def human_in_the_loop(self, manager) -> MyBridge:
         return MyBridge(manager)
 
-    def context_injector(self, retriever) -> TextContextInjector:
-        return TextContextInjector(retriever)
+    def context_injector(self, learnweave) -> TextContextInjector:
+        return TextContextInjector(ContextInjectorConfig(learnweave=learnweave))
 ```
 
 Guidelines for an adapter:

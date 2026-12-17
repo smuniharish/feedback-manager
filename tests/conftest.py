@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 import pytest
 from hypothesis import HealthCheck, settings
 
-from feedback_manager import FeedbackManager, FeedbackTarget, FeedbackTargetType
+from feedback_manager import (
+    FeedbackManager,
+    FeedbackManagerConfig,
+    FeedbackTarget,
+    FeedbackTargetType,
+)
 from feedback_manager.observability import ObservabilitySink
 
 if TYPE_CHECKING:
@@ -56,7 +61,7 @@ def sink() -> RecordingSink:
 
 @pytest.fixture
 def manager(sink: RecordingSink) -> FeedbackManager:
-    return FeedbackManager(observability_sink=sink)
+    return FeedbackManager(FeedbackManagerConfig(observability_sink=sink))
 
 
 @pytest.fixture

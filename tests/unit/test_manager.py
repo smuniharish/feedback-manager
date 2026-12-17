@@ -20,6 +20,7 @@ from feedback_manager import (
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackManagerError,
     FeedbackNotFoundError,
     FeedbackQuery,
@@ -46,7 +47,7 @@ from feedback_manager.errors import (
 )
 from feedback_manager.observability import ObservabilitySink
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage, RetentionPolicy
-from feedback_manager.routing import DefaultFeedbackRouter
+from feedback_manager.routing import DefaultFeedbackRouter, DefaultFeedbackRouterConfig
 from feedback_manager.storage import InMemoryFeedbackStore
 
 if TYPE_CHECKING:
@@ -94,7 +95,7 @@ class TestConstruction:
     )
     def test_wrongly_typed_collaborators_are_rejected(self, name: str) -> None:
         with pytest.raises(FeedbackConfigurationError, match=name):
-            FeedbackManager(**{name: object()})  # type: ignore[arg-type]
+            FeedbackManagerConfig(**{name: object()})  # type: ignore[arg-type]
 
     async def test_instances_are_independent(self, target: FeedbackTarget) -> None:
         first, second = FeedbackManager(), FeedbackManager()
@@ -129,20 +130,35 @@ class TestSubmit:
         "fields",
         [
             {"source": ""},
+            {"source": 7},
             {"category": " padded"},
-            {"payload": {"value": object()}},
+            {"category": None},
+            {"target": "generation"},
+            {"payload": ["not", "a", "mapping"]},
+            {"metadata": "text"},
             {"idempotency_key": ""},
-            {"execution_context": {"run_id": 7}},
+            {"feedback_type": 3},
+            {"execution_context": {"run_id": "r"}},
         ],
     )
-    async def test_invalid_input_raises_validation_errors(
-        self, manager: FeedbackManager, target: FeedbackTarget, fields: dict[str, object]
+    def test_invalid_fields_are_rejected_when_the_request_is_built(
+        self, target: FeedbackTarget, fields: dict[str, object]
     ) -> None:
         arguments: dict[str, object] = {"source": "human", "category": "rating", "target": target}
         arguments.update(fields)
 
+        with pytest.raises(FeedbackValidationError, match=r"^invalid feedback: "):
+            SubmitFeedbackRequest(**arguments)  # type: ignore[arg-type]
+
+    async def test_non_json_payload_raises_a_validation_error(
+        self, manager: FeedbackManager, target: FeedbackTarget
+    ) -> None:
+        request = SubmitFeedbackRequest(
+            source="human", category="rating", target=target, payload={"value": object()}
+        )
+
         with pytest.raises(FeedbackValidationError, match="invalid feedback") as raised:
-            await manager.submit(SubmitFeedbackRequest(**arguments))  # type: ignore[arg-type]
+            await manager.submit(request)
 
         assert isinstance(raised.value.__cause__, ValidationError)
         assert await manager.query() == []
@@ -152,7 +168,12 @@ class TestSubmit:
     ) -> None:
         handler = Recorder()
         manager = FeedbackManager(
-            router=DefaultFeedbackRouter(default_handlers=(handler,)), observability_sink=sink
+            FeedbackManagerConfig(
+                router=DefaultFeedbackRouter(
+                    DefaultFeedbackRouterConfig(default_handlers=(handler,))
+                ),
+                observability_sink=sink,
+            )
         )
         first = await _submit(manager, target, idempotency_key="retry-1")
         await manager.acknowledge(FeedbackIdRequest(feedback_id=first.feedback_id))
@@ -179,9 +200,13 @@ class TestSubmit:
         handler = Recorder()
         notified: list[FeedbackEvent] = []
         manager = FeedbackManager(
-            store=store,
-            router=DefaultFeedbackRouter(default_handlers=(handler,)),
-            observability_sink=sink,
+            FeedbackManagerConfig(
+                store=store,
+                router=DefaultFeedbackRouter(
+                    DefaultFeedbackRouterConfig(default_handlers=(handler,))
+                ),
+                observability_sink=sink,
+            )
         )
 
         async def subscriber(feedback: FeedbackEvent) -> None:
@@ -215,9 +240,13 @@ class TestSubmit:
 
         correlator = FailsAfterFirst()
         manager = FeedbackManager(
-            correlator=correlator,
-            failure_policy=FailurePolicy(modes={FeedbackStage.CORRELATION: FailureMode.BLOCKING}),
-            observability_sink=sink,
+            FeedbackManagerConfig(
+                correlator=correlator,
+                failure_policy=FailurePolicy(
+                    modes={FeedbackStage.CORRELATION: FailureMode.BLOCKING}
+                ),
+                observability_sink=sink,
+            )
         )
         first = await _submit(manager, target, idempotency_key="retry-1")
 
@@ -232,7 +261,7 @@ class TestSubmit:
             def redact(self, feedback: FeedbackEvent) -> FeedbackEvent:
                 return feedback.model_copy(update={"payload": {"email": "***"}})
 
-        manager = FeedbackManager(redaction_policy=MaskEmail())
+        manager = FeedbackManager(FeedbackManagerConfig(redaction_policy=MaskEmail()))
 
         event = await _submit(manager, target, payload={"email": "a@example.com"})
 
@@ -250,16 +279,18 @@ class TestSubmit:
                     raise self.error
                 return "not an event"  # type: ignore[return-value]
 
-        bug = FeedbackManager(redaction_policy=Broken(KeyError("email")))
+        bug = FeedbackManager(FeedbackManagerConfig(redaction_policy=Broken(KeyError("email"))))
         with pytest.raises(FeedbackValidationError, match="redaction policy failed") as raised:
             await _submit(bug, target)
         assert isinstance(raised.value.__cause__, KeyError)
 
-        refusal = FeedbackManager(redaction_policy=Broken(FeedbackValidationError("refused")))
+        refusal = FeedbackManager(
+            FeedbackManagerConfig(redaction_policy=Broken(FeedbackValidationError("refused")))
+        )
         with pytest.raises(FeedbackValidationError, match="refused"):
             await _submit(refusal, target)
 
-        wrong = FeedbackManager(redaction_policy=Broken(None))
+        wrong = FeedbackManager(FeedbackManagerConfig(redaction_policy=Broken(None)))
         with pytest.raises(FeedbackConfigurationError, match="must return a FeedbackEvent"):
             await _submit(wrong, target)
 
@@ -271,7 +302,7 @@ class TestSubmit:
             async def correlate(self, feedback: FeedbackEvent) -> str:
                 return str(feedback.metadata["conversation"])
 
-        manager = FeedbackManager(correlator=ByConversation())
+        manager = FeedbackManager(FeedbackManagerConfig(correlator=ByConversation()))
         await _submit(manager, target, metadata={"conversation": "c-1"})
         await _submit(manager, target, metadata={"conversation": "c-2"})
         await _submit(manager, target, metadata={"conversation": "c-1"})
@@ -286,7 +317,9 @@ class TestSubmit:
             async def correlate(self, feedback: FeedbackEvent) -> str:
                 return value  # type: ignore[return-value]
 
-        manager = FeedbackManager(correlator=Invalid(), observability_sink=sink)
+        manager = FeedbackManager(
+            FeedbackManagerConfig(correlator=Invalid(), observability_sink=sink)
+        )
 
         event = await _submit(manager, target, execution_context=ExecutionContext(run_id="r-1"))
 
@@ -305,8 +338,12 @@ class TestSubmit:
                 raise ConnectionError("lookup service down")
 
         manager = FeedbackManager(
-            correlator=Broken(),
-            failure_policy=FailurePolicy(modes={FeedbackStage.CORRELATION: FailureMode.BLOCKING}),
+            FeedbackManagerConfig(
+                correlator=Broken(),
+                failure_policy=FailurePolicy(
+                    modes={FeedbackStage.CORRELATION: FailureMode.BLOCKING}
+                ),
+            )
         )
 
         with pytest.raises(FeedbackCorrelationError) as raised:
@@ -322,8 +359,12 @@ class TestRouting:
     ) -> None:
         first, skipped = Recorder(), Recorder(handled=False)
         manager = FeedbackManager(
-            router=DefaultFeedbackRouter(default_handlers=(first, Exploding(), skipped)),
-            observability_sink=sink,
+            FeedbackManagerConfig(
+                router=DefaultFeedbackRouter(
+                    DefaultFeedbackRouterConfig(default_handlers=(first, Exploding(), skipped))
+                ),
+                observability_sink=sink,
+            )
         )
 
         event = await _submit(manager, target)
@@ -339,8 +380,12 @@ class TestRouting:
         self, target: FeedbackTarget
     ) -> None:
         manager = FeedbackManager(
-            router=DefaultFeedbackRouter(default_handlers=(Exploding(),)),
-            failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
+            FeedbackManagerConfig(
+                router=DefaultFeedbackRouter(
+                    DefaultFeedbackRouterConfig(default_handlers=(Exploding(),))
+                ),
+                failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
+            )
         )
 
         with pytest.raises(FeedbackHandlerError, match="handler exploded") as raised:
@@ -358,7 +403,9 @@ class TestRouting:
             async def route(self, feedback: FeedbackEvent) -> Sequence[FeedbackHandler]:
                 raise LookupError("no rules")
 
-        manager = FeedbackManager(router=BrokenRouter(), observability_sink=sink)
+        manager = FeedbackManager(
+            FeedbackManagerConfig(router=BrokenRouter(), observability_sink=sink)
+        )
 
         event = await _submit(manager, target)
 
@@ -373,7 +420,9 @@ class TestRouting:
             async def route(self, feedback: FeedbackEvent) -> Sequence[FeedbackHandler]:
                 return selection  # type: ignore[return-value]
 
-        isolated = FeedbackManager(router=WrongRouter(), observability_sink=sink)
+        isolated = FeedbackManager(
+            FeedbackManagerConfig(router=WrongRouter(), observability_sink=sink)
+        )
         event = await _submit(isolated, target)
         assert event.status is FeedbackStatus.RECEIVED
         failed = sink.events[-1]
@@ -381,8 +430,10 @@ class TestRouting:
         assert failed.attributes["error_type"] == "TypeError"
 
         blocking = FeedbackManager(
-            router=WrongRouter(),
-            failure_policy=FailurePolicy(modes={FeedbackStage.ROUTING: FailureMode.BLOCKING}),
+            FeedbackManagerConfig(
+                router=WrongRouter(),
+                failure_policy=FailurePolicy(modes={FeedbackStage.ROUTING: FailureMode.BLOCKING}),
+            )
         )
         with pytest.raises(FeedbackRoutingError) as raised:
             await _submit(blocking, target)
@@ -397,8 +448,12 @@ class TestRouting:
 
         after = Recorder()
         isolated = FeedbackManager(
-            router=DefaultFeedbackRouter(default_handlers=(ReturnsBool(), after)),
-            observability_sink=sink,
+            FeedbackManagerConfig(
+                router=DefaultFeedbackRouter(
+                    DefaultFeedbackRouterConfig(default_handlers=(ReturnsBool(), after))
+                ),
+                observability_sink=sink,
+            )
         )
         event = await _submit(isolated, target)
         assert after.seen == [event]
@@ -410,8 +465,12 @@ class TestRouting:
         assert (routed.attributes["handler_count"], routed.attributes["handled_count"]) == (2, 1)
 
         blocking = FeedbackManager(
-            router=DefaultFeedbackRouter(default_handlers=(ReturnsBool(),)),
-            failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
+            FeedbackManagerConfig(
+                router=DefaultFeedbackRouter(
+                    DefaultFeedbackRouterConfig(default_handlers=(ReturnsBool(),))
+                ),
+                failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
+            )
         )
         with pytest.raises(FeedbackHandlerError, match="not a FeedbackHandlerResult") as raised:
             await _submit(blocking, target)
@@ -430,8 +489,12 @@ class TestObservabilityIsolation:
         self, sink: RecordingSink, target: FeedbackTarget, caplog: pytest.LogCaptureFixture
     ) -> None:
         manager = FeedbackManager(
-            router=DefaultFeedbackRouter(default_handlers=(Exploding(),)),
-            observability_sink=sink,
+            FeedbackManagerConfig(
+                router=DefaultFeedbackRouter(
+                    DefaultFeedbackRouterConfig(default_handlers=(Exploding(),))
+                ),
+                observability_sink=sink,
+            )
         )
 
         with caplog.at_level(logging.WARNING):
@@ -451,7 +514,7 @@ class TestObservabilityIsolation:
             def emit(self, event: object) -> None:
                 raise ConnectionError("collector unreachable")
 
-        manager = FeedbackManager(observability_sink=BrokenSink())
+        manager = FeedbackManager(FeedbackManagerConfig(observability_sink=BrokenSink()))
 
         with caplog.at_level(logging.WARNING, logger="feedback_manager.manager"):
             event = await _submit(manager, target)
@@ -492,8 +555,10 @@ class TestStoreFailures:
         self, sink: RecordingSink, target: FeedbackTarget
     ) -> None:
         manager = FeedbackManager(
-            store=FailingStore(ConnectionError("db down"), operation="create"),
-            observability_sink=sink,
+            FeedbackManagerConfig(
+                store=FailingStore(ConnectionError("db down"), operation="create"),
+                observability_sink=sink,
+            )
         )
 
         with pytest.raises(FeedbackStoreError, match="db down") as raised:
@@ -508,8 +573,10 @@ class TestStoreFailures:
         self, sink: RecordingSink, target: FeedbackTarget
     ) -> None:
         manager = FeedbackManager(
-            store=FailingStore(ConnectionError("db down"), operation="query"),
-            observability_sink=sink,
+            FeedbackManagerConfig(
+                store=FailingStore(ConnectionError("db down"), operation="query"),
+                observability_sink=sink,
+            )
         )
 
         with pytest.raises(FeedbackStoreError, match="db down"):
@@ -523,7 +590,9 @@ class TestStoreFailures:
     ) -> None:
         error = FeedbackStoreError("quota exceeded")
         manager = FeedbackManager(
-            store=FailingStore(error, operation="create"), observability_sink=sink
+            FeedbackManagerConfig(
+                store=FailingStore(error, operation="create"), observability_sink=sink
+            )
         )
 
         with pytest.raises(FeedbackStoreError) as raised:
@@ -537,7 +606,9 @@ class TestStoreFailures:
         self, sink: RecordingSink, error: Exception
     ) -> None:
         manager = FeedbackManager(
-            store=FailingStore(error, operation="get"), observability_sink=sink
+            FeedbackManagerConfig(
+                store=FailingStore(error, operation="get"), observability_sink=sink
+            )
         )
 
         with pytest.raises(FeedbackStoreError):
@@ -698,7 +769,7 @@ class TestLifecycle:
                 if target is FeedbackStatus.CANCELLED:
                     raise KeyError("policy bug")
 
-        manager = FeedbackManager(lifecycle_policy=ReviewerOnly())
+        manager = FeedbackManager(FeedbackManagerConfig(lifecycle_policy=ReviewerOnly()))
         event = await _submit(manager, target)
         await manager.acknowledge(FeedbackIdRequest(feedback_id=event.feedback_id))
         await manager.mark_handled(FeedbackIdRequest(feedback_id=event.feedback_id))
@@ -736,7 +807,9 @@ class TestLifecycle:
 
         policy = Spy()
         manager = FeedbackManager(
-            store=RacingStore(), lifecycle_policy=policy, observability_sink=sink
+            FeedbackManagerConfig(
+                store=RacingStore(), lifecycle_policy=policy, observability_sink=sink
+            )
         )
         event = await _submit(manager, target)
 
@@ -753,7 +826,7 @@ class TestLifecycle:
             async def transition(self, request: TransitionFeedbackRequest) -> FeedbackEvent:
                 raise FeedbackConflictError("changed", feedback_id=request.feedback_id)
 
-        manager = FeedbackManager(store=AlwaysConflicting())
+        manager = FeedbackManager(FeedbackManagerConfig(store=AlwaysConflicting()))
         event = await _submit(manager, target)
 
         with pytest.raises(FeedbackConflictError, match="kept changing"):
@@ -771,7 +844,9 @@ class TestRetention:
                     raise FeedbackLifecycleError("kept by policy")
 
         store = InMemoryFeedbackStore()
-        manager = FeedbackManager(store=store, lifecycle_policy=KeepFlagged())
+        manager = FeedbackManager(
+            FeedbackManagerConfig(store=store, lifecycle_policy=KeepFlagged())
+        )
         received = await _submit(manager, target)
         acknowledged = await _submit(manager, target)
         await manager.acknowledge(FeedbackIdRequest(feedback_id=acknowledged.feedback_id))
@@ -840,7 +915,7 @@ class TestRetention:
                     snapshot.append(self.deleted)
                 return snapshot
 
-        manager = FeedbackManager(store=RacingStore())
+        manager = FeedbackManager(FeedbackManagerConfig(store=RacingStore()))
         raced = await _submit(manager, target)
 
         expired = await manager.expire_overdue(

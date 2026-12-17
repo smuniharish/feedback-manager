@@ -23,6 +23,7 @@ from feedback_manager.integrations.frameworks.langchain.context import (
     execution_context_from_snapshot,
 )
 from feedback_manager.integrations.frameworks.langchain.experience import (
+    ExperienceCallbackConfig,
     ExperienceCallbackHandler,
 )
 from feedback_manager.integrations.frameworks.langchain.failures import (
@@ -32,7 +33,10 @@ from feedback_manager.integrations.frameworks.langchain.failures import (
 from feedback_manager.integrations.frameworks.langchain.interrupt import (
     LangGraphHumanInTheLoopBridge,
 )
-from feedback_manager.integrations.frameworks.langchain.learning import LangChainContextInjector
+from feedback_manager.integrations.frameworks.langchain.learning import (
+    LangChainContextInjector,
+    LangChainContextInjectorConfig,
+)
 from feedback_manager.integrations.frameworks.langchain.streaming import (
     INTERRUPT_KEY,
     extract_interrupts,
@@ -41,11 +45,13 @@ from feedback_manager.integrations.frameworks.langchain.tools import capture_too
 
 __all__ = [
     "INTERRUPT_KEY",
+    "ExperienceCallbackConfig",
     "ExperienceCallbackHandler",
     "FeedbackCallbackHandler",
     "LangChainAdapter",
     "LangChainContextExtractor",
     "LangChainContextInjector",
+    "LangChainContextInjectorConfig",
     "LangChainFailureClassifier",
     "LangGraphHumanInTheLoopBridge",
     "capture_tool_feedback",

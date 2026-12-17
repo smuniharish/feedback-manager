@@ -12,6 +12,7 @@ from feedback_manager.learning.bridge import (
     FeedbackSyncResult,
     LearningAction,
     LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
     ReplayFeedbackRequest,
     SyncChangesRequest,
     SyncChangesResult,
@@ -24,22 +25,30 @@ from feedback_manager.learning.mapping import (
     LearningDisposition,
     MapFeedbackRequest,
     SignalKind,
+    SourceIdRequest,
 )
-from feedback_manager.learning.scope import ContextScopeResolver, ScopeResolver
+from feedback_manager.learning.scope import (
+    ContextScopeResolver,
+    ContextScopeResolverConfig,
+    ScopeResolver,
+)
 
 __all__ = [
     "ContextScopeResolver",
+    "ContextScopeResolverConfig",
     "DefaultFeedbackExperienceMapper",
     "FeedbackExperienceMapper",
     "FeedbackMapping",
     "FeedbackSyncResult",
     "LearnWeaveFeedbackBridge",
+    "LearnWeaveFeedbackBridgeConfig",
     "LearningAction",
     "LearningDisposition",
     "MapFeedbackRequest",
     "ReplayFeedbackRequest",
     "ScopeResolver",
     "SignalKind",
+    "SourceIdRequest",
     "SyncChangesRequest",
     "SyncChangesResult",
     "SyncFeedbackRequest",

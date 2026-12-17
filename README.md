@@ -194,11 +194,19 @@ agent retrieves them:
 ```python
 from learnweave import LearnWeave
 
-from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+from feedback_manager.learning import (
+    ContextScopeResolver,
+    ContextScopeResolverConfig,
+    LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
+)
 
 async with LearnWeave() as learnweave:
+    resolver = ContextScopeResolver(ContextScopeResolverConfig(namespace="support"))
     manager.subscribe(
-        LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver("support"))
+        LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+        )
     )
 ```
 
@@ -229,12 +237,12 @@ See the [custom framework guide](https://feedback-manager.readthedocs.io/en/late
 
 ### Your own database
 
-Feedback is kept in memory by default. Subclass `FeedbackStore` and pass it to
-`FeedbackManager`; `feedback_manager.testing.FeedbackStoreContract` checks your
-store against the contract:
+Feedback is kept in memory by default. Subclass `FeedbackStore` and set it as
+`store` on `FeedbackManagerConfig`; `feedback_manager.testing.FeedbackStoreContract`
+checks your store against the contract:
 
 ```python
-from feedback_manager import FeedbackManager
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
 from feedback_manager.contracts import FeedbackStore
 
 
@@ -245,7 +253,7 @@ class MyStore(FeedbackStore):
     async def query(self, query): ...
 
 
-manager = FeedbackManager(store=MyStore())
+manager = FeedbackManager(FeedbackManagerConfig(store=MyStore()))
 ```
 
 See the [SQLite store](https://feedback-manager.readthedocs.io/en/latest/how-to/custom-store/)

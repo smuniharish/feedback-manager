@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from functools import cache
 from html import escape
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from learnweave import LearnWeave
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from feedback_manager.api.requests import (
@@ -41,10 +43,13 @@ from feedback_manager.core.categories import FeedbackCategory
 from feedback_manager.core.context import ExecutionContext
 from feedback_manager.core.sources import FeedbackSource
 from feedback_manager.core.status import FeedbackStatus
-from feedback_manager.errors import FeedbackNotFoundError, FeedbackValidationError
+from feedback_manager.errors import (
+    FeedbackConfigurationError,
+    FeedbackNotFoundError,
+    FeedbackValidationError,
+)
 
 if TYPE_CHECKING:
-    from learnweave import LearnWeave
     from learnweave.consumption import RetrievedKnowledge, RetrieveKnowledgeRequest
 
     from feedback_manager.api.manager import FeedbackManager
@@ -212,6 +217,34 @@ def render_learned_context(knowledge: RetrievedKnowledge) -> str:
     return f"{LEARNED_CONTEXT_HEADER}\n<learned_context>\n{body}\n</learned_context>"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ContextInjectorConfig:
+    """The configuration of a `LearnedContextInjector`.
+
+    Attributes:
+        learnweave: An open `learnweave.LearnWeave` instance.
+        max_context_chars: Upper bound on the rendered text; the least relevant
+            items are dropped until it fits.
+
+    Raises:
+        FeedbackConfigurationError: If ``learnweave`` is not a
+            `learnweave.LearnWeave`.
+        FeedbackValidationError: If ``max_context_chars`` is not a positive integer.
+    """
+
+    learnweave: LearnWeave
+    max_context_chars: int = 4_000
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.learnweave, LearnWeave):
+            raise FeedbackConfigurationError(
+                f"learnweave must be a LearnWeave, not {type(self.learnweave).__name__}"
+            )
+        limit = self.max_context_chars
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise FeedbackValidationError("max_context_chars must be a positive integer")
+
+
 class LearnedContextInjector[Rendered](ABC):
     """Retrieves LearnWeave knowledge for a task and renders it for one framework.
 
@@ -220,20 +253,24 @@ class LearnedContextInjector[Rendered](ABC):
     ``context={"actor": agent_id}`` so knowledge learned for that agent applies.
     Subclasses implement `render`, for example as a framework message.
 
-    Args:
-        learnweave: An open `learnweave.LearnWeave` instance.
-        max_context_chars: Upper bound on the rendered text; the least relevant
-            items are dropped until it fits.
+    Example:
+        ```python
+        injector = TextContextInjector(ContextInjectorConfig(learnweave=learnweave))
+        ```
 
     Raises:
-        FeedbackValidationError: If ``max_context_chars`` is not positive.
+        FeedbackConfigurationError: If ``config`` is not a `ContextInjectorConfig`.
     """
 
-    def __init__(self, learnweave: LearnWeave, *, max_context_chars: int = 4_000) -> None:
-        if max_context_chars < 1:
-            raise FeedbackValidationError("max_context_chars must be positive")
-        self.learnweave = learnweave
-        self.max_context_chars = max_context_chars
+    def __init__(self, config: ContextInjectorConfig) -> None:
+        if not isinstance(config, ContextInjectorConfig):
+            raise FeedbackConfigurationError(
+                f"{type(self).__name__} expects a ContextInjectorConfig, "
+                f"not {type(config).__name__}"
+            )
+        self.config = config
+        self.learnweave = config.learnweave
+        self.max_context_chars = config.max_context_chars
 
     async def retrieve(self, request: RetrieveKnowledgeRequest) -> RetrievedKnowledge:
         """Return the knowledge that applies to ``request``."""
@@ -290,6 +327,7 @@ class FrameworkAdapter(ABC):
 
 __all__ = [
     "LEARNED_CONTEXT_HEADER",
+    "ContextInjectorConfig",
     "ExecutionContextExtractor",
     "FailureClassifier",
     "FrameworkAdapter",

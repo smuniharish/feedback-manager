@@ -93,11 +93,13 @@ Calls that bypass LangChain runnables, such as direct MCP client calls,
 produce no callbacks. Wrap them:
 
 ```python
+from feedback_manager.integrations import CaptureToolFeedbackRequest
 from feedback_manager.integrations.frameworks.langchain import capture_tool_feedback
 
-async with capture_tool_feedback(
-    manager, tool_call_id=call_id, tool_name="search", execution_context=context
-):
+request = CaptureToolFeedbackRequest(
+    manager=manager, tool_call_id=call_id, tool_name="search", execution_context=context
+)
+async with capture_tool_feedback(request):
     result = await session.call_tool("search", arguments)
 ```
 
@@ -168,9 +170,15 @@ request. For several pending interrupts, pass
 ## Route evaluator scores to a review queue
 
 ```python
-from feedback_manager import FeedbackEvent, FeedbackManager
+from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackManagerConfig
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
-from feedback_manager.routing import DefaultFeedbackRouter, RoutingRule, all_of, by_source
+from feedback_manager.routing import (
+    DefaultFeedbackRouter,
+    DefaultFeedbackRouterConfig,
+    RoutingRule,
+    all_of,
+    by_source,
+)
 
 
 class ReviewQueue(FeedbackHandler):
@@ -184,10 +192,9 @@ def low_score(feedback: FeedbackEvent) -> bool:
     return isinstance(score, float) and score < 0.5
 
 
-router = DefaultFeedbackRouter(
-    [RoutingRule(all_of(by_source("evaluator"), low_score), [ReviewQueue()], name="low scores")]
-)
-manager = FeedbackManager(router=router)
+rule = RoutingRule(all_of(by_source("evaluator"), low_score), [ReviewQueue()], name="low scores")
+router = DefaultFeedbackRouter(DefaultFeedbackRouterConfig(rules=[rule]))
+manager = FeedbackManager(FeedbackManagerConfig(router=router))
 ```
 
 Handlers run in sequence before `submit` returns; keep them fast. Check value
@@ -201,12 +208,16 @@ Share one runtime between the instrumented graph and the manager:
 from agxai import XAIConfig, XAIRuntime
 from langchain_core.runnables import RunnableConfig
 
-from feedback_manager import ExecutionContext, FeedbackManager
+from feedback_manager import ExecutionContext, FeedbackManager, FeedbackManagerConfig
 from feedback_manager.integrations.frameworks.langchain import execution_context_from_config
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 
 xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="refunds"))
-manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))
+manager = FeedbackManager(FeedbackManagerConfig(provenance_provider=provider))
 graph = xai.instrument(builder.compile())
 
 
@@ -331,7 +342,7 @@ The redaction policy runs before anything else sees the event. If it fails,
 nothing is stored.
 
 ```python
-from feedback_manager import FeedbackEvent, FeedbackManager
+from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackManagerConfig
 from feedback_manager.contracts import FeedbackRedactionPolicy
 
 
@@ -341,7 +352,7 @@ class DropContactDetails(FeedbackRedactionPolicy):
         return feedback.model_copy(update={"payload": payload})
 
 
-manager = FeedbackManager(redaction_policy=DropContactDetails())
+manager = FeedbackManager(FeedbackManagerConfig(redaction_policy=DropContactDetails()))
 ```
 
 ## Enforce business rules on transitions
@@ -416,6 +427,7 @@ order: keep the event with the latest `updated_at`, or re-read it with `get`.
 ## Send metrics to your monitoring
 
 ```python
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
 from feedback_manager.observability import ObservabilityEvent, ObservabilitySink
 
 LABELS = ("source", "category", "stage")
@@ -427,7 +439,7 @@ class MetricsSink(ObservabilitySink):
         counter.add(1, {"event": event.name, **labels})  # your metrics client
 
 
-manager = FeedbackManager(observability_sink=MetricsSink())
+manager = FeedbackManager(FeedbackManagerConfig(observability_sink=MetricsSink()))
 ```
 
 `emit` runs inline: hand network calls to a background worker.

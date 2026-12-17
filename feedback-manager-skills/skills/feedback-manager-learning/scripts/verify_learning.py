@@ -22,6 +22,10 @@ import traceback
 from importlib import metadata
 from typing import Any
 
+from feedback_manager import FeedbackManagerConfig
+from feedback_manager.integrations import ContextInjectorConfig
+from feedback_manager.learning import ContextScopeResolverConfig, LearnWeaveFeedbackBridgeConfig
+
 TENANT = "verify-tenant"
 AGENT = "verify-agent"
 LESSON = "Validate tool results before acting"
@@ -80,9 +84,16 @@ async def checks() -> list[dict[str, Any]]:
     )
     scope = Scope(tenant_id=TENANT, namespace=f"verify:agent:{AGENT}")
     store = InMemoryFeedbackStore()
-    manager = FeedbackManager(store=store, observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(
+        FeedbackManagerConfig(store=store, observability_sink=NoOpObservabilitySink())
+    )
     async with LearnWeave(config) as learnweave:
-        bridge = LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver("verify"))
+        bridge = LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(
+                learnweave=learnweave,
+                scope_resolver=ContextScopeResolver(ContextScopeResolverConfig(namespace="verify")),
+            )
+        )
         events = []
         for run in range(1, 6):
             event = await manager.submit(
@@ -152,7 +163,9 @@ async def checks() -> list[dict[str, Any]]:
                 principal="verify-reviewer",
             )
         )
-        context = await TextContextInjector(learnweave).build(request)
+        context = await TextContextInjector(ContextInjectorConfig(learnweave=learnweave)).build(
+            request
+        )
         check(
             "approved knowledge reaches the agent as reference data",
             context is not None and "<learned_context>" in context and LESSON in context,
@@ -183,7 +196,10 @@ async def checks() -> list[dict[str, Any]]:
             "rejected feedback retracts its experience and withdraws the knowledge",
             retracted.action is LearningAction.RETRACTED
             and knowledge.status is not KnowledgeStatus.ACTIVE
-            and await TextContextInjector(learnweave).build(request) is None,
+            and await TextContextInjector(ContextInjectorConfig(learnweave=learnweave)).build(
+                request
+            )
+            is None,
             f"{retracted.action.value}, {knowledge.status.value}",
         )
     return results

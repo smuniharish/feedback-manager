@@ -13,10 +13,14 @@ from feedback_manager import (
     ExecutionContext,
     FeedbackConfigurationError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackTarget,
     SubmitFeedbackRequest,
 )
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -95,8 +99,8 @@ async def test_a_store_registered_on_the_runtime_is_used_by_default() -> None:
     xai = _runtime()
     store = AuditedStore()
     xai.register(store)
-    provider = AgxaiProvenanceProvider(xai)
-    manager = FeedbackManager(provenance_provider=provider)
+    provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))
+    manager = FeedbackManager(FeedbackManagerConfig(provenance_provider=provider))
     with xai.collect_runs() as runs:
         await xai.instrument(_graph()).ainvoke({})
     queries_during_run = store.queries
@@ -116,8 +120,8 @@ async def test_an_explicit_store_takes_precedence_over_the_runtime_store() -> No
     replica = AuditedStore()
     await replica.write(runs[0].execution)
     xai.registry.remove(ProvenanceStore)
-    provider = AgxaiProvenanceProvider(xai, store=replica)
-    manager = FeedbackManager(provenance_provider=provider)
+    provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai, store=replica))
+    manager = FeedbackManager(FeedbackManagerConfig(provenance_provider=provider))
 
     feedback = await _feedback_for(manager, str(runs[0].run_id))
 
@@ -129,4 +133,4 @@ async def test_an_explicit_store_takes_precedence_over_the_runtime_store() -> No
 
 def test_the_store_must_be_an_agxai_provenance_store() -> None:
     with pytest.raises(FeedbackConfigurationError, match="ProvenanceStore"):
-        AgxaiProvenanceProvider(_runtime(), store=object())  # type: ignore[arg-type]
+        AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=_runtime(), store=object()))  # type: ignore[arg-type]

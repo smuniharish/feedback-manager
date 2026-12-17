@@ -9,6 +9,8 @@ any agent framework ``agxai`` instruments, including custom ones built on
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -18,20 +20,22 @@ from agxai import (
     Execution,
     ExplanationEngine,
     ObservabilityProvider,
+    PluginRegistration,
     PolicyProvider,
     ProvenanceStore,
     StoreFilter,
+    XAIConfig,
+    XAIPlugin,
     XAIRuntime,
 )
 
+from feedback_manager._compat import deprecated, resolve_config
 from feedback_manager.contracts.provenance import ProvenanceProvider
 from feedback_manager.core.provenance import FeedbackProvenanceReference
 from feedback_manager.errors import FeedbackConfigurationError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    from agxai import Decision, Evidence, XAIConfig, XAIPlugin
+    from agxai import Decision, Evidence
 
     from feedback_manager.core.context import ExecutionContext
     from feedback_manager.core.events import FeedbackEvent
@@ -39,30 +43,29 @@ if TYPE_CHECKING:
 _PAGE_SIZE = 100
 
 
-def create_agxai_runtime(
-    *,
-    config: XAIConfig | None = None,
-    plugins: Sequence[XAIPlugin] = (),
-    store: ProvenanceStore | None = None,
-    observability: ObservabilityProvider | None = None,
-    attribution: AttributionEngine | None = None,
-    explanation: ExplanationEngine | None = None,
-    policy: PolicyProvider | None = None,
-    capture_policy: CapturePolicy | None = None,
-) -> XAIRuntime:
-    """Build an ``agxai.XAIRuntime`` with any of its components replaced.
+_CAPABILITIES: tuple[tuple[str, type[Any]], ...] = (
+    ("store", ProvenanceStore),
+    ("observability", ObservabilityProvider),
+    ("attribution", AttributionEngine),
+    ("explanation", ExplanationEngine),
+    ("policy", PolicyProvider),
+    ("capture_policy", CapturePolicy),
+)
 
-    Every ``agxai`` extension point can be supplied here: the configuration,
-    including the runtime's identity and custom state capture, plugins, and
-    each registered capability. A capability left as ``None`` keeps agxai's
-    default. Instrument your graphs with the returned runtime and pass it to
-    `AgxaiProvenanceProvider`.
 
-    Args:
-        config: ``agxai.XAIConfig``: identity (``application_id``,
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AgxaiRuntimeConfig:
+    """The components `create_agxai_runtime` builds an ``agxai.XAIRuntime`` from.
+
+    A capability left as ``None`` keeps agxai's default.
+
+    Attributes:
+        xai_config: ``agxai.XAIConfig``: identity (``application_id``,
             ``tenant_id``, ``graph_id``), capture, redaction, failure and
             concurrency settings.
-        plugins: ``agxai.XAIPlugin`` instances that receive semantic artifacts.
+        plugins: ``agxai.XAIPlugin`` instances, or ``agxai.PluginRegistration``
+            objects that name them, that receive semantic artifacts; stored as a
+            tuple.
         store: The ``agxai.ProvenanceStore`` that records executions.
         observability: The ``agxai.ObservabilityProvider`` canonical events go to.
         attribution: The ``agxai.AttributionEngine`` that scores decisions.
@@ -70,42 +73,120 @@ def create_agxai_runtime(
         policy: The ``agxai.PolicyProvider`` that filters explanations by audience.
         capture_policy: The ``agxai.CapturePolicy`` that gates captured events.
 
+    Raises:
+        FeedbackConfigurationError: If a component or plugin is not an
+            instance of its ``agxai`` base class.
+    """
+
+    xai_config: XAIConfig | None = None
+    plugins: Sequence[XAIPlugin | PluginRegistration] = ()
+    store: ProvenanceStore | None = None
+    observability: ObservabilityProvider | None = None
+    attribution: AttributionEngine | None = None
+    explanation: ExplanationEngine | None = None
+    policy: PolicyProvider | None = None
+    capture_policy: CapturePolicy | None = None
+
+    def __post_init__(self) -> None:
+        if self.xai_config is not None and not isinstance(self.xai_config, XAIConfig):
+            raise FeedbackConfigurationError(
+                f"xai_config must be an agxai.XAIConfig, not {type(self.xai_config).__name__}"
+            )
+        if isinstance(self.plugins, str | bytes) or not isinstance(self.plugins, Sequence):
+            raise FeedbackConfigurationError(
+                "plugins must be a sequence of agxai.XAIPlugin or agxai.PluginRegistration"
+            )
+        for plugin in self.plugins:
+            if not isinstance(plugin, XAIPlugin | PluginRegistration):
+                raise FeedbackConfigurationError(
+                    "plugins must contain agxai.XAIPlugin or agxai.PluginRegistration objects, "
+                    f"not {type(plugin).__name__}"
+                )
+        object.__setattr__(self, "plugins", tuple(self.plugins))
+        for name, capability in _CAPABILITIES:
+            provider = getattr(self, name)
+            if provider is not None and not isinstance(provider, capability):
+                raise FeedbackConfigurationError(
+                    f"{name} must be an agxai.{capability.__name__}, not {type(provider).__name__}"
+                )
+
+
+def create_agxai_runtime(config: AgxaiRuntimeConfig | None = None, /, **legacy: Any) -> XAIRuntime:
+    """Build an ``agxai.XAIRuntime`` with any of its components replaced.
+
+    Every ``agxai`` extension point can be supplied through
+    `AgxaiRuntimeConfig`: the configuration, including the runtime's identity
+    and custom state capture, plugins, and each registered capability.
+    Instrument your graphs with the returned runtime and pass it to
+    `AgxaiProvenanceProvider`.
+
+    Example:
+        ```python
+        runtime = create_agxai_runtime(AgxaiRuntimeConfig(store=store))
+        ```
+
+    The deprecated keyword form ``create_agxai_runtime(config=..., store=...)``
+    still works and warns (``config`` maps to ``xai_config``); it will be
+    removed in 0.5.0.
+
     Returns:
         The configured runtime.
 
     Raises:
-        FeedbackConfigurationError: If a component or plugin is not an instance
-            of its ``agxai`` base class, or ``agxai`` rejects the configuration.
+        FeedbackConfigurationError: If the configuration is invalid or
+            ``agxai`` rejects it.
     """
-    capabilities: tuple[tuple[str, type[Any], object | None], ...] = (
-        ("store", ProvenanceStore, store),
-        ("observability", ObservabilityProvider, observability),
-        ("attribution", AttributionEngine, attribution),
-        ("explanation", ExplanationEngine, explanation),
-        ("policy", PolicyProvider, policy),
-        ("capture_policy", CapturePolicy, capture_policy),
-    )
-    for name, capability, provider in capabilities:
-        if provider is not None and not isinstance(provider, capability):
-            raise FeedbackConfigurationError(
-                f"{name} must be an agxai.{capability.__name__}, not {type(provider).__name__}"
-            )
+    if "config" in legacy:
+        legacy = {**legacy}
+        legacy["xai_config"] = legacy.pop("config")
+    config = resolve_config(AgxaiRuntimeConfig, config, legacy, api="create_agxai_runtime")
     try:
-        runtime = XAIRuntime(config)
-        for plugin in plugins:
+        runtime = XAIRuntime(config.xai_config)
+        for plugin in config.plugins:
             runtime.plugins.add(plugin)
     except (TypeError, ValueError) as error:
         raise FeedbackConfigurationError(str(error)) from error
-    for provider in (store, observability, attribution, explanation, policy, capture_policy):
+    for name, _ in _CAPABILITIES:
+        provider = getattr(config, name)
         if provider is not None:
             runtime.register(provider)
     return runtime
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AgxaiProvenanceProviderConfig:
+    """The runtime and store an `AgxaiProvenanceProvider` reads from.
+
+    Attributes:
+        runtime: The agxai runtime whose active run and identity are used.
+            Defaults to a new runtime with agxai's defaults; read it from
+            `AgxaiProvenanceProvider.runtime` to instrument your graphs.
+        store: Where past runs are read from. Defaults to the store registered
+            on ``runtime``.
+
+    Raises:
+        FeedbackConfigurationError: If ``runtime`` is not an ``agxai.XAIRuntime``
+            or ``store`` is not an ``agxai.ProvenanceStore``.
+    """
+
+    runtime: XAIRuntime | None = None
+    store: ProvenanceStore | None = None
+
+    def __post_init__(self) -> None:
+        if self.runtime is not None and not isinstance(self.runtime, XAIRuntime):
+            raise FeedbackConfigurationError(
+                f"runtime must be an agxai.XAIRuntime, not {type(self.runtime).__name__}"
+            )
+        if self.store is not None and not isinstance(self.store, ProvenanceStore):
+            raise FeedbackConfigurationError(
+                f"store must be an agxai.ProvenanceStore, not {type(self.store).__name__}"
+            )
+
+
 class AgxaiProvenanceProvider(ProvenanceProvider):
     """Builds `FeedbackProvenanceReference` objects from an ``agxai.XAIRuntime``.
 
-    Pass one to ``FeedbackManager(provenance_provider=...)``; call `resolve`
+    Pass one to ``FeedbackManagerConfig(provenance_provider=...)``; call `resolve`
     yourself to resolve provenance for an existing event, for example after
     loading it from a store.
 
@@ -132,33 +213,36 @@ class AgxaiProvenanceProvider(ProvenanceProvider):
     explanation, policies, plugins, configuration), build the runtime with
     `create_agxai_runtime` or ``XAIRuntime.register``.
 
-    Args:
-        runtime: The agxai runtime whose active run and identity are used.
-            Defaults to a new runtime with agxai's defaults; read it from
-            `runtime` to instrument your graphs.
-        store: Where past runs are read from. Defaults to the store registered
-            on ``runtime``.
+    Example:
+        ```python
+        provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=runtime))
+        ```
+
+    The deprecated forms ``AgxaiProvenanceProvider(runtime, store=...)`` still
+    work and warn; they will be removed in 0.5.0.
 
     Raises:
-        FeedbackConfigurationError: If ``runtime`` is not an ``agxai.XAIRuntime``
-            or ``store`` is not an ``agxai.ProvenanceStore``.
+        FeedbackConfigurationError: If the configuration is invalid.
     """
 
     def __init__(
-        self, runtime: XAIRuntime | None = None, *, store: ProvenanceStore | None = None
+        self,
+        config: AgxaiProvenanceProviderConfig | XAIRuntime | None = None,
+        /,
+        **legacy: Any,
     ) -> None:
-        if runtime is None:
-            runtime = create_agxai_runtime()
-        if not isinstance(runtime, XAIRuntime):
-            raise FeedbackConfigurationError(
-                f"runtime must be an agxai.XAIRuntime, not {type(runtime).__name__}"
+        if config is not None and not isinstance(config, AgxaiProvenanceProviderConfig):
+            deprecated(
+                "passing a runtime to AgxaiProvenanceProvider is deprecated; "
+                "pass an AgxaiProvenanceProviderConfig"
             )
-        if store is not None and not isinstance(store, ProvenanceStore):
-            raise FeedbackConfigurationError(
-                f"store must be an agxai.ProvenanceStore, not {type(store).__name__}"
-            )
-        self._runtime = runtime
-        self._store = store
+            config = AgxaiProvenanceProviderConfig(runtime=config, **legacy)
+            legacy = {}
+        config = resolve_config(
+            AgxaiProvenanceProviderConfig, config, legacy, api="AgxaiProvenanceProvider"
+        )
+        self._runtime = config.runtime if config.runtime is not None else create_agxai_runtime()
+        self._store = config.store
 
     @property
     def runtime(self) -> XAIRuntime:
@@ -289,4 +373,9 @@ def _reference(
     )
 
 
-__all__ = ["AgxaiProvenanceProvider", "create_agxai_runtime"]
+__all__ = [
+    "AgxaiProvenanceProvider",
+    "AgxaiProvenanceProviderConfig",
+    "AgxaiRuntimeConfig",
+    "create_agxai_runtime",
+]

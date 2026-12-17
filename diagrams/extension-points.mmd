@@ -41,7 +41,7 @@ classDiagram
     }
     class FailurePolicy {
         +modes
-        +run_stage()
+        +run_stage(RunStageRequest)
     }
     FeedbackManager --> FeedbackStore
     FeedbackManager --> FeedbackRouter

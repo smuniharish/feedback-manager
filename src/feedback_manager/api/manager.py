@@ -11,21 +11,22 @@ from typing import TYPE_CHECKING, Any, Self
 from pydantic import ConfigDict, TypeAdapter, ValidationError
 
 from feedback_manager import _logging
+from feedback_manager._compat import deprecated, resolve_config
+from feedback_manager.api.config import FeedbackManagerConfig
+from feedback_manager.api.requests import (
+    CloseFeedbackRequest,
+    ExpireOverdueRequest,
+    FeedbackIdRequest,
+    SubmitFeedbackRequest,
+    TenantScopeRequest,
+)
 from feedback_manager.api.scoped import TenantFeedbackManager
 from feedback_manager.api.stream import FeedbackStream
 from feedback_manager.api.subscription import Subscription
-from feedback_manager.contracts.correlator import FeedbackCorrelator
 from feedback_manager.contracts.handler import FeedbackHandler, FeedbackHandlerResult
-from feedback_manager.contracts.policy import (
-    AuthorizeTransitionRequest,
-    FeedbackLifecyclePolicy,
-    FeedbackRedactionPolicy,
-)
-from feedback_manager.contracts.provenance import ProvenanceProvider
-from feedback_manager.contracts.router import FeedbackRouter
+from feedback_manager.contracts.policy import AuthorizeTransitionRequest
 from feedback_manager.contracts.store import (
     FeedbackQuery,
-    FeedbackStore,
     GetFeedbackRequest,
     TransitionFeedbackRequest,
 )
@@ -61,7 +62,7 @@ from feedback_manager.observability.hooks import (
     ObservabilityEvent,
     ObservabilitySink,
 )
-from feedback_manager.policies.failure import FailurePolicy, FeedbackStage
+from feedback_manager.policies.failure import FailurePolicy, FeedbackStage, RunStageRequest
 from feedback_manager.routing.default_router import DefaultFeedbackRouter
 from feedback_manager.storage.memory import InMemoryFeedbackStore
 
@@ -70,12 +71,10 @@ if TYPE_CHECKING:
     from types import TracebackType
     from uuid import UUID
 
-    from feedback_manager.api.requests import (
-        CloseFeedbackRequest,
-        ExpireOverdueRequest,
-        FeedbackIdRequest,
-        SubmitFeedbackRequest,
-    )
+    from feedback_manager.contracts.correlator import FeedbackCorrelator
+    from feedback_manager.contracts.router import FeedbackRouter
+    from feedback_manager.contracts.store import FeedbackStore
+    from feedback_manager.observability.hooks import ObservabilitySink
 
 _logger = _logging.get_logger("feedback_manager.manager")
 
@@ -107,66 +106,46 @@ class FeedbackManager:
 
     Every collaborator is optional: ``FeedbackManager()`` keeps feedback in
     memory, correlates it by run, thread, or checkpoint, routes nothing, and
-    logs observability events. Pass your own implementations to use
+    logs observability events. Pass a `FeedbackManagerConfig` to use
     production infrastructure. Instances share no state, so several managers
     (per tenant or per test) coexist in one process.
 
-    Args:
-        store: Persists feedback. Defaults to `InMemoryFeedbackStore`.
-        router: Selects handlers for new feedback. Defaults to a
-            `DefaultFeedbackRouter` without rules, which routes nothing.
-        correlator: Assigns correlation IDs. Defaults to `DefaultFeedbackCorrelator`.
-        provenance_provider: Resolves where new feedback came from, for
-            example `AgxaiProvenanceProvider`. When given, new feedback gets a
-            `FeedbackProvenanceReference` to the run it refers to.
-        lifecycle_policy: Business rules checked before every transition.
-        redaction_policy: Redacts new feedback before it is processed or stored.
-        failure_policy: The failure mode of each processing stage. Defaults to
-            best-effort for every stage.
-        observability_sink: Receives observability events. Defaults to
-            `LoggingObservabilitySink`.
+    Example:
+        ```python
+        manager = FeedbackManager(FeedbackManagerConfig(store=store, router=router))
+        ```
+
+    The deprecated form ``FeedbackManager(store=..., router=...)`` still works
+    and warns; it will be removed in 0.5.0.
 
     Raises:
-        FeedbackConfigurationError: If a collaborator has the wrong type.
+        FeedbackConfigurationError: If ``config`` is not a
+            `FeedbackManagerConfig`, both forms are passed, or a collaborator
+            has the wrong type.
     """
 
-    def __init__(
-        self,
-        *,
-        store: FeedbackStore | None = None,
-        router: FeedbackRouter | None = None,
-        correlator: FeedbackCorrelator | None = None,
-        provenance_provider: ProvenanceProvider | None = None,
-        lifecycle_policy: FeedbackLifecyclePolicy | None = None,
-        redaction_policy: FeedbackRedactionPolicy | None = None,
-        failure_policy: FailurePolicy | None = None,
-        observability_sink: ObservabilitySink | None = None,
-    ) -> None:
-        for value, expected, name in (
-            (store, FeedbackStore, "store"),
-            (router, FeedbackRouter, "router"),
-            (correlator, FeedbackCorrelator, "correlator"),
-            (provenance_provider, ProvenanceProvider, "provenance_provider"),
-            (lifecycle_policy, FeedbackLifecyclePolicy, "lifecycle_policy"),
-            (redaction_policy, FeedbackRedactionPolicy, "redaction_policy"),
-            (failure_policy, FailurePolicy, "failure_policy"),
-            (observability_sink, ObservabilitySink, "observability_sink"),
-        ):
-            if value is not None and not isinstance(value, expected):
-                raise FeedbackConfigurationError(
-                    f"{name} must be a {expected.__name__}, not {type(value).__name__}"
-                )
-        self._store: FeedbackStore = store if store is not None else InMemoryFeedbackStore()
-        self._router: FeedbackRouter = router if router is not None else DefaultFeedbackRouter()
-        self._correlator: FeedbackCorrelator = (
-            correlator if correlator is not None else DefaultFeedbackCorrelator()
+    def __init__(self, config: FeedbackManagerConfig | None = None, /, **legacy: Any) -> None:
+        config = resolve_config(FeedbackManagerConfig, config, legacy, api="FeedbackManager")
+        self.config = config
+        self._store: FeedbackStore = (
+            config.store if config.store is not None else InMemoryFeedbackStore()
         )
-        self._provenance = provenance_provider
-        self._lifecycle_policy = lifecycle_policy
-        self._redaction_policy = redaction_policy
-        self._failure_policy = failure_policy if failure_policy is not None else FailurePolicy()
+        self._router: FeedbackRouter = (
+            config.router if config.router is not None else DefaultFeedbackRouter()
+        )
+        self._correlator: FeedbackCorrelator = (
+            config.correlator if config.correlator is not None else DefaultFeedbackCorrelator()
+        )
+        self._provenance = config.provenance_provider
+        self._lifecycle_policy = config.lifecycle_policy
+        self._redaction_policy = config.redaction_policy
+        self._failure_policy = (
+            config.failure_policy if config.failure_policy is not None else FailurePolicy()
+        )
         self._sink: ObservabilitySink = (
-            observability_sink if observability_sink is not None else LoggingObservabilitySink()
+            config.observability_sink
+            if config.observability_sink is not None
+            else LoggingObservabilitySink()
         )
         self._lock = threading.Lock()
         self._subscribers: dict[object, FeedbackSubscriber] = {}
@@ -174,9 +153,21 @@ class FeedbackManager:
 
     # -- submission ------------------------------------------------------------
 
-    def for_tenant(self, tenant_id: str) -> TenantFeedbackManager:
-        """Return an isolated facade for a tenant authenticated by the host."""
-        return TenantFeedbackManager(self, tenant_id)
+    def for_tenant(self, scope: TenantScopeRequest | str) -> TenantFeedbackManager:
+        """Return an isolated facade for a tenant authenticated by the host.
+
+        The deprecated form ``for_tenant("tenant-a")`` still works and warns;
+        it will be removed in 0.5.0.
+
+        Raises:
+            FeedbackValidationError: If the tenant is blank or not a string.
+        """
+        if not isinstance(scope, TenantScopeRequest):
+            deprecated(
+                "FeedbackManager.for_tenant(tenant_id) is deprecated; pass a TenantScopeRequest"
+            )
+            scope = TenantScopeRequest(tenant_id=scope)
+        return TenantFeedbackManager(self, scope.tenant_id)
 
     async def submit(self, request: SubmitFeedbackRequest) -> FeedbackEvent:
         """Submit new feedback.
@@ -197,6 +188,7 @@ class FeedbackManager:
             FeedbackStoreError: If the store fails.
             FeedbackManagerError: The stage's error type if a ``BLOCKING`` stage fails.
         """
+        _expect(request, SubmitFeedbackRequest)
         event = _build_event(
             source=request.source,
             category=request.category,
@@ -228,18 +220,22 @@ class FeedbackManager:
         self._check_submission_tenant(event, tenant)
         on_error = partial(self._report_failure, event)
         correlation_id = await self._failure_policy.run_stage(
-            FeedbackStage.CORRELATION,
-            partial(self._correlate, event),
-            feedback_id=event.feedback_id,
-            on_error=on_error,
+            RunStageRequest(
+                stage=FeedbackStage.CORRELATION,
+                operation=partial(self._correlate, event),
+                feedback_id=event.feedback_id,
+                on_error=on_error,
+            )
         )
         provenance = None
         if self._provenance is not None:
             provenance = await self._failure_policy.run_stage(
-                FeedbackStage.PROVENANCE,
-                partial(self._provenance.resolve, event),
-                feedback_id=event.feedback_id,
-                on_error=on_error,
+                RunStageRequest(
+                    stage=FeedbackStage.PROVENANCE,
+                    operation=partial(self._provenance.resolve, event),
+                    feedback_id=event.feedback_id,
+                    on_error=on_error,
+                )
             )
         received = event.model_copy(
             update={
@@ -271,6 +267,7 @@ class FeedbackManager:
                 lifecycle policy.
             FeedbackStoreError: If the store fails.
         """
+        _expect(request, FeedbackIdRequest)
         return await self._transition(request.feedback_id, FeedbackStatus.ACKNOWLEDGED)
 
     async def mark_handled(self, request: FeedbackIdRequest) -> FeedbackEvent:
@@ -278,6 +275,7 @@ class FeedbackManager:
 
         Raises the same errors as `acknowledge`.
         """
+        _expect(request, FeedbackIdRequest)
         return await self._transition(request.feedback_id, FeedbackStatus.HANDLED)
 
     async def resolve(self, request: CloseFeedbackRequest) -> FeedbackEvent:
@@ -303,6 +301,7 @@ class FeedbackManager:
         return await self._close(request, FeedbackStatus.CANCELLED)
 
     async def _close(self, request: CloseFeedbackRequest, status: FeedbackStatus) -> FeedbackEvent:
+        _expect(request, CloseFeedbackRequest)
         return await self._transition(
             request.feedback_id,
             status,
@@ -314,6 +313,7 @@ class FeedbackManager:
 
         Raises the same errors as `acknowledge`.
         """
+        _expect(request, FeedbackIdRequest)
         return await self._transition(request.feedback_id, FeedbackStatus.EXPIRED)
 
     async def expire_overdue(self, request: ExpireOverdueRequest) -> list[FeedbackEvent]:
@@ -331,6 +331,7 @@ class FeedbackManager:
             FeedbackValidationError: If ``now`` is naive.
             FeedbackStoreError: If the store fails.
         """
+        _expect(request, ExpireOverdueRequest)
         cutoff = request.policy.cutoff(request.now)
         expired: list[FeedbackEvent] = []
         for status in _EXPIRABLE:
@@ -349,8 +350,10 @@ class FeedbackManager:
         """Return the requested feedback, or ``None`` when it does not exist.
 
         Raises:
+            FeedbackValidationError: If ``request`` is not a `FeedbackIdRequest`.
             FeedbackStoreError: If the store fails.
         """
+        _expect(request, FeedbackIdRequest)
         return await self._call_store(
             partial(self._store.get, GetFeedbackRequest(feedback_id=request.feedback_id))
         )
@@ -359,8 +362,11 @@ class FeedbackManager:
         """Return the feedback matching ``query``; every event when it is omitted.
 
         Raises:
+            FeedbackValidationError: If ``query`` is not a `FeedbackQuery`.
             FeedbackStoreError: If the store fails.
         """
+        if query is not None:
+            _expect(query, FeedbackQuery)
         return await self._call_store(
             partial(self._store.query, _EVERYTHING if query is None else query)
         )
@@ -538,20 +544,24 @@ class FeedbackManager:
     async def _route(self, event: FeedbackEvent) -> None:
         on_error = partial(self._report_failure, event)
         handlers = await self._failure_policy.run_stage(
-            FeedbackStage.ROUTING,
-            partial(self._select_handlers, event),
-            feedback_id=event.feedback_id,
-            on_error=on_error,
+            RunStageRequest(
+                stage=FeedbackStage.ROUTING,
+                operation=partial(self._select_handlers, event),
+                feedback_id=event.feedback_id,
+                on_error=on_error,
+            )
         )
         if not handlers:
             return
         handled = 0
         for handler in handlers:
             if await self._failure_policy.run_stage(
-                FeedbackStage.HANDLER,
-                partial(_handle, handler, event),
-                feedback_id=event.feedback_id,
-                on_error=on_error,
+                RunStageRequest(
+                    stage=FeedbackStage.HANDLER,
+                    operation=partial(_handle, handler, event),
+                    feedback_id=event.feedback_id,
+                    on_error=on_error,
+                )
             ):
                 handled += 1
         self._emit(FEEDBACK_ROUTED, event, handler_count=len(handlers), handled_count=handled)
@@ -575,10 +585,12 @@ class FeedbackManager:
         on_error = partial(self._report_failure, event)
         for subscriber in subscribers:
             await self._failure_policy.run_stage(
-                FeedbackStage.SUBSCRIBER,
-                partial(subscriber, event),
-                feedback_id=event.feedback_id,
-                on_error=on_error,
+                RunStageRequest(
+                    stage=FeedbackStage.SUBSCRIBER,
+                    operation=partial(subscriber, event),
+                    feedback_id=event.feedback_id,
+                    on_error=on_error,
+                )
             )
 
     @staticmethod
@@ -666,6 +678,11 @@ def _build_event(**fields: Any) -> FeedbackEvent:
         return FeedbackEvent(**fields)
     except ValidationError as exc:
         raise FeedbackValidationError(f"invalid feedback: {_describe(exc)}") from exc
+
+
+def _expect(request: object, kind: type) -> None:
+    if not isinstance(request, kind):
+        raise FeedbackValidationError(f"expected a {kind.__name__}, not {type(request).__name__}")
 
 
 def _resolution(resolution: Mapping[str, Any] | None, reason: str | None) -> JsonObject | None:

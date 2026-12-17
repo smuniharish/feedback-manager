@@ -3,25 +3,25 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 from feedback_manager.integrations.frameworks.langchain.failures import CLASSIFIER
+from feedback_manager.integrations.tools import CaptureToolFeedbackRequest, tool_feedback_request
 from feedback_manager.integrations.tools import capture_tool_feedback as _capture
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
     from feedback_manager.api.manager import FeedbackManager
-    from feedback_manager.core.context import ExecutionContext
+    from feedback_manager.api.scoped import TenantFeedbackManager
 
 
 @asynccontextmanager
 async def capture_tool_feedback(
-    manager: FeedbackManager,
-    *,
-    tool_call_id: str,
-    tool_name: str | None = None,
-    execution_context: ExecutionContext | None = None,
+    request: CaptureToolFeedbackRequest | FeedbackManager | TenantFeedbackManager,
+    /,
+    **legacy: Any,
 ) -> AsyncGenerator[None]:
     """Record a failure of the wrapped tool call as ``TOOL`` feedback, then re-raise it.
 
@@ -33,21 +33,22 @@ async def capture_tool_feedback(
     client:
 
     ```python
-    async with capture_tool_feedback(manager, tool_call_id=call_id, tool_name="search"):
+    request = CaptureToolFeedbackRequest(manager=manager, tool_call_id=call_id, tool_name="search")
+    async with capture_tool_feedback(request):
         result = await session.call_tool("search", arguments)
     ```
 
+    A request without a ``classifier`` uses `LangChainFailureClassifier`. The
+    deprecated form ``capture_tool_feedback(manager, tool_call_id=...)`` still
+    works and warns; it will be removed in 0.5.0.
+
     Raises:
-        FeedbackValidationError: On entry, if ``tool_call_id`` is not a
-            non-empty string.
+        FeedbackValidationError: On entry, if the request is invalid.
     """
-    async with _capture(
-        manager,
-        tool_call_id=tool_call_id,
-        tool_name=tool_name,
-        execution_context=execution_context,
-        classifier=CLASSIFIER,
-    ):
+    request = tool_feedback_request(request, legacy, api="capture_tool_feedback")
+    if request.classifier is None:
+        request = replace(request, classifier=CLASSIFIER)
+    async with _capture(request):
         yield
 
 

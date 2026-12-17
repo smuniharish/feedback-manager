@@ -23,6 +23,7 @@ from feedback_manager import (
     FeedbackCategory,
     FeedbackIdRequest,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackTarget,
     FeedbackTargetType,
     SubmitFeedbackRequest,
@@ -160,7 +161,7 @@ async def main() -> None:
     if not dsn:
         sys.exit(f"Set {DSN_VARIABLE} to the PostgreSQL connection string first.")
     async with await PostgresFeedbackStore.open(dsn) as store:
-        manager = FeedbackManager(store=store)
+        manager = FeedbackManager(FeedbackManagerConfig(store=store))
         for scenario in SCENARIOS:
             feedback = await manager.submit(
                 SubmitFeedbackRequest(

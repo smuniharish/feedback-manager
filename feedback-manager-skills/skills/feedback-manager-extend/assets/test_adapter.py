@@ -28,7 +28,12 @@ from feedback_manager import (
     SubmitFeedbackRequest,
 )
 from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
-from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+from feedback_manager.learning import (
+    ContextScopeResolver,
+    ContextScopeResolverConfig,
+    LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
+)
 
 from adapter_template import Pause, Resume, RunInfo, ToyAdapter  # Replace.
 
@@ -56,7 +61,12 @@ async def teach(learnweave: LearnWeave) -> None:
     """Learn and approve one lesson the way an application does."""
     manager = FeedbackManager()
     manager.subscribe(
-        LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver("trips"))
+        LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(
+                learnweave=learnweave,
+                scope_resolver=ContextScopeResolver(ContextScopeResolverConfig(namespace="trips")),
+            )
+        )
     )
     for run in range(1, 6):
         await manager.submit(

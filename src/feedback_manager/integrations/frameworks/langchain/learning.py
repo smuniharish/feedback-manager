@@ -2,22 +2,48 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from feedback_manager.integrations.base import LearnedContextInjector, render_learned_context
+from feedback_manager.errors import FeedbackConfigurationError
+from feedback_manager.integrations.base import (
+    ContextInjectorConfig,
+    LearnedContextInjector,
+    render_learned_context,
+)
 
 if TYPE_CHECKING:
-    from learnweave import LearnWeave
     from learnweave.consumption import RetrievedKnowledge
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LangChainContextInjectorConfig(ContextInjectorConfig):
+    """The configuration of a `LangChainContextInjector`.
+
+    Attributes:
+        role: ``"system"`` (default) renders a ``SystemMessage``; ``"human"``
+            renders a ``HumanMessage``, for models or policies that keep the
+            system prompt for operator instructions only.
+
+    Raises:
+        FeedbackConfigurationError: If ``role`` is not ``"system"`` or ``"human"``.
+    """
+
+    role: Literal["system", "human"] = "system"
+
+    def __post_init__(self) -> None:
+        super(LangChainContextInjectorConfig, self).__post_init__()
+        if self.role not in ("system", "human"):
+            raise FeedbackConfigurationError(f"role must be 'system' or 'human', not {self.role!r}")
 
 
 class LangChainContextInjector(LearnedContextInjector[BaseMessage]):
     """Renders learned context as a LangChain message to prepend to a model call.
 
     ```python
-    injector = LangChainContextInjector(learnweave)
+    injector = LangChainContextInjector(LangChainContextInjectorConfig(learnweave=learnweave))
     message = await injector.build(
         RetrieveKnowledgeRequest(scope=scope, query=question, context={"actor": agent_id})
     )
@@ -29,25 +55,15 @@ class LangChainContextInjector(LearnedContextInjector[BaseMessage]):
     content derives from feedback, so keep it separate from your own
     instructions.
 
-    Args:
-        learnweave: An open `learnweave.LearnWeave` instance.
-        role: ``"system"`` (default) renders a ``SystemMessage``; ``"human"``
-            renders a ``HumanMessage``, for models or policies that keep the
-            system prompt for operator instructions only.
-        max_context_chars: Upper bound on the rendered text.
+    A plain `ContextInjectorConfig` renders a ``SystemMessage``.
+
+    Raises:
+        FeedbackConfigurationError: If ``config`` is not a `ContextInjectorConfig`.
     """
 
-    def __init__(
-        self,
-        learnweave: LearnWeave,
-        *,
-        role: Literal["system", "human"] = "system",
-        max_context_chars: int = 4_000,
-    ) -> None:
-        super().__init__(learnweave, max_context_chars=max_context_chars)
-        if role not in ("system", "human"):
-            raise ValueError(f"role must be 'system' or 'human', not {role!r}")
-        self._role = role
+    def __init__(self, config: ContextInjectorConfig) -> None:
+        super().__init__(config)
+        self._role = config.role if isinstance(config, LangChainContextInjectorConfig) else "system"
 
     def render(self, knowledge: RetrievedKnowledge) -> BaseMessage:
         """Return the learned context as a message with ``learned_knowledge_ids`` metadata."""
@@ -58,4 +74,4 @@ class LangChainContextInjector(LearnedContextInjector[BaseMessage]):
         return HumanMessage(content=content, additional_kwargs=kwargs)
 
 
-__all__ = ["LangChainContextInjector"]
+__all__ = ["LangChainContextInjector", "LangChainContextInjectorConfig"]

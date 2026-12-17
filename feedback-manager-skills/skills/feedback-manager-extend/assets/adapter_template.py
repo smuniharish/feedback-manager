@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from feedback_manager import ExecutionContext
 from feedback_manager.integrations.base import (
+    ContextInjectorConfig,
     ExecutionContextExtractor,
     FrameworkAdapter,
     HumanInTheLoopBridge,
@@ -99,4 +100,4 @@ class ToyAdapter(FrameworkAdapter):
         return ToyHumanInTheLoopBridge(manager)
 
     def context_injector(self, learnweave: LearnWeave) -> ToyContextInjector:
-        return ToyContextInjector(learnweave)
+        return ToyContextInjector(ContextInjectorConfig(learnweave=learnweave))

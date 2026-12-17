@@ -16,7 +16,7 @@ Two choices make tests precise:
 ```python
 import pytest
 
-from feedback_manager import FeedbackManager
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
 from feedback_manager.observability import ObservabilityEvent
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
 
@@ -40,7 +40,7 @@ def sink() -> RecordingSink:
 def manager(sink: RecordingSink) -> FeedbackManager:
     # Every stage raises, so a broken handler or subscriber fails the test.
     strict = FailurePolicy(modes=dict.fromkeys(FeedbackStage, FailureMode.BLOCKING))
-    return FeedbackManager(failure_policy=strict, observability_sink=sink)
+    return FeedbackManager(FeedbackManagerConfig(failure_policy=strict, observability_sink=sink))
 ```
 
 Create a new manager per test: managers share no state, so tests stay

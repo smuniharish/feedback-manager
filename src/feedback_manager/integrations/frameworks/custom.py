@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from feedback_manager.core.context import ExecutionContext
 from feedback_manager.integrations._values import text_or_none
 from feedback_manager.integrations.base import (
+    ContextInjectorConfig,
     ExecutionContextExtractor,
     FrameworkAdapter,
     HumanInTheLoopBridge,
@@ -107,7 +108,7 @@ class CustomAgentAdapter(FrameworkAdapter):
 
     def context_injector(self, learnweave: LearnWeave) -> TextContextInjector:
         """Return a `TextContextInjector` retrieving from ``learnweave``."""
-        return TextContextInjector(learnweave)
+        return TextContextInjector(ContextInjectorConfig(learnweave=learnweave))
 
 
 __all__ = [

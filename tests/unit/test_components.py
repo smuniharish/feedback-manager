@@ -22,6 +22,7 @@ from feedback_manager.observability import (
 )
 from feedback_manager.routing import (
     DefaultFeedbackRouter,
+    DefaultFeedbackRouterConfig,
     RoutingRule,
     all_of,
     any_of,
@@ -73,19 +74,21 @@ class TestRouting:
     async def test_matching_rules_contribute_handlers_in_order_once(self) -> None:
         first, second, fallback = Handler("first"), Handler("second"), Handler("fallback")
         router = DefaultFeedbackRouter(
-            [
-                RoutingRule(predicate=by_source("human"), handlers=(first, second)),
-                RoutingRule(predicate=by_source("tool"), handlers=(fallback,)),
-                RoutingRule(predicate=by_category("correction"), handlers=(second, first)),
-            ],
-            default_handlers=(fallback,),
+            DefaultFeedbackRouterConfig(
+                rules=[
+                    RoutingRule(predicate=by_source("human"), handlers=(first, second)),
+                    RoutingRule(predicate=by_source("tool"), handlers=(fallback,)),
+                    RoutingRule(predicate=by_category("correction"), handlers=(second, first)),
+                ],
+                default_handlers=(fallback,),
+            )
         )
 
         assert await router.route(_event()) == (first, second)
 
     async def test_defaults_apply_when_no_rule_matches(self) -> None:
         fallback = Handler("fallback")
-        router = DefaultFeedbackRouter(default_handlers=[fallback])
+        router = DefaultFeedbackRouter(DefaultFeedbackRouterConfig(default_handlers=[fallback]))
 
         assert await router.route(_event()) == (fallback,)
         assert await DefaultFeedbackRouter().route(_event()) == ()

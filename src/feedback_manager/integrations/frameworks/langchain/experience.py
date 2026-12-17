@@ -9,7 +9,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.callbacks import AsyncCallbackHandler
-from learnweave import LearnWeaveError, Scope
+from learnweave import LearnWeave, LearnWeaveError, Scope
 from learnweave.core import CollectionMethod, Provenance, SourceKind
 from learnweave.experiences import (
     EvaluationMethod,
@@ -21,7 +21,8 @@ from learnweave.experiences import (
 )
 
 from feedback_manager._logging import get_logger
-from feedback_manager.errors import FeedbackLearningError
+from feedback_manager.api.requests import ExtractContextRequest
+from feedback_manager.errors import FeedbackConfigurationError, FeedbackLearningError
 from feedback_manager.integrations._values import text_or_none
 from feedback_manager.integrations.frameworks.langchain.context import (
     execution_context_from_config,
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from uuid import UUID
 
-    from learnweave import LearnWeave
     from pydantic import JsonValue
 
     from feedback_manager.core.context import ExecutionContext
@@ -62,11 +62,50 @@ class _Run:
     tool_call_id: str | None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExperienceCallbackConfig:
+    """The configuration of an `ExperienceCallbackHandler`.
+
+    Attributes:
+        learnweave: An open `learnweave.LearnWeave` instance.
+        scope: The host-authenticated LearnWeave scope for every run the handler sees.
+        max_executions: The most top-level runs tracked at once.
+        principal: The principal the handler acts as, for LearnWeave's access
+            policy and audit trail.
+
+    Raises:
+        FeedbackConfigurationError: If a field has the wrong type,
+            ``max_executions`` is not positive, or ``principal`` is blank.
+    """
+
+    learnweave: LearnWeave
+    scope: Scope
+    max_executions: int = 10_000
+    principal: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.learnweave, LearnWeave):
+            raise FeedbackConfigurationError(
+                f"learnweave must be a LearnWeave, not {type(self.learnweave).__name__}"
+            )
+        if not isinstance(self.scope, Scope):
+            raise FeedbackConfigurationError("scope must be a learnweave.Scope")
+        limit = self.max_executions
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise FeedbackConfigurationError("max_executions must be a positive integer")
+        if self.principal is not None and (
+            not isinstance(self.principal, str) or not self.principal.strip()
+        ):
+            raise FeedbackConfigurationError("principal must be a non-empty string")
+
+
 class ExperienceCallbackHandler(AsyncCallbackHandler):
     """Record each LangChain or LangGraph run as one LearnWeave execution experience.
 
     ```python
-    handler = ExperienceCallbackHandler(learnweave, scope)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=scope)
+    )
     await graph.ainvoke(inputs, config={"callbacks": [handler]})
     ```
 
@@ -91,28 +130,22 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
     top-level run ends or fails, including when recording it fails.
 
     Raises:
+        FeedbackConfigurationError: If ``config`` is not an `ExperienceCallbackConfig`.
         FeedbackLearningError: From a run's end or error callback, when
             LearnWeave rejects the experience.
     """
 
-    def __init__(
-        self,
-        learnweave: LearnWeave,
-        scope: Scope,
-        *,
-        max_executions: int = 10_000,
-        principal: str | None = None,
-    ) -> None:
-        if not isinstance(scope, Scope):
-            raise TypeError("scope must be a learnweave.Scope")
-        if isinstance(max_executions, bool) or not isinstance(max_executions, int):
-            raise TypeError("max_executions must be an integer")
-        if max_executions < 1:
-            raise ValueError("max_executions must be positive")
-        self.learnweave = learnweave
-        self.scope = scope
-        self.principal = principal
-        self.max_executions = max_executions
+    def __init__(self, config: ExperienceCallbackConfig) -> None:
+        if not isinstance(config, ExperienceCallbackConfig):
+            raise FeedbackConfigurationError(
+                "ExperienceCallbackHandler expects an ExperienceCallbackConfig, "
+                f"not {type(config).__name__}"
+            )
+        self.config = config
+        self.learnweave = config.learnweave
+        self.scope = config.scope
+        self.principal = config.principal
+        self.max_executions = config.max_executions
         self.declined_executions = 0
         self._runs: dict[UUID, _Run] = {}
         self._executions: dict[UUID, _Execution] = {}
@@ -263,7 +296,9 @@ class ExperienceCallbackHandler(AsyncCallbackHandler):
                 max_executions=self.max_executions,
             )
             return
-        context = execution_context_from_config({"metadata": metadata or {}, "run_id": run_id})
+        context = execution_context_from_config(
+            ExtractContextRequest(source={"metadata": metadata or {}, "run_id": run_id})
+        )
         self._executions[run_id] = _Execution(
             execution_id=context.run_id or str(run_id),
             name=name,
@@ -377,4 +412,4 @@ def _version() -> str | None:
         return None
 
 
-__all__ = ["ExperienceCallbackHandler"]
+__all__ = ["ExperienceCallbackConfig", "ExperienceCallbackHandler"]

@@ -12,7 +12,10 @@ from feedback_manager.integrations.frameworks.langchain.failures import (
 from feedback_manager.integrations.frameworks.langchain.interrupt import (
     LangGraphHumanInTheLoopBridge,
 )
-from feedback_manager.integrations.frameworks.langchain.learning import LangChainContextInjector
+from feedback_manager.integrations.frameworks.langchain.learning import (
+    LangChainContextInjector,
+    LangChainContextInjectorConfig,
+)
 
 if TYPE_CHECKING:
     from learnweave import LearnWeave
@@ -47,7 +50,9 @@ class LangChainAdapter(FrameworkAdapter):
 
     def context_injector(self, learnweave: LearnWeave) -> LangChainContextInjector:
         """Return a `LangChainContextInjector` retrieving from ``learnweave``."""
-        return LangChainContextInjector(learnweave, role=self._message_role)
+        return LangChainContextInjector(
+            LangChainContextInjectorConfig(learnweave=learnweave, role=self._message_role)
+        )
 
 
 __all__ = ["LangChainAdapter"]

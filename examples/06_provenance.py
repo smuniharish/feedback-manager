@@ -18,18 +18,27 @@ from langgraph.graph import END, START, StateGraph
 
 from feedback_manager import (
     ExecutionContext,
+    ExtractContextRequest,
     FeedbackCategory,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
     SubmitFeedbackRequest,
 )
 from feedback_manager.integrations.frameworks.langchain import execution_context_from_config
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 
 xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="refunds"))
-manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+manager = FeedbackManager(
+    FeedbackManagerConfig(
+        provenance_provider=AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))
+    )
+)
 
 
 class State(TypedDict, total=False):
@@ -63,7 +72,9 @@ async def report(state: State, config: RunnableConfig) -> State:
             category=FeedbackCategory.REQUEST_FOR_HUMAN,
             target=FeedbackTarget(type=FeedbackTargetType.NODE, id="assess"),
             payload={"route": state["route"]},
-            execution_context=execution_context_from_config(config, node_id="assess"),
+            execution_context=execution_context_from_config(
+                ExtractContextRequest(source=config, node_id="assess")
+            ),
         )
     )
     assert feedback.provenance is not None

@@ -22,7 +22,14 @@ from feedback_manager.errors import (
     FeedbackRoutingError,
     FeedbackSubscriberError,
 )
-from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage, RetentionPolicy
+from feedback_manager.policies import (
+    ExpiryCheckRequest,
+    FailureMode,
+    FailurePolicy,
+    FeedbackStage,
+    RetentionPolicy,
+    RunStageRequest,
+)
 from tests.strategies import NAIVE
 
 
@@ -58,7 +65,12 @@ class TestFailurePolicy:
             FailurePolicy(modes=modes)  # type: ignore[arg-type]
 
     async def test_success_returns_the_result(self) -> None:
-        assert await FailurePolicy().run_stage(FeedbackStage.HANDLER, _succeed) == "ok"
+        assert (
+            await FailurePolicy().run_stage(
+                RunStageRequest(stage=FeedbackStage.HANDLER, operation=_succeed)
+            )
+            == "ok"
+        )
 
     async def test_best_effort_logs_without_exception_contents_and_returns_none(
         self, caplog: pytest.LogCaptureFixture
@@ -68,10 +80,12 @@ class TestFailurePolicy:
 
         with caplog.at_level(logging.WARNING, logger="feedback_manager.policies.failure"):
             result = await FailurePolicy().run_stage(
-                FeedbackStage.SUBSCRIBER,
-                _fail,
-                feedback_id=feedback_id,
-                on_error=lambda stage, exc: seen.append((stage, exc)),
+                RunStageRequest(
+                    stage=FeedbackStage.SUBSCRIBER,
+                    operation=_fail,
+                    feedback_id=feedback_id,
+                    on_error=lambda stage, exc: seen.append((stage, exc)),
+                )
             )
 
         assert result is None
@@ -87,7 +101,9 @@ class TestFailurePolicy:
 
     async def test_best_effort_without_feedback_id(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING, logger="feedback_manager.policies.failure"):
-            await FailurePolicy().run_stage(FeedbackStage.ROUTING, _fail)
+            await FailurePolicy().run_stage(
+                RunStageRequest(stage=FeedbackStage.ROUTING, operation=_fail)
+            )
 
         assert "feedback_id=None" in caplog.text
 
@@ -108,7 +124,11 @@ class TestFailurePolicy:
         policy = FailurePolicy(modes={stage: FailureMode.BLOCKING})
 
         with pytest.raises(error_type) as raised:
-            await policy.run_stage(stage, _fail, on_error=lambda _, exc: seen.append(exc))
+            await policy.run_stage(
+                RunStageRequest(
+                    stage=stage, operation=_fail, on_error=lambda _, exc: seen.append(exc)
+                )
+            )
 
         assert isinstance(raised.value.__cause__, BoomError)
         assert raised.value.context == {"stage": stage.value}
@@ -156,12 +176,12 @@ class TestRetentionPolicy:
         policy = RetentionPolicy(max_pending_age=timedelta(days=1))
         old = _event(status, self.NOW - timedelta(days=2))
 
-        assert policy.is_expired(old, now=self.NOW) is expected
+        assert policy.is_expired(ExpiryCheckRequest(feedback=old, now=self.NOW)) is expected
 
     def test_recent_events_do_not_expire(self) -> None:
         policy = RetentionPolicy(max_pending_age=timedelta(days=1))
         fresh = _event(FeedbackStatus.RECEIVED, self.NOW - timedelta(hours=23))
         boundary = _event(FeedbackStatus.RECEIVED, self.NOW - timedelta(days=1))
 
-        assert policy.is_expired(fresh, now=self.NOW) is False
-        assert policy.is_expired(boundary, now=self.NOW) is False
+        assert policy.is_expired(ExpiryCheckRequest(feedback=fresh, now=self.NOW)) is False
+        assert policy.is_expired(ExpiryCheckRequest(feedback=boundary, now=self.NOW)) is False

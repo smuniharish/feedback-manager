@@ -7,7 +7,7 @@
       "expected_output": "Opens a caller-owned LearnWeave with a governance policy suited to human preferences, subscribes a LearnWeaveFeedbackBridge with a ContextScopeResolver to the manager, keeps tenant, agent, and run IDs on feedback, runs learning, keeps approval behind a human review step, injects knowledge with TextContextInjector or CustomAgentAdapter().context_injector(learnweave) using the agent as actor, and tests that a pending candidate is never injected while approved knowledge is, for the same tenant and agent only.",
       "files": ["files/support_bot/bot.py"],
       "assertions": [
-        "Subscribes LearnWeaveFeedbackBridge(learnweave, scope_resolver=...) to the FeedbackManager",
+        "Subscribes LearnWeaveFeedbackBridge(LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=...)) to the FeedbackManager",
         "Feedback carries tenant_id, agent_id, and run_id in ExecutionContext",
         "No code path calls governance.review with ReviewDecision.APPROVE without a human reviewer identity",
         "Retrieval passes context={\"actor\": agent_id} and build_prompt adds learned context only when the injector returns something",

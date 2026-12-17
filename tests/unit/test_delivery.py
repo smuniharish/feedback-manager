@@ -11,6 +11,7 @@ from feedback_manager import (
     FeedbackEvent,
     FeedbackIdRequest,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackQuery,
     FeedbackStatus,
     FeedbackTarget,
@@ -85,7 +86,9 @@ class TestSubscriptions:
 
     async def test_blocking_subscriber_failures_propagate(self, target: FeedbackTarget) -> None:
         manager = FeedbackManager(
-            failure_policy=FailurePolicy(modes={FeedbackStage.SUBSCRIBER: FailureMode.BLOCKING})
+            FeedbackManagerConfig(
+                failure_policy=FailurePolicy(modes={FeedbackStage.SUBSCRIBER: FailureMode.BLOCKING})
+            )
         )
 
         async def broken(feedback: FeedbackEvent) -> None:

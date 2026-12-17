@@ -78,9 +78,17 @@ experience → learning run → candidate knowledge → human review → `ACTIVE
 2. Subscribe the bridge so accepted feedback becomes experiences:
 
    ```python
-   from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+   from feedback_manager.learning import (
+       ContextScopeResolver,
+       ContextScopeResolverConfig,
+       LearnWeaveFeedbackBridge,
+       LearnWeaveFeedbackBridgeConfig,
+   )
 
-   bridge = LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver("support"))
+   resolver = ContextScopeResolver(ContextScopeResolverConfig(namespace="support"))
+   bridge = LearnWeaveFeedbackBridge(
+       LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+   )
    manager.subscribe(bridge)
    ```
 
@@ -137,9 +145,10 @@ experience → learning run → candidate knowledge → human review → `ACTIVE
    ```python
    from learnweave.consumption import RetrieveKnowledgeRequest
 
-   from feedback_manager.integrations import TextContextInjector
+   from feedback_manager.integrations import ContextInjectorConfig, TextContextInjector
 
-   context = await TextContextInjector(learnweave).build(
+   injector = TextContextInjector(ContextInjectorConfig(learnweave=learnweave))
+   context = await injector.build(
        RetrieveKnowledgeRequest(scope=scope, query=question, context={"actor": "support-bot"})
    )
    ```

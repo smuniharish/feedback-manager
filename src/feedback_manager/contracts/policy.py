@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from feedback_manager.core.events import FeedbackEvent
-    from feedback_manager.core.status import FeedbackStatus
+from feedback_manager.core._validation import check_instance
+from feedback_manager.core.events import FeedbackEvent
+from feedback_manager.core.status import FeedbackStatus
+from feedback_manager.errors import FeedbackValidationError
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -17,11 +17,22 @@ class AuthorizeTransitionRequest:
 
     Attributes:
         feedback: The event as currently stored.
-        target: The status it would move to.
+        target: The status it would move to; its string value is accepted.
+
+    Raises:
+        FeedbackValidationError: If ``feedback`` is not a `FeedbackEvent` or
+            ``target`` is not a known status.
     """
 
     feedback: FeedbackEvent
     target: FeedbackStatus
+
+    def __post_init__(self) -> None:
+        check_instance(self.feedback, FeedbackEvent, name="feedback")
+        try:
+            object.__setattr__(self, "target", FeedbackStatus(self.target))
+        except ValueError:
+            raise FeedbackValidationError(f"unknown feedback status {self.target!r}") from None
 
 
 class FeedbackLifecyclePolicy(ABC):

@@ -14,11 +14,15 @@ runtime to the manager:
 ```python
 from agxai import XAIConfig, XAIRuntime
 
-from feedback_manager import FeedbackManager
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 
 xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="refunds"))
-manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))
+manager = FeedbackManager(FeedbackManagerConfig(provenance_provider=provider))
 
 graph = xai.instrument(builder.compile())
 ```
@@ -33,6 +37,7 @@ its latest decision and the evidence behind it.
 from langchain_core.runnables import RunnableConfig
 
 from feedback_manager import (
+    ExtractContextRequest,
     FeedbackCategory,
     FeedbackSource,
     FeedbackTarget,
@@ -49,7 +54,9 @@ async def report(state: State, config: RunnableConfig) -> State:
             category=FeedbackCategory.REQUEST_FOR_HUMAN,
             target=FeedbackTarget(type=FeedbackTargetType.NODE, id="assess"),
             payload={"route": state["route"]},
-            execution_context=execution_context_from_config(config, node_id="assess"),
+            execution_context=execution_context_from_config(
+                ExtractContextRequest(source=config, node_id="assess")
+            ),
         )
     )
     feedback.provenance.decision_id   # the run's latest decision

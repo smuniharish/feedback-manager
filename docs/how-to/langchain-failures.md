@@ -97,9 +97,11 @@ callbacks. Wrap the call in `capture_tool_feedback` to get the same `TOOL`
 feedback:
 
 ```python
+from feedback_manager.integrations import CaptureToolFeedbackRequest
 from feedback_manager.integrations.frameworks.langchain import capture_tool_feedback
 
-async with capture_tool_feedback(manager, tool_call_id=call_id, tool_name="search"):
+request = CaptureToolFeedbackRequest(manager=manager, tool_call_id=call_id, tool_name="search")
+async with capture_tool_feedback(request):
     result = await mcp_session.call_tool("search", arguments)
 ```
 
@@ -107,4 +109,5 @@ The original exception always propagates unchanged. If the feedback cannot be
 recorded, the recording failure is logged and attached to the original
 exception as a note, instead of replacing it. A cancellation of the task
 running the call passes through unrecorded: it comes from outside the tool
-call. Pass `execution_context` to record where the call happened.
+call. Set `execution_context` on the request to record where the call
+happened.

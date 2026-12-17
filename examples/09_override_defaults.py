@@ -32,6 +32,7 @@ from feedback_manager import (
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackStatus,
     FeedbackTarget,
     FeedbackTargetType,
@@ -47,7 +48,10 @@ from feedback_manager.contracts import (
 )
 from feedback_manager.contracts.policy import AuthorizeTransitionRequest
 from feedback_manager.errors import FeedbackRoutingError
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 from feedback_manager.observability import ObservabilityEvent, ObservabilitySink
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
 from feedback_manager.storage import InMemoryFeedbackStore
@@ -145,14 +149,16 @@ async def main() -> None:
     store, notifier, sink = CountingStore(), Notifier(), CollectingSink()
     xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="qa"))
     manager = FeedbackManager(
-        store=store,
-        router=EverythingToNotifier(notifier),
-        correlator=ByConversation(),
-        provenance_provider=AgxaiProvenanceProvider(xai),
-        lifecycle_policy=ReviewerResolves(),
-        redaction_policy=MaskEmails(),
-        failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
-        observability_sink=sink,
+        FeedbackManagerConfig(
+            store=store,
+            router=EverythingToNotifier(notifier),
+            correlator=ByConversation(),
+            provenance_provider=AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai)),
+            lifecycle_policy=ReviewerResolves(),
+            redaction_policy=MaskEmails(),
+            failure_policy=FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING}),
+            observability_sink=sink,
+        )
     )
     run_id = await run_instrumented_graph(xai)
 
@@ -180,9 +186,11 @@ async def main() -> None:
         print(f"lifecycle_policy:   {error}")
 
     strict = FeedbackManager(
-        router=BrokenRouter(),
-        failure_policy=FailurePolicy(modes={FeedbackStage.ROUTING: FailureMode.BLOCKING}),
-        observability_sink=sink,
+        FeedbackManagerConfig(
+            router=BrokenRouter(),
+            failure_policy=FailurePolicy(modes={FeedbackStage.ROUTING: FailureMode.BLOCKING}),
+            observability_sink=sink,
+        )
     )
     try:
         await strict.submit(

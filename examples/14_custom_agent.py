@@ -24,9 +24,18 @@ from feedback_manager import (
     SubmitFeedbackRequest,
 )
 from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
-from feedback_manager.integrations import FrameworkAdapter, capture_tool_feedback
+from feedback_manager.integrations import (
+    CaptureToolFeedbackRequest,
+    FrameworkAdapter,
+    capture_tool_feedback,
+)
 from feedback_manager.integrations.frameworks.custom import CustomAgentAdapter, PendingInterrupt
-from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+from feedback_manager.learning import (
+    ContextScopeResolver,
+    ContextScopeResolverConfig,
+    LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
+)
 
 # Reviewed human preferences need weaker statistical evidence than LearnWeave's
 # default policy; a person still approves every one.
@@ -61,11 +70,13 @@ async def main() -> None:
     # 2. Record a failing tool call without changing the agent's error handling.
     try:
         async with capture_tool_feedback(
-            manager,
-            tool_call_id="call-1",
-            tool_name="search",
-            execution_context=context,
-            classifier=adapter.failure_classifier(),
+            CaptureToolFeedbackRequest(
+                manager=manager,
+                tool_call_id="call-1",
+                tool_name="search",
+                execution_context=context,
+                classifier=adapter.failure_classifier(),
+            )
         ):
             await search("order 42")
     except TimeoutError:
@@ -95,8 +106,12 @@ async def main() -> None:
 
     # 4. Repeated reviewed feedback becomes context for the agent's next task.
     async with LearnWeave(CONFIG) as learnweave:
-        resolver = ContextScopeResolver("support")
-        manager.subscribe(LearnWeaveFeedbackBridge(learnweave, scope_resolver=resolver))
+        resolver = ContextScopeResolver(ContextScopeResolverConfig(namespace="support"))
+        manager.subscribe(
+            LearnWeaveFeedbackBridge(
+                LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+            )
+        )
         for run in range(1, 6):
             await manager.submit(
                 SubmitFeedbackRequest(

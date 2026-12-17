@@ -12,7 +12,7 @@ The sink emits feedback-event spans and a low-cardinality event counter.
 Payloads, exception messages and arbitrary event attributes are excluded. IDs are
 opt-in span attributes, never metric labels.
 
-Pass the same sink as `observer=` to `LearnWeaveFeedbackBridge` to enable
+Set the same sink as `observer` on `LearnWeaveFeedbackBridgeConfig` to enable
 operation spans and a duration histogram for `learning.sync`,
 `learning.replay` and `learning.sync_changes`. Operation names and outcome
 labels are bounded; exception payloads and stack events are excluded. Context
@@ -25,19 +25,28 @@ instrumentation of every internal query in an arbitrary provider SDK.
 ```python
 from learnweave import LearnWeave
 
-from feedback_manager import FeedbackManager
-from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
+from feedback_manager.learning import (
+    ContextScopeResolver,
+    ContextScopeResolverConfig,
+    LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
+)
 from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
 
 
 async def main() -> None:
     telemetry = OpenTelemetryObservabilitySink()
-    manager = FeedbackManager(observability_sink=telemetry)
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=telemetry))
     async with LearnWeave() as learnweave:
         bridge = LearnWeaveFeedbackBridge(
-            learnweave,
-            scope_resolver=ContextScopeResolver("support"),
-            observer=telemetry,
+            LearnWeaveFeedbackBridgeConfig(
+                learnweave=learnweave,
+                scope_resolver=ContextScopeResolver(
+                    ContextScopeResolverConfig(namespace="support")
+                ),
+                observer=telemetry,
+            )
         )
         manager.subscribe(bridge)
 ```
@@ -85,7 +94,7 @@ A sink is any object with an `emit(event)` method:
 ```python
 from collections import Counter
 
-from feedback_manager import FeedbackManager
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
 from feedback_manager.observability import ObservabilityEvent
 
 
@@ -97,7 +106,7 @@ class CountingSink:
         self.counts[event.name] += 1
 
 
-manager = FeedbackManager(observability_sink=CountingSink())
+manager = FeedbackManager(FeedbackManagerConfig(observability_sink=CountingSink()))
 ```
 
 `emit` is called inline on the feedback path, so it must return quickly. Hand

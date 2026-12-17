@@ -10,16 +10,16 @@ and LearnWeave's configuration and storage are yours too.
 
 | Component | Base class | Plug it in with |
 | --- | --- | --- |
-| Feedback storage | `FeedbackStore` | `FeedbackManager(store=...)` |
+| Feedback storage | `FeedbackStore` | `FeedbackManagerConfig(store=...)` |
 | Change feed for learning | `FeedbackChangeSource` | Implement on your store; read with `bridge.sync_changes(...)` |
-| Routing | `FeedbackRouter`, `FeedbackHandler` | `FeedbackManager(router=DefaultFeedbackRouter([RoutingRule(...)]))` |
-| Correlation | `FeedbackCorrelator` | `FeedbackManager(correlator=...)` |
-| Lifecycle and redaction | `FeedbackLifecyclePolicy`, `FeedbackRedactionPolicy` | `FeedbackManager(lifecycle_policy=..., redaction_policy=...)` |
+| Routing | `FeedbackRouter`, `FeedbackHandler` | `FeedbackManagerConfig(router=...)`, or `DefaultFeedbackRouterConfig(rules=[RoutingRule(...)])` |
+| Correlation | `FeedbackCorrelator` | `FeedbackManagerConfig(correlator=...)` |
+| Lifecycle and redaction | `FeedbackLifecyclePolicy`, `FeedbackRedactionPolicy` | `FeedbackManagerConfig(lifecycle_policy=..., redaction_policy=...)` |
 | Subscribers | `FeedbackSubscriber` (async functions are adapted) | `manager.subscribe(...)` |
-| Provenance | `ProvenanceProvider` | `FeedbackManager(provenance_provider=...)` |
-| Observability | `ObservabilitySink`, `OperationObserver` | `FeedbackManager(observability_sink=...)`, `observer=` on the bridge |
-| Learning scope | `ScopeResolver` | `LearnWeaveFeedbackBridge(learnweave, scope_resolver=...)` |
-| Feedback-to-experience mapping | `FeedbackExperienceMapper` | `LearnWeaveFeedbackBridge(..., mapper=...)` |
+| Provenance | `ProvenanceProvider` | `FeedbackManagerConfig(provenance_provider=...)` |
+| Observability | `ObservabilitySink`, `OperationObserver` | `FeedbackManagerConfig(observability_sink=...)`, `LearnWeaveFeedbackBridgeConfig(observer=...)` |
+| Learning scope | `ScopeResolver` | `LearnWeaveFeedbackBridgeConfig(scope_resolver=...)` |
+| Feedback-to-experience mapping | `FeedbackExperienceMapper` | `LearnWeaveFeedbackBridgeConfig(mapper=...)` |
 | Learning, storage, governance, retrieval | LearnWeave's `LearnWeaveConfig` | `LearnWeave(config)`, passed to the bridge and injectors |
 | Context rendering | `LearnedContextInjector` | Subclass and implement `render` |
 | Agent frameworks | `FrameworkAdapter` | See [custom agents](custom-agents.md) |
@@ -40,23 +40,30 @@ to. Each agxai component is optional and replaces agxai's default when given:
 ```python
 from agxai import InMemoryProvenanceStore, XAIConfig
 
-from feedback_manager import FeedbackManager
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
 from feedback_manager.integrations.provenance import (
     AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+    AgxaiRuntimeConfig,
     create_agxai_runtime,
 )
 
 store = InMemoryProvenanceStore()  # or any agxai ProvenanceStore subclass
-runtime = create_agxai_runtime(config=XAIConfig(application_id="support"), store=store)
-manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(runtime))
+runtime = create_agxai_runtime(
+    AgxaiRuntimeConfig(xai_config=XAIConfig(application_id="support"), store=store)
+)
+provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=runtime))
+manager = FeedbackManager(FeedbackManagerConfig(provenance_provider=provider))
 ```
 
 The runtime's identity (`application_id`, `tenant_id`, `graph_id`), capture
-and redaction settings live in agxai's `XAIConfig`. `create_agxai_runtime` also
-accepts `plugins`, `observability`, `attribution`, `explanation`, `policy` and
-`capture_policy`. To reuse a runtime your agents already run, pass it
-directly: `AgxaiProvenanceProvider(runtime)`. Without a runtime,
-`AgxaiProvenanceProvider(store=...)` builds one around your store. A component
+and redaction settings live in agxai's `XAIConfig`, set as `xai_config`.
+`AgxaiRuntimeConfig` also takes `plugins`, `observability`, `attribution`,
+`explanation`, `policy` and `capture_policy`. To reuse a runtime your agents
+already run, pass it directly:
+`AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=runtime))`.
+Without a runtime, `AgxaiProvenanceProviderConfig(store=...)` builds one
+around your store. A component
 that does not subclass its agxai base class, or a configuration agxai rejects,
 raises `FeedbackConfigurationError`.
 

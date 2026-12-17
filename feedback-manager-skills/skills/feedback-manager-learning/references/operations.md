@@ -50,10 +50,16 @@ learnweave = LearnWeave(config, components=Components(access_policy=MyAccessPoli
 ## Durable worker with a change feed
 
 ```python
-from feedback_manager.learning import LearnWeaveFeedbackBridge, SyncChangesRequest
+from feedback_manager.learning import (
+    LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
+    SyncChangesRequest,
+)
 
 async with LearnWeave(config) as learnweave:
-    bridge = LearnWeaveFeedbackBridge(learnweave, scope_resolver=resolver)
+    bridge = LearnWeaveFeedbackBridge(
+        LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+    )
     cursor = load_cursor()  # None starts at the beginning
     while True:
         page = await bridge.sync_changes(
@@ -92,11 +98,14 @@ Subscribers are best effort by default: a bridge failure is logged and the
 feedback write still succeeds. To make submission fail instead:
 
 ```python
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
 from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage
 
 manager = FeedbackManager(
-    store=store,
-    failure_policy=FailurePolicy(modes={FeedbackStage.SUBSCRIBER: FailureMode.BLOCKING}),
+    FeedbackManagerConfig(
+        store=store,
+        failure_policy=FailurePolicy(modes={FeedbackStage.SUBSCRIBER: FailureMode.BLOCKING}),
+    )
 )
 ```
 
@@ -127,9 +136,16 @@ Feedback says what a human thought; run experiences say what happened.
 Install the `langchain` extra and add the handler to the run's callbacks:
 
 ```python
-from feedback_manager.integrations.frameworks.langchain import ExperienceCallbackHandler
+from feedback_manager.integrations.frameworks.langchain import (
+    ExperienceCallbackConfig,
+    ExperienceCallbackHandler,
+)
 
-handler = ExperienceCallbackHandler(learnweave, scope, max_executions=10_000, principal=None)
+handler = ExperienceCallbackHandler(
+    ExperienceCallbackConfig(
+        learnweave=learnweave, scope=scope, max_executions=10_000, principal=None
+    )
+)
 await graph.ainvoke(inputs, config={"callbacks": [handler]})
 ```
 
@@ -148,16 +164,25 @@ Pass an `OperationObserver` to the bridge. The OpenTelemetry sink (`otel`
 extra) is both an observability sink and an observer:
 
 ```python
-from feedback_manager.observability.otel import OpenTelemetryObservabilitySink
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
+from feedback_manager.learning import LearnWeaveFeedbackBridge, LearnWeaveFeedbackBridgeConfig
+from feedback_manager.observability.otel import (
+    OpenTelemetryObservabilitySink,
+    OpenTelemetrySinkConfig,
+)
 
-sink = OpenTelemetryObservabilitySink(tracer_provider=tp, meter_provider=mp)
-manager = FeedbackManager(store=store, observability_sink=sink)
-bridge = LearnWeaveFeedbackBridge(learnweave, scope_resolver=resolver, observer=sink)
+sink = OpenTelemetryObservabilitySink(
+    OpenTelemetrySinkConfig(tracer_provider=tp, meter_provider=mp)
+)
+manager = FeedbackManager(FeedbackManagerConfig(store=store, observability_sink=sink))
+bridge = LearnWeaveFeedbackBridge(
+    LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver, observer=sink)
+)
 ```
 
 Spans: `learning.sync`, `learning.replay`, `learning.sync_changes`, with
 the `feedback_manager.operation.duration` histogram. Feedback text,
-identifiers (unless `include_identifiers=True`), and exception messages are
+identifiers (unless `OpenTelemetrySinkConfig` sets `include_identifiers=True`), and exception messages are
 never exported. For LearnWeave domain events, pass
 `Components(event_sink=...)`.
 

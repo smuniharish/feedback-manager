@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
-from feedback_manager.api.requests import SubmitFeedbackRequest
+from feedback_manager.api.requests import ExtractContextRequest, SubmitFeedbackRequest
 from feedback_manager.core.sources import FeedbackSource
 from feedback_manager.core.targets import FeedbackTarget, FeedbackTargetType
 from feedback_manager.integrations._values import text_or_none
@@ -364,18 +364,20 @@ def _feedback(
         fields["source"] = FeedbackSource.TOOL
         fields["target"] = FeedbackTarget(type=FeedbackTargetType.TOOL_CALL, id=tool_call_id)
         fields["execution_context"] = execution_context_from_config(
-            config, tool_call_id=tool_call_id
+            ExtractContextRequest(source=config, tool_call_id=tool_call_id)
         )
     elif kind == "model":
         fields["source"] = FeedbackSource.GENERATION
         fields["target"] = FeedbackTarget(type=FeedbackTargetType.GENERATION, id=str(run_id))
         fields["execution_context"] = execution_context_from_config(
-            config, generation_id=str(run_id)
+            ExtractContextRequest(source=config, generation_id=str(run_id))
         )
     elif kind == "retriever":
         fields["source"] = FeedbackSource.TOOL
         fields["target"] = FeedbackTarget(type=FeedbackTargetType.RUN, id=str(run_id))
-        fields["execution_context"] = execution_context_from_config(config)
+        fields["execution_context"] = execution_context_from_config(
+            ExtractContextRequest(source=config)
+        )
     else:
         node = text_or_none(CLASSIFIER.failed_node(error))
         if node is not None:
@@ -389,7 +391,9 @@ def _feedback(
             if node is None
             else FeedbackTarget(type=FeedbackTargetType.NODE, id=node)
         )
-        fields["execution_context"] = execution_context_from_config(config, node_id=node)
+        fields["execution_context"] = execution_context_from_config(
+            ExtractContextRequest(source=config, node_id=node)
+        )
     return fields
 
 

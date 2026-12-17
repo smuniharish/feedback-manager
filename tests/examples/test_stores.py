@@ -23,6 +23,7 @@ from feedback_manager import (
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackNotFoundError,
     FeedbackQuery,
     FeedbackStatus,
@@ -225,7 +226,7 @@ async def test_queries_match_the_in_memory_reference(store: FeedbackStore) -> No
 
 
 async def test_concurrent_lifecycle_calls_publish_each_change_once(store: FeedbackStore) -> None:
-    manager = FeedbackManager(store=store)
+    manager = FeedbackManager(FeedbackManagerConfig(store=store))
     changes: list[FeedbackStatus] = []
 
     async def record(feedback: FeedbackEvent) -> None:

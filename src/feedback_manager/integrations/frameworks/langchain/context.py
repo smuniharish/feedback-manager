@@ -14,14 +14,15 @@ from typing import TYPE_CHECKING, Any
 
 from agxai import RUN_ID_METADATA_KEY
 
+from feedback_manager._compat import deprecated
+from feedback_manager.api.requests import ExtractContextRequest
 from feedback_manager.core.context import ExecutionContext
+from feedback_manager.errors import FeedbackValidationError
 from feedback_manager.integrations._values import text_or_none
 from feedback_manager.integrations.base import ExecutionContextExtractor
 
 if TYPE_CHECKING:
     from langgraph.types import StateSnapshot
-
-    from feedback_manager.api.requests import ExtractContextRequest
 
 
 class LangChainContextExtractor(ExecutionContextExtractor[Mapping[str, Any]]):
@@ -32,51 +33,71 @@ class LangChainContextExtractor(ExecutionContextExtractor[Mapping[str, Any]]):
 
     def extract(self, request: ExtractContextRequest[Mapping[str, Any]]) -> ExecutionContext:
         """Return the execution context of the ``RunnableConfig`` ``request.source``."""
-        return execution_context_from_config(
-            request.source,
-            node_id=request.node_id,
-            tool_call_id=request.tool_call_id,
-            generation_id=request.generation_id,
-            message_id=request.message_id,
-            interrupt_id=request.interrupt_id,
-        )
+        return execution_context_from_config(request)
 
 
 def execution_context_from_config(
-    config: Mapping[str, Any] | None,
-    *,
-    node_id: str | None = None,
-    tool_call_id: str | None = None,
-    generation_id: str | None = None,
-    message_id: str | None = None,
-    interrupt_id: str | None = None,
+    request: ExtractContextRequest[Mapping[str, Any]] | Mapping[str, Any] | None,
+    /,
+    **legacy: Any,
 ) -> ExecutionContext:
     """Build an `ExecutionContext` from a ``RunnableConfig`` or callback metadata.
 
-    Inside a graph node, pass the node's ``config``; in a LangChain callback,
-    pass ``{"metadata": metadata}``. Fields are read from:
+    Pass the ``RunnableConfig`` itself, which is a single domain object, or an
+    `ExtractContextRequest` whose ``source`` is that mapping (or ``None``) to
+    set overrides such as ``node_id``. Inside a graph node, pass the node's
+    ``config``; in a LangChain callback, pass ``{"metadata": metadata}``:
+
+    ```python
+    context = execution_context_from_config(config)
+    context = execution_context_from_config(
+        ExtractContextRequest(source=config, tool_call_id=call_id)
+    )
+    ```
+
+    Fields are read from:
 
     - ``run_id``: ``metadata["agxai_run_id"]``, which ``agxai`` sets inside
       instrumented calls; else ``metadata["xai_run_id"]``; else the config's
       ``run_id``;
     - ``thread_id``: ``configurable["thread_id"]``, else ``metadata["thread_id"]``;
     - ``checkpoint_id``: ``configurable["checkpoint_id"]``;
-    - ``node_id``: the ``node_id`` argument, else ``metadata["langgraph_node"]``;
+    - ``node_id``: ``request.node_id``, else ``metadata["langgraph_node"]``;
     - ``application_id``, ``tenant_id``, ``graph_id``: the ``xai_application_id``,
-      ``xai_tenant_id``, and ``xai_graph_id`` metadata keys ``agxai`` uses.
+      ``xai_tenant_id``, and ``xai_graph_id`` metadata keys ``agxai`` uses;
+    - ``tool_call_id``, ``generation_id``, ``message_id``, ``interrupt_id``:
+      the request's overrides.
 
     Identifiers that are not strings, such as UUIDs, are converted to strings,
     and blank values are treated as missing.
 
-    Args:
-        config: A ``RunnableConfig``-shaped mapping, or ``None``.
-        node_id: The current node, when known.
-        tool_call_id: The current tool call, when known.
-        generation_id: The current model generation, when known.
-        message_id: The current message, when known.
-        interrupt_id: The LangGraph interrupt the feedback answers, when known.
+    The deprecated form ``execution_context_from_config(config, node_id=...)``
+    still works and warns; it will be removed in 0.5.0.
+
+    Raises:
+        FeedbackValidationError: If the source is not a mapping.
     """
-    config = config or {}
+    if not isinstance(request, ExtractContextRequest):
+        if legacy:
+            deprecated(
+                "passing overrides to execution_context_from_config as keyword arguments "
+                "is deprecated; pass an ExtractContextRequest"
+            )
+        request = ExtractContextRequest(source=request, **legacy)
+    elif legacy:
+        raise FeedbackValidationError(
+            "execution_context_from_config takes an ExtractContextRequest and no other arguments"
+        )
+    config = request.source or {}
+    if not isinstance(config, Mapping):
+        raise FeedbackValidationError(
+            f"request.source must be a RunnableConfig mapping, not {type(config).__name__}"
+        )
+    node_id = request.node_id
+    tool_call_id = request.tool_call_id
+    generation_id = request.generation_id
+    message_id = request.message_id
+    interrupt_id = request.interrupt_id
     configurable: Mapping[str, Any] = config.get("configurable") or {}
     metadata: Mapping[str, Any] = config.get("metadata") or {}
     return ExecutionContext(
@@ -120,9 +141,14 @@ def execution_context_from_snapshot(snapshot: StateSnapshot) -> ExecutionContext
             None,
         )
     return execution_context_from_config(
-        {"configurable": snapshot.config.get("configurable"), "metadata": snapshot.metadata},
-        node_id=node_id,
-        interrupt_id=None if interrupt is None else interrupt.id,
+        ExtractContextRequest(
+            source={
+                "configurable": snapshot.config.get("configurable"),
+                "metadata": snapshot.metadata,
+            },
+            node_id=node_id,
+            interrupt_id=None if interrupt is None else interrupt.id,
+        )
     )
 
 

@@ -5,7 +5,7 @@ The in-memory default loses feedback when the process exits. To keep it, give
 and implement four async methods.
 
 ```python
-manager = FeedbackManager(store=SQLiteFeedbackStore("feedback.db"))
+manager = FeedbackManager(FeedbackManagerConfig(store=SQLiteFeedbackStore("feedback.db")))
 ```
 
 This guide builds a complete store on SQLite, from the Python standard

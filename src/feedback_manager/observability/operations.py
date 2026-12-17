@@ -6,6 +6,8 @@ from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 
+from feedback_manager._compat import deprecated
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ObserveOperationRequest:
@@ -27,7 +29,16 @@ class OperationObserver(ABC):
 
 
 def operation(observer: OperationObserver | None, name: str) -> AbstractContextManager[None]:
-    """Select a configured observer, or a zero-export context."""
+    """Select a configured observer, or a zero-export context.
+
+    Deprecated:
+        Call ``observer.observe(ObserveOperationRequest(name=...))`` when an
+        observer is configured.
+    """
+    deprecated(
+        "operation() is deprecated; call OperationObserver.observe with an ObserveOperationRequest",
+        stacklevel=3,
+    )
     return (
         nullcontext() if observer is None else observer.observe(ObserveOperationRequest(name=name))
     )

@@ -63,13 +63,13 @@ LangChain and LangGraph) and `custom` (plain Python, no extra dependency).
    ```
 
 2. Create one `FeedbackManager` per application or tenant boundary. Every
-   argument is optional; the defaults keep feedback in memory. Pass a durable
-   `store` in production.
+   `FeedbackManagerConfig` field is optional; the defaults keep feedback in
+   memory. Set a durable `store` in production.
 
    ```python
-   from feedback_manager import FeedbackManager
+   from feedback_manager import FeedbackManager, FeedbackManagerConfig
 
-   manager = FeedbackManager()
+   manager = FeedbackManager()  # or FeedbackManager(FeedbackManagerConfig(store=...))
    ```
 
 3. Submit feedback where it originates, with the execution it is about:
@@ -144,8 +144,8 @@ LangChain and LangGraph) and `custom` (plain Python, no extra dependency).
   lifecycle change goes to subscribers and streams in the same process.
 - Observability events (`feedback.received`, `feedback.failed`, and others)
   go to the `ObservabilitySink`, by default structured log records.
-- With `FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))`,
-  each event gets a provenance reference to the `agxai` run it is about. Decision and evidence IDs
+- With an `AgxaiProvenanceProvider` set as `provenance_provider` on
+  `FeedbackManagerConfig`, each event gets a provenance reference to the `agxai` run it is about. Decision and evidence IDs
   exist only for feedback submitted while the run is active.
 
 ## When something is wrong

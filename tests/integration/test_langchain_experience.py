@@ -23,7 +23,11 @@ from learnweave.experiences import (
 )
 
 from feedback_manager import FeedbackLearningError
-from feedback_manager.integrations.frameworks.langchain import ExperienceCallbackHandler
+from feedback_manager.errors import FeedbackConfigurationError
+from feedback_manager.integrations.frameworks.langchain import (
+    ExperienceCallbackConfig,
+    ExperienceCallbackHandler,
+)
 from feedback_manager.integrations.frameworks.langchain import experience as module
 
 if TYPE_CHECKING:
@@ -103,7 +107,9 @@ def _clean(handler: ExperienceCallbackHandler) -> bool:
 
 
 async def test_a_graph_run_is_recorded_with_its_nodes_and_tools(learnweave: LearnWeave) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE)
+    )
     run_id = uuid4()
 
     await _graph().ainvoke(
@@ -130,7 +136,9 @@ async def test_a_graph_run_is_recorded_with_its_nodes_and_tools(learnweave: Lear
 async def test_a_failed_run_records_its_failure_under_the_agxai_run_id(
     learnweave: LearnWeave,
 ) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE, principal="capture")
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE, principal="capture")
+    )
 
     with pytest.raises(ValueError, match="offline"):
         await _graph(_act_broken).ainvoke(
@@ -155,7 +163,9 @@ async def test_a_failed_run_records_its_failure_under_the_agxai_run_id(
 async def test_error_categories_that_learnweave_rejects_are_not_used_as_categories(
     learnweave: LearnWeave, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE)
+    )
     monkeypatch.setattr(module.CLASSIFIER, "category", lambda error: "Policy Violation")
     run_id = uuid4()
 
@@ -176,7 +186,9 @@ async def test_interrupted_runs_are_not_recorded(learnweave: LearnWeave) -> None
     builder.add_edge(START, "ask")
     builder.add_edge("ask", END)
     graph = builder.compile(checkpointer=InMemorySaver())
-    handler = ExperienceCallbackHandler(learnweave, SCOPE)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE)
+    )
 
     await graph.ainvoke(
         {"question": "q"},
@@ -191,7 +203,9 @@ async def test_interrupted_runs_are_not_recorded(learnweave: LearnWeave) -> None
 
 
 async def test_repeated_and_unknown_callbacks_are_handled_once(learnweave: LearnWeave) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE)
+    )
     run_id, child = uuid4(), uuid4()
     await handler.on_chain_start({"name": "agent"}, {}, run_id=run_id)
     await handler.on_chain_start({"name": "agent"}, {}, run_id=run_id)
@@ -218,7 +232,9 @@ async def test_repeated_and_unknown_callbacks_are_handled_once(learnweave: Learn
 
 
 async def test_steps_and_tool_calls_are_bounded(learnweave: LearnWeave) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE)
+    )
     run_id = uuid4()
     await handler.on_chain_start({"name": "agent"}, {}, run_id=run_id)
     for _ in range(module._MAX_TOOLS + 5):
@@ -233,7 +249,9 @@ async def test_steps_and_tool_calls_are_bounded(learnweave: LearnWeave) -> None:
 
 
 async def test_a_plain_langchain_runnable_is_recorded(learnweave: LearnWeave) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE)
+    )
     chain = RunnableLambda(lambda value: {"doubled": value["n"] * 2}, name="double")
 
     await chain.ainvoke({"n": 2}, config={"callbacks": [handler]})
@@ -244,26 +262,35 @@ async def test_a_plain_langchain_runnable_is_recorded(learnweave: LearnWeave) ->
 
 
 @pytest.mark.parametrize(
-    ("arguments", "error"),
+    "arguments",
     [
-        ({"scope": "tenant"}, TypeError),
-        ({"max_executions": 0}, ValueError),
-        ({"max_executions": True}, TypeError),
-        ({"max_executions": 1.5}, TypeError),
+        {"scope": "tenant"},
+        {"learnweave": object()},
+        {"max_executions": 0},
+        {"max_executions": True},
+        {"max_executions": 1.5},
+        {"principal": " "},
     ],
 )
 def test_invalid_configuration_is_rejected(
-    learnweave: LearnWeave, arguments: dict[str, Any], error: type[Exception]
+    learnweave: LearnWeave, arguments: dict[str, Any]
 ) -> None:
-    options: dict[str, Any] = {"scope": SCOPE, **arguments}
-    with pytest.raises(error):
-        ExperienceCallbackHandler(learnweave, **options)
+    options: dict[str, Any] = {"learnweave": learnweave, "scope": SCOPE, **arguments}
+    with pytest.raises(FeedbackConfigurationError):
+        ExperienceCallbackConfig(**options)
+
+
+def test_handler_requires_a_config_object(learnweave: LearnWeave) -> None:
+    with pytest.raises(FeedbackConfigurationError, match="ExperienceCallbackConfig"):
+        ExperienceCallbackHandler(learnweave)  # type: ignore[arg-type]
 
 
 async def test_capacity_declines_new_runs_without_evicting_active_ones(
     learnweave: LearnWeave, caplog: pytest.LogCaptureFixture
 ) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE, max_executions=1)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE, max_executions=1)
+    )
     active, declined, child, tool_run = uuid4(), uuid4(), uuid4(), uuid4()
     await handler.on_chain_start({"name": "a"}, {}, run_id=active)
     with caplog.at_level("WARNING"):
@@ -295,7 +322,9 @@ async def test_capacity_declines_new_runs_without_evicting_active_ones(
 async def test_learnweave_failures_are_typed_and_release_run_state(
     learnweave: LearnWeave,
 ) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE)
+    )
     ended, failed = uuid4(), uuid4()
     failing = AsyncMock(side_effect=LearnWeaveError("storage down"))
 
@@ -313,7 +342,9 @@ async def test_learnweave_failures_are_typed_and_release_run_state(
 
 
 async def test_concurrent_runs_keep_every_callback(learnweave: LearnWeave) -> None:
-    handler = ExperienceCallbackHandler(learnweave, SCOPE, max_executions=4)
+    handler = ExperienceCallbackHandler(
+        ExperienceCallbackConfig(learnweave=learnweave, scope=SCOPE, max_executions=4)
+    )
     roots = [uuid4() for _ in range(6)]
 
     async def run(root: Any) -> None:

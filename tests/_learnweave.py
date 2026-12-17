@@ -20,7 +20,12 @@ from feedback_manager import (
     FeedbackTargetType,
     SubmitFeedbackRequest,
 )
-from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+from feedback_manager.learning import (
+    ContextScopeResolver,
+    ContextScopeResolverConfig,
+    LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
+)
 
 if TYPE_CHECKING:
     from learnweave.consumption import QualifiedKnowledge, RetrievedKnowledge
@@ -49,7 +54,14 @@ async def teach(learnweave: LearnWeave, improvement: str = IMPROVEMENT) -> None:
     """Record five reviewers' identical improvement, learn it and approve the candidate."""
     manager = FeedbackManager()
     manager.subscribe(
-        LearnWeaveFeedbackBridge(learnweave, scope_resolver=ContextScopeResolver("support"))
+        LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(
+                learnweave=learnweave,
+                scope_resolver=ContextScopeResolver(
+                    ContextScopeResolverConfig(namespace="support")
+                ),
+            )
+        )
     )
     for run in range(1, 6):
         await manager.submit(
@@ -100,11 +112,15 @@ class _FixedKnowledge:
         return self.knowledge
 
 
-class FixedLearnWeave:
-    """Stands in for `LearnWeave`; ``knowledge.retrieve`` returns fixed knowledge."""
+class FixedLearnWeave(LearnWeave):
+    """Stands in for `LearnWeave`; ``knowledge.retrieve`` returns fixed knowledge.
+
+    It never opens LearnWeave's storage, so it skips ``LearnWeave.__init__``.
+    """
 
     def __init__(self, knowledge: RetrievedKnowledge) -> None:
-        self.knowledge = _FixedKnowledge(knowledge)
+        self.fixed = _FixedKnowledge(knowledge)
+        self.knowledge = self.fixed  # type: ignore[assignment]
 
     def as_learnweave(self) -> LearnWeave:
         return cast("LearnWeave", self)

@@ -15,6 +15,7 @@ from feedback_manager import (
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackStatus,
     FeedbackTarget,
     SubmitFeedbackRequest,
@@ -67,7 +68,7 @@ async def _submit(manager: FeedbackManager, **fields: Any) -> FeedbackEvent:
 
 
 async def test_concurrent_tasks_all_persist() -> None:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
 
     async with asyncio.TaskGroup() as group:
         tasks = [group.create_task(_submit(manager)) for _ in range(200)]
@@ -78,7 +79,7 @@ async def test_concurrent_tasks_all_persist() -> None:
 
 @pytest.mark.usefixtures("frequent_thread_switches")
 async def test_threads_and_event_loops_share_the_in_memory_store_safely() -> None:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
 
     async def burst() -> None:
         await asyncio.gather(*(_submit(manager) for _ in range(100)))
@@ -91,7 +92,7 @@ async def test_threads_and_event_loops_share_the_in_memory_store_safely() -> Non
 
 @pytest.mark.usefixtures("frequent_thread_switches")
 async def test_concurrent_retries_with_one_key_create_one_event() -> None:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     seen: list[str] = []
 
     async def retry() -> None:
@@ -107,7 +108,7 @@ async def test_concurrent_retries_with_one_key_create_one_event() -> None:
 
 @pytest.mark.usefixtures("frequent_thread_switches")
 async def test_identical_concurrent_transitions_publish_exactly_once() -> None:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     notifications: list[FeedbackStatus] = []
 
     async def subscriber(feedback: FeedbackEvent) -> None:
@@ -126,7 +127,7 @@ async def test_identical_concurrent_transitions_publish_exactly_once() -> None:
 
 @pytest.mark.usefixtures("frequent_thread_switches")
 async def test_competing_transitions_apply_in_some_serial_order() -> None:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     notifications: list[FeedbackEvent] = []
 
     async def subscriber(feedback: FeedbackEvent) -> None:
@@ -166,7 +167,7 @@ async def test_competing_transitions_apply_in_some_serial_order() -> None:
 
 
 async def test_a_cancelled_stream_consumer_leaves_the_manager_usable() -> None:
-    manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+    manager = FeedbackManager(FeedbackManagerConfig(observability_sink=NoOpObservabilitySink()))
     stream = manager.stream()
     reader = asyncio.create_task(anext(stream))
     await asyncio.sleep(0)

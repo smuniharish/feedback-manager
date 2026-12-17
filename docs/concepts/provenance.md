@@ -10,11 +10,15 @@ decision, and evidence it is about.
 ```python
 from agxai import XAIConfig, XAIRuntime
 
-from feedback_manager import FeedbackManager
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 
 xai = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme", graph_id="refunds"))
-manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(xai))
+provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))
+manager = FeedbackManager(FeedbackManagerConfig(provenance_provider=provider))
 graph = xai.instrument(builder.compile())
 ```
 
@@ -89,9 +93,13 @@ To resolve provenance for an event outside `submit`, for example for feedback
 loaded from your database, use the adapter directly:
 
 ```python
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 
-reference = await AgxaiProvenanceProvider(xai).resolve(feedback)
+provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))
+reference = await provider.resolve(feedback)
 ```
 
 [Linking feedback to provenance](../how-to/xai-provenance.md) walks through a

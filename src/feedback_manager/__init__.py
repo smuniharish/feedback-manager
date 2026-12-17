@@ -1,9 +1,10 @@
-"""feedback-manager: feedback management and agent learning for any agent framework.
+"""feedback-manager: feedback management for any agent framework.
 
 Capture, correlate, store, route, and resolve feedback as a first-class domain
-concern, and learn reviewed artifacts from it that agents can use later. Agent
-frameworks such as LangChain, LangGraph, or your own loop keep owning
-execution; adapters in `feedback_manager.integrations.frameworks` connect them.
+concern. `feedback_manager.learning` hands reviewed feedback to LearnWeave,
+which owns learning and retrieval. Agent frameworks such as LangChain,
+LangGraph, or your own loop keep owning execution; adapters in
+`feedback_manager.integrations.frameworks` connect them.
 
 ```python
 from feedback_manager import (
@@ -27,6 +28,7 @@ feedback = await manager.submit(
 
 from importlib.metadata import PackageNotFoundError, version
 
+from feedback_manager.api.config import FeedbackManagerConfig
 from feedback_manager.api.manager import FeedbackManager
 from feedback_manager.api.requests import (
     CloseFeedbackRequest,
@@ -37,6 +39,7 @@ from feedback_manager.api.requests import (
     HumanResponseRequest,
     ResumeCommandRequest,
     SubmitFeedbackRequest,
+    TenantScopeRequest,
 )
 from feedback_manager.api.stream import FeedbackStream
 from feedback_manager.api.subscription import Subscription
@@ -85,6 +88,7 @@ __all__ = [
     "FeedbackLearningError",
     "FeedbackLifecycleError",
     "FeedbackManager",
+    "FeedbackManagerConfig",
     "FeedbackManagerError",
     "FeedbackNotFoundError",
     "FeedbackProvenanceReference",
@@ -104,6 +108,7 @@ __all__ = [
     "ResumeCommandRequest",
     "SubmitFeedbackRequest",
     "Subscription",
+    "TenantScopeRequest",
     "__version__",
     "validate_transition",
 ]

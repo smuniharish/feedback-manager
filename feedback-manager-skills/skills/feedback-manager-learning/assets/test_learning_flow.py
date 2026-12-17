@@ -35,15 +35,18 @@ from feedback_manager import (
     ExecutionContext,
     FeedbackEvent,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackTarget,
     FeedbackTargetType,
     SubmitFeedbackRequest,
 )
-from feedback_manager.integrations import TextContextInjector
+from feedback_manager.integrations import ContextInjectorConfig, TextContextInjector
 from feedback_manager.learning import (
     ContextScopeResolver,
+    ContextScopeResolverConfig,
     LearningAction,
     LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
     SyncFeedbackRequest,
 )
 from feedback_manager.observability import NoOpObservabilitySink
@@ -90,12 +93,19 @@ class Setup:
 @pytest.fixture
 async def setup() -> AsyncIterator[Setup]:
     manager = FeedbackManager(
-        store=InMemoryFeedbackStore(), observability_sink=NoOpObservabilitySink()
+        FeedbackManagerConfig(
+            store=InMemoryFeedbackStore(), observability_sink=NoOpObservabilitySink()
+        )
     )
     async with LearnWeave(CONFIG) as learnweave:
         # Replace: your scope resolver.
         bridge = LearnWeaveFeedbackBridge(
-            learnweave, scope_resolver=ContextScopeResolver(NAMESPACE)
+            LearnWeaveFeedbackBridgeConfig(
+                learnweave=learnweave,
+                scope_resolver=ContextScopeResolver(
+                    ContextScopeResolverConfig(namespace=NAMESPACE)
+                ),
+            )
         )
         manager.subscribe(bridge)
         # LearnWeave's default detector needs five statements from independent runs.
@@ -136,13 +146,18 @@ async def test_a_learned_candidate_is_not_retrieved_before_review(setup: Setup) 
     candidate = await learn(setup.learnweave)
 
     assert candidate.status is KnowledgeStatus.PENDING_REVIEW
-    assert await TextContextInjector(setup.learnweave).build(REQUEST) is None
+    assert (
+        await TextContextInjector(ContextInjectorConfig(learnweave=setup.learnweave)).build(REQUEST)
+        is None
+    )
 
 
 async def test_reviewed_knowledge_reaches_the_agent_as_reference_data(setup: Setup) -> None:
     await approve(setup.learnweave, await learn(setup.learnweave))
 
-    context = await TextContextInjector(setup.learnweave).build(REQUEST)
+    context = await TextContextInjector(ContextInjectorConfig(learnweave=setup.learnweave)).build(
+        REQUEST
+    )
 
     assert context is not None
     assert "<learned_context>" in context
@@ -175,7 +190,10 @@ async def test_rejected_feedback_withdraws_its_lesson(setup: Setup) -> None:
         CloseFeedbackRequest(feedback_id=setup.events[0].feedback_id, reason="Wrong policy.")
     )
 
-    assert await TextContextInjector(setup.learnweave).build(REQUEST) is None
+    assert (
+        await TextContextInjector(ContextInjectorConfig(learnweave=setup.learnweave)).build(REQUEST)
+        is None
+    )
 
 
 async def test_feedback_without_a_tenant_is_quarantined(setup: Setup) -> None:

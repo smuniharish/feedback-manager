@@ -32,6 +32,7 @@ from feedback_manager import (
     FeedbackEvent,
     FeedbackIdRequest,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackNotFoundError,
     FeedbackQuery,
     FeedbackStoreError,
@@ -251,7 +252,7 @@ class SQLiteFeedbackStore(FeedbackStore, FeedbackChangeSource):
 async def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "feedback.db"
-        manager = FeedbackManager(store=SQLiteFeedbackStore(path))
+        manager = FeedbackManager(FeedbackManagerConfig(store=SQLiteFeedbackStore(path)))
         target = FeedbackTarget(type=FeedbackTargetType.GENERATION, id="sqlite-self-check")
 
         feedback = await manager.submit(

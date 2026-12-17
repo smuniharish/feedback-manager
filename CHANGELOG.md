@@ -5,8 +5,6 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
 ## [0.4.0] - Unreleased
 
 ### Changed (breaking)
@@ -24,18 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   | Before (0.3.x) | After (0.4.0) |
   |---|---|
-  | `FeedbackManager(learning=..., learning_engine=..., learning_job_store=..., learning_scope_resolver=..., learning_change_source=..., require_durable_learning=...)` | `FeedbackManager(...)` without learning arguments, plus `manager.subscribe(LearnWeaveFeedbackBridge(learnweave, scope_resolver=...))`, or a worker running `bridge.sync_changes(SyncChangesRequest(...))` |
+  | `FeedbackManager(learning=..., learning_engine=..., learning_job_store=..., learning_scope_resolver=..., learning_change_source=..., require_durable_learning=...)` | `FeedbackManager(FeedbackManagerConfig(...))` without learning arguments, plus `manager.subscribe(LearnWeaveFeedbackBridge(LearnWeaveFeedbackBridgeConfig(learnweave=..., scope_resolver=...)))`, or a worker running `bridge.sync_changes(SyncChangesRequest(...))` |
   | `LearningEngine`, `BackgroundLearner`, learners, signals, patterns, synthesis, validation and confidence | `learnweave.LearnWeave`: `learning.run`, `knowledge.list`, `governance.review` |
   | `ArtifactRepository`, `LearningJobStore` and their memory, SQLite and PostgreSQL implementations | LearnWeave storage, `LearnWeaveConfig(storage=StorageConfig(path=...))`; the change-feed cursor replaces job checkpoints |
   | Artifact review and activation (`CANDIDATE` ? `ACTIVE`) | `learnweave.governance.review(ReviewKnowledgeRequest(...))` with `ReviewDecision.APPROVE` or `REJECT` |
-  | `learning_scope_resolver` function, `FunctionScopeResolver` | `feedback_manager.learning.ScopeResolver` ABC, or `ContextScopeResolver(namespace)` |
+  | `learning_scope_resolver` function, `FunctionScopeResolver` | `feedback_manager.learning.ScopeResolver` ABC, or `ContextScopeResolver(ContextScopeResolverConfig(namespace=...))` |
   | `ExperienceRecorder`, `ExperiencePurger`, assessment repositories and payload stores, `LegacyReassessment` | LearnWeave experiences; the bridge records feedback and `ExperienceCallbackHandler` records LangChain and LangGraph runs |
-  | `ExperienceCallbackHandler(recorder, scope, *, max_executions=)` | `ExperienceCallbackHandler(learnweave, scope, *, max_executions=, principal=)` with a `learnweave.Scope` |
+  | `ExperienceCallbackHandler(recorder, scope, *, max_executions=)` | `ExperienceCallbackHandler(ExperienceCallbackConfig(learnweave=..., scope=..., max_executions=, principal=))` with a `learnweave.Scope` |
   | `feedback_manager.retrieval`: `LearnedArtifactRetriever`, `RetrievalLoomRetriever`, `RetrievalLoomExperienceRetriever` | `learnweave.knowledge.retrieve(RetrieveKnowledgeRequest(...))`, with `context={"actor": agent_id}` |
-  | `LearnedContextInjector(retriever)`, `adapter.context_injector(retriever)` | `LearnedContextInjector(learnweave, *, max_context_chars=)`, `adapter.context_injector(learnweave)` |
+  | `LearnedContextInjector(retriever)`, `adapter.context_injector(retriever)` | `TextContextInjector(ContextInjectorConfig(learnweave=..., max_context_chars=))` or another `LearnedContextInjector`, `adapter.context_injector(learnweave)` |
   | `ArtifactRepositoryContract`, `LearningJobStoreContract`, `ExperienceRepositoryContract`, `AssessmentRepositoryContract`, `PayloadStoreContract` | Removed with their contracts; `FeedbackStoreContract` remains |
   | `lancedb`, `ladybugdb` and `postgres` extras, the `models` dependency group | Removed. LearnWeave needs no vector or graph database; the PostgreSQL feedback store example is unchanged |
-  | `create_agxai_runtime(..., registry=..., identity kwargs)` | `create_agxai_runtime(config=XAIConfig(application_id=...), store=..., ...)` for agxai 2.0.2 |
+  | `create_agxai_runtime(..., registry=..., identity kwargs)` | `create_agxai_runtime(AgxaiRuntimeConfig(xai_config=XAIConfig(application_id=...), store=..., ...))` for agxai 2.0.2 |
 
 - agxai 2.0.2 is required. Its runtime takes an `XAIConfig`, provider
   registration takes one argument and provenance stores take a
@@ -43,6 +41,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `FeedbackMapping` that learns or retracts must carry
   `experience.external_id`, so a retraction can name the experience it
   withdraws.
+
+### Changed
+
+- Public APIs take one validated request or configuration object. The 0.3
+  forms below still work but emit `DeprecationWarning`, and are removed in
+  0.5.0. Passing both forms at once raises `FeedbackConfigurationError` or
+  `FeedbackValidationError`.
+
+  | Deprecated (0.3.x) | Use instead |
+  |---|---|
+  | `FeedbackManager(store=..., router=..., ...)` | `FeedbackManager(FeedbackManagerConfig(store=..., router=..., ...))` |
+  | `manager.for_tenant("acme")` | `manager.for_tenant(TenantScopeRequest(tenant_id="acme"))` |
+  | `DefaultFeedbackRouter(rules, default_handlers=...)` | `DefaultFeedbackRouter(DefaultFeedbackRouterConfig(rules=..., default_handlers=...))` |
+  | `OpenTelemetryObservabilitySink(tracer_provider=..., meter_provider=..., include_identifiers=...)` | `OpenTelemetryObservabilitySink(OpenTelemetrySinkConfig(...))` |
+  | `create_agxai_runtime(config=..., plugins=..., store=..., ...)` | `create_agxai_runtime(AgxaiRuntimeConfig(xai_config=..., plugins=..., store=..., ...))`; `config` is renamed `xai_config` |
+  | `AgxaiProvenanceProvider(runtime, store=...)` | `AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=..., store=...))` |
+  | `failure_policy.run_stage(stage, operation, feedback_id=..., on_error=...)` | `failure_policy.run_stage(RunStageRequest(stage=..., operation=..., ...))` |
+  | `retention.is_expired(feedback, now=...)` | `retention.is_expired(ExpiryCheckRequest(feedback=..., now=...))` |
+  | `capture_tool_feedback(manager, tool_call_id=..., ...)`, in `feedback_manager.integrations` and the LangChain integration | `capture_tool_feedback(CaptureToolFeedbackRequest(manager=..., tool_call_id=..., ...))` |
+  | `operation(observer, name)` in `feedback_manager.observability.operations` | `observer.observe(ObserveOperationRequest(name=...))` |
+  | `execution_context_from_config(config, node_id=..., ...)` | `execution_context_from_config(ExtractContextRequest(source=config, node_id=...))`; a bare `RunnableConfig` is still accepted |
+
+  APIs that are new in 0.4.0 take a configuration object from the start:
+  `ContextScopeResolverConfig`, `LearnWeaveFeedbackBridgeConfig`,
+  `ContextInjectorConfig`, `LangChainContextInjectorConfig`,
+  `ExperienceCallbackConfig` and `SourceIdRequest` for
+  `FeedbackExperienceMapper.source_id`.
+- Request and configuration objects validate their fields at runtime, not only
+  through type annotations. A malformed or wrongly typed UUID, a blank or
+  padded identifier, an unknown enum value, a naive datetime or a collaborator
+  of the wrong type raises `FeedbackValidationError` (request fields) or
+  `FeedbackConfigurationError` (configuration) before reaching storage,
+  routing or LearnWeave. A valid UUID string is accepted and converted.
+  Manager operations reject objects that are not the expected request type.
+- `LearnWeaveFeedbackBridge` enforces tenant isolation itself, rejects a scope
+  resolver or mapper that returns the wrong type, and reports store failures
+  during `replay` and `sync_changes` as `FeedbackStoreError` without the
+  underlying message.
+- `AgxaiRuntimeConfig.plugins` also accepts `agxai.PluginRegistration`, so
+  plugins can be registered under a chosen name.
 
 ### Added
 
@@ -53,6 +91,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `learning.sync_changes`.
 - `ScopeResolver`, `ContextScopeResolver`, `FeedbackExperienceMapper` and
   `DefaultFeedbackExperienceMapper`, and `FeedbackLearningError`.
+- `FeedbackManagerConfig`, `TenantScopeRequest`, `DefaultFeedbackRouterConfig`,
+  `OpenTelemetrySinkConfig`, `AgxaiRuntimeConfig`,
+  `AgxaiProvenanceProviderConfig`, `RunStageRequest`, `ExpiryCheckRequest` and
+  `CaptureToolFeedbackRequest`.
+- A test that parses the package and fails when a public API takes more than
+  one argument or a bare scalar, with a documented list of exemptions.
 - Example 15, durable learning from a SQLite change journal that resumes from a
   cursor and replays idempotently; it also drives the container smoke test.
 - Rejecting or withdrawing feedback retracts its experience by external

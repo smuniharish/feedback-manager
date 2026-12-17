@@ -38,10 +38,11 @@ event, without the payload.
 pairs a predicate with the handlers to run when it matches:
 
 ```python
-from feedback_manager import FeedbackEvent, FeedbackManager
+from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackManagerConfig
 from feedback_manager.handlers import AuditFeedbackHandler
 from feedback_manager.routing import (
     DefaultFeedbackRouter,
+    DefaultFeedbackRouterConfig,
     RoutingRule,
     all_of,
     by_category,
@@ -56,13 +57,15 @@ def low_score(feedback: FeedbackEvent) -> bool:
 
 queue = ReviewQueue()
 router = DefaultFeedbackRouter(
-    [
-        RoutingRule(by_category("correction"), [queue], name="corrections"),
-        RoutingRule(all_of(by_source("evaluator"), low_score), [queue], name="low scores"),
-    ],
-    default_handlers=[AuditFeedbackHandler()],
+    DefaultFeedbackRouterConfig(
+        rules=[
+            RoutingRule(by_category("correction"), [queue], name="corrections"),
+            RoutingRule(all_of(by_source("evaluator"), low_score), [queue], name="low scores"),
+        ],
+        default_handlers=[AuditFeedbackHandler()],
+    )
 )
-manager = FeedbackManager(router=router)
+manager = FeedbackManager(FeedbackManagerConfig(router=router))
 ```
 
 - Every matching rule contributes its handlers, in rule order. A handler that

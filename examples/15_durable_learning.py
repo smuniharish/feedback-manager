@@ -47,6 +47,10 @@ from feedback_manager.learning import (
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sqlite_feedback_store import SQLiteFeedbackStore
 
+from feedback_manager import FeedbackManagerConfig
+from feedback_manager.integrations import ContextInjectorConfig
+from feedback_manager.learning import ContextScopeResolverConfig, LearnWeaveFeedbackBridgeConfig
+
 TENANT = "acme"
 AGENT = "billing-agent"
 SCOPE = Scope(tenant_id=TENANT, namespace=f"billing:agent:{AGENT}")
@@ -70,7 +74,7 @@ def _learnweave(state: Path) -> LearnWeave:
 
 async def record_feedback(store: SQLiteFeedbackStore) -> None:
     """The agent's process: feedback only, no learning dependency at runtime."""
-    manager = FeedbackManager(store=store)
+    manager = FeedbackManager(FeedbackManagerConfig(store=store))
     for run in range(1, 6):
         await manager.submit(
             SubmitFeedbackRequest(
@@ -92,7 +96,12 @@ async def sync_journal(store: SQLiteFeedbackStore, state: Path, *, after: str | 
     actions: Counter = Counter()
     async with _learnweave(state) as learnweave:
         bridge = LearnWeaveFeedbackBridge(
-            learnweave, scope_resolver=ContextScopeResolver("billing")
+            LearnWeaveFeedbackBridgeConfig(
+                learnweave=learnweave,
+                scope_resolver=ContextScopeResolver(
+                    ContextScopeResolverConfig(namespace="billing")
+                ),
+            )
         )
         has_more = True
         while has_more:
@@ -140,7 +149,7 @@ async def run(state: Path) -> None:
 
     # A fresh process sees the reviewed knowledge in durable storage.
     async with _learnweave(state) as learnweave:
-        context = await TextContextInjector(learnweave).build(
+        context = await TextContextInjector(ContextInjectorConfig(learnweave=learnweave)).build(
             RetrieveKnowledgeRequest(scope=SCOPE, query="invoice reply", context={"actor": AGENT})
         )
     print(context)

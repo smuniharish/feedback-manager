@@ -15,11 +15,13 @@ a crash.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from learnweave import LearnWeaveError, Scope
+from learnweave import LearnWeave, LearnWeaveError, Scope
 from learnweave.experiences import (
     DeleteExperiencesRequest,
     DeletionReason,
@@ -29,28 +31,33 @@ from learnweave.experiences import (
 )
 from pydantic import BaseModel, ConfigDict, Field, InstanceOf, PositiveInt
 
+from feedback_manager._compat import article
 from feedback_manager._logging import get_logger
 from feedback_manager.contracts.changes import FeedbackChangeSource, ReadChangesRequest
 from feedback_manager.contracts.store import FeedbackQuery, FeedbackStore
 from feedback_manager.contracts.subscriber import FeedbackSubscriber
 from feedback_manager.core.events import FeedbackEvent
-from feedback_manager.errors import FeedbackLearningError
+from feedback_manager.errors import (
+    FeedbackConfigurationError,
+    FeedbackLearningError,
+    FeedbackManagerError,
+    FeedbackStoreError,
+    FeedbackValidationError,
+)
 from feedback_manager.learning.mapping import (
     DefaultFeedbackExperienceMapper,
     FeedbackExperienceMapper,
+    FeedbackMapping,
     LearningDisposition,
     MapFeedbackRequest,
 )
-from feedback_manager.observability.operations import operation
+from feedback_manager.learning.scope import ScopeResolver
+from feedback_manager.observability.operations import ObserveOperationRequest, OperationObserver
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Callable, Iterable
 
-    from learnweave import LearnWeave
     from learnweave.experiences import ExperienceInput
-
-    from feedback_manager.learning.scope import ScopeResolver
-    from feedback_manager.observability.operations import OperationObserver
 
 _logger = get_logger(__name__)
 
@@ -150,35 +157,83 @@ class SyncChangesResult(BaseModel):
     has_more: bool
 
 
-class LearnWeaveFeedbackBridge(FeedbackSubscriber):
-    """Record validated feedback as LearnWeave experiences.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LearnWeaveFeedbackBridgeConfig:
+    """The collaborators of a `LearnWeaveFeedbackBridge`.
 
-    Args:
+    Attributes:
         learnweave: An open `learnweave.LearnWeave` instance. The caller owns
             its configuration, storage and lifecycle.
         scope_resolver: Decides each event's scope; unresolved events are quarantined.
-        mapper: Maps feedback onto experiences.
+        mapper: Maps feedback onto experiences; defaults to
+            `DefaultFeedbackExperienceMapper`.
         principal: The principal the bridge acts as, for LearnWeave's access
             policy and audit trail.
         observer: Times ``learning.sync``, ``learning.replay`` and
             ``learning.sync_changes``, for example an
             `OpenTelemetryObservabilitySink`.
+
+    Raises:
+        FeedbackConfigurationError: If a collaborator has the wrong type or
+            ``principal`` is blank.
     """
 
-    def __init__(
-        self,
-        learnweave: LearnWeave,
-        *,
-        scope_resolver: ScopeResolver,
-        mapper: FeedbackExperienceMapper | None = None,
-        principal: str | None = None,
-        observer: OperationObserver | None = None,
-    ) -> None:
-        self.learnweave = learnweave
-        self.scope_resolver = scope_resolver
-        self.mapper = mapper or DefaultFeedbackExperienceMapper()
-        self.principal = principal
-        self.observer = observer
+    learnweave: LearnWeave
+    scope_resolver: ScopeResolver
+    mapper: FeedbackExperienceMapper | None = None
+    principal: str | None = None
+    observer: OperationObserver | None = None
+
+    def __post_init__(self) -> None:
+        for name, kind, optional in (
+            ("learnweave", LearnWeave, False),
+            ("scope_resolver", ScopeResolver, False),
+            ("mapper", FeedbackExperienceMapper, True),
+            ("observer", OperationObserver, True),
+        ):
+            value = getattr(self, name)
+            if not (value is None and optional) and not isinstance(value, kind):
+                raise FeedbackConfigurationError(
+                    f"{name} must be {article(kind.__name__)}, not {type(value).__name__}"
+                )
+        if self.principal is not None and (
+            not isinstance(self.principal, str) or not self.principal.strip()
+        ):
+            raise FeedbackConfigurationError("principal must be a non-empty string")
+
+
+class LearnWeaveFeedbackBridge(FeedbackSubscriber):
+    """Record validated feedback as LearnWeave experiences.
+
+    Example:
+        ```python
+        bridge = LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+        )
+        manager.subscribe(bridge)
+        ```
+
+    The bridge enforces tenant isolation itself: feedback whose execution
+    context names a tenant other than the resolved scope's is rejected with
+    `FeedbackValidationError`, whatever the mapper does.
+
+    Raises:
+        FeedbackConfigurationError: If ``config`` is not a
+            `LearnWeaveFeedbackBridgeConfig`.
+    """
+
+    def __init__(self, config: LearnWeaveFeedbackBridgeConfig) -> None:
+        if not isinstance(config, LearnWeaveFeedbackBridgeConfig):
+            raise FeedbackConfigurationError(
+                "LearnWeaveFeedbackBridge expects a LearnWeaveFeedbackBridgeConfig, "
+                f"not {type(config).__name__}"
+            )
+        self.config = config
+        self.learnweave = config.learnweave
+        self.scope_resolver = config.scope_resolver
+        self.mapper = config.mapper or DefaultFeedbackExperienceMapper()
+        self.principal = config.principal
+        self.observer = config.observer
 
     async def __call__(self, feedback: FeedbackEvent) -> None:
         """Synchronize ``feedback``; called by `FeedbackManager` for each change."""
@@ -188,14 +243,23 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
         """Synchronize one feedback event.
 
         Raises:
-            FeedbackValidationError: If the mapper rejects the feedback.
+            FeedbackValidationError: If the feedback names a tenant other than
+                its resolved scope's, or the mapper rejects it.
+            FeedbackConfigurationError: If the scope resolver or mapper
+                returns the wrong type.
             FeedbackLearningError: If LearnWeave fails.
         """
-        with operation(self.observer, "learning.sync"):
+        with self._observe("learning.sync"):
             return await self._sync(request.feedback)
 
     async def _sync(self, feedback: FeedbackEvent) -> FeedbackSyncResult:
         scope = await self.scope_resolver.resolve(feedback)
+        if scope is not None and not isinstance(scope, Scope):
+            raise FeedbackConfigurationError(
+                f"scope_resolver must return a learnweave.Scope or None, "
+                f"not {type(scope).__name__}",
+                feedback_id=feedback.feedback_id,
+            )
         if scope is None:
             _logger.info("learning feedback quarantined", feedback_id=str(feedback.feedback_id))
             return FeedbackSyncResult(
@@ -203,7 +267,18 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
                 action=LearningAction.QUARANTINED,
                 reason="feedback scope could not be established",
             )
+        context = feedback.execution_context
+        if context is not None and context.tenant_id not in (None, scope.tenant_id):
+            raise FeedbackValidationError(
+                "feedback tenant does not match the learning scope",
+                feedback_id=feedback.feedback_id,
+            )
         mapping = self.mapper.map(MapFeedbackRequest(feedback=feedback, scope=scope))
+        if not isinstance(mapping, FeedbackMapping):
+            raise FeedbackConfigurationError(
+                f"mapper must return a FeedbackMapping, not {type(mapping).__name__}",
+                feedback_id=feedback.feedback_id,
+            )
         if mapping.experience is None:
             return FeedbackSyncResult(
                 feedback_id=feedback.feedback_id,
@@ -222,9 +297,9 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
             FeedbackStoreError: If the store fails.
             FeedbackLearningError: If LearnWeave fails.
         """
-        with operation(self.observer, "learning.replay"):
-            events = await request.store.query(request.query)
-            return tuple([await self._sync(event) for event in events])
+        with self._observe("learning.replay"):
+            events = await _read(lambda: request.store.query(request.query), "feedback query")
+            return await self._sync_all(events)
 
     async def sync_changes(self, request: SyncChangesRequest) -> SyncChangesResult:
         """Synchronize one page of a durable change feed.
@@ -236,12 +311,23 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
             FeedbackStoreError: If the change feed fails.
             FeedbackLearningError: If LearnWeave fails.
         """
-        with operation(self.observer, "learning.sync_changes"):
-            page = await request.source.read_changes(
-                ReadChangesRequest(after=request.after, limit=request.limit)
+        with self._observe("learning.sync_changes"):
+            page = await _read(
+                lambda: request.source.read_changes(
+                    ReadChangesRequest(after=request.after, limit=request.limit)
+                ),
+                "change feed read",
             )
-            results = tuple([await self._sync(event) for event in page.events])
+            results = await self._sync_all(page.events)
         return SyncChangesResult(results=results, cursor=page.cursor, has_more=page.has_more)
+
+    async def _sync_all(self, events: Iterable[FeedbackEvent]) -> tuple[FeedbackSyncResult, ...]:
+        return tuple([await self._sync(event) for event in events])
+
+    def _observe(self, name: str) -> AbstractContextManager[None]:
+        if self.observer is None:
+            return nullcontext()
+        return self.observer.observe(ObserveOperationRequest(name=name))
 
     async def _ingest(
         self, feedback: FeedbackEvent, scope: Scope, experience: ExperienceInput
@@ -319,9 +405,20 @@ class LearnWeaveFeedbackBridge(FeedbackSubscriber):
             raise FeedbackLearningError("LearnWeave rejected the feedback synchronization") from exc
 
 
+async def _read[Result](call: Callable[[], Awaitable[Result]], what: str) -> Result:
+    try:
+        return await call()
+    except FeedbackManagerError:
+        raise
+    except Exception as exc:
+        _logger.error("feedback read failed", operation=what, error_type=type(exc).__name__)
+        raise FeedbackStoreError(f"{what} failed: {type(exc).__name__}") from exc
+
+
 __all__ = [
     "FeedbackSyncResult",
     "LearnWeaveFeedbackBridge",
+    "LearnWeaveFeedbackBridgeConfig",
     "LearningAction",
     "ReplayFeedbackRequest",
     "SyncChangesRequest",

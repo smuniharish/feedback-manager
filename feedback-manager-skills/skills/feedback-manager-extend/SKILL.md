@@ -62,9 +62,10 @@ learnweave-extend skill (`npx skills add smuniharish/learnweave`).
 
    Fix the first broken promise, then rerun until all hold. Read
    [references/store.md](references/store.md) when a failure is unclear.
-4. Inject it: `FeedbackManager(store=PostgresFeedbackStore(...))`. For durable
-   learning, also implement `FeedbackChangeSource` on the same store, so a
-   worker can run `LearnWeaveFeedbackBridge.sync_changes` over it.
+4. Inject it:
+   `FeedbackManager(FeedbackManagerConfig(store=PostgresFeedbackStore(...)))`.
+   For durable learning, also implement `FeedbackChangeSource` on the same
+   store, so a worker can run `LearnWeaveFeedbackBridge.sync_changes` over it.
 
 The checker covers `FeedbackStore` and finds the kit from the component's
 base class.

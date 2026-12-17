@@ -26,6 +26,8 @@ from agxai import (
 from feedback_manager import FeedbackConfigurationError
 from feedback_manager.integrations.provenance import (
     AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+    AgxaiRuntimeConfig,
     create_agxai_runtime,
 )
 from tests.integration.test_xai_custom_store import AuditedStore
@@ -71,14 +73,16 @@ class TestCreateAgxaiRuntime:
         )
 
         runtime = create_agxai_runtime(
-            config=config,
-            plugins=[plugin],
-            store=store,
-            observability=observability,
-            attribution=attribution,
-            explanation=explanation,
-            policy=policy,
-            capture_policy=capture,
+            AgxaiRuntimeConfig(
+                xai_config=config,
+                plugins=[plugin],
+                store=store,
+                observability=observability,
+                attribution=attribution,
+                explanation=explanation,
+                policy=policy,
+                capture_policy=capture,
+            )
         )
 
         assert runtime.config is config
@@ -100,7 +104,7 @@ class TestCreateAgxaiRuntime:
             assert runtime.registry.get(capability) is provider
 
     def test_unset_components_keep_the_agxai_defaults(self) -> None:
-        runtime = create_agxai_runtime(policy=Policy())
+        runtime = create_agxai_runtime(AgxaiRuntimeConfig(policy=Policy()))
 
         assert isinstance(runtime.registry.get(PolicyProvider), Policy)
         assert isinstance(runtime.registry.get(AttributionEngine), HybridAttribution)
@@ -111,7 +115,10 @@ class TestCreateAgxaiRuntime:
 
         config = XAIConfig(capture_state=CaptureMode.CUSTOM, custom_state_capture=capture)
 
-        assert create_agxai_runtime(config=config).config.custom_state_capture is capture
+        assert (
+            create_agxai_runtime(AgxaiRuntimeConfig(xai_config=config)).config.custom_state_capture
+            is capture
+        )
 
     @pytest.mark.parametrize(
         "name",
@@ -119,11 +126,11 @@ class TestCreateAgxaiRuntime:
     )
     def test_components_must_subclass_their_agxai_base(self, name: str) -> None:
         with pytest.raises(FeedbackConfigurationError, match=f"^{name} must be an agxai"):
-            create_agxai_runtime(**{name: object()})  # type: ignore[arg-type]
+            AgxaiRuntimeConfig(**{name: object()})  # type: ignore[arg-type]
 
     def test_plugins_must_subclass_xai_plugin(self) -> None:
         with pytest.raises(FeedbackConfigurationError, match="XAIPlugin"):
-            create_agxai_runtime(plugins=[object()])  # type: ignore[list-item]
+            create_agxai_runtime(AgxaiRuntimeConfig(plugins=[object()]))  # type: ignore[list-item]
 
     def test_the_provider_builds_a_default_runtime_when_none_is_given(self) -> None:
         provider = AgxaiProvenanceProvider()
@@ -132,6 +139,9 @@ class TestCreateAgxaiRuntime:
         assert provider.store is provider.runtime.registry.get(ProvenanceStore)
 
     def test_the_provider_exposes_the_runtime_it_was_given(self) -> None:
-        runtime = create_agxai_runtime(store=AuditedStore())
+        runtime = create_agxai_runtime(AgxaiRuntimeConfig(store=AuditedStore()))
 
-        assert AgxaiProvenanceProvider(runtime).runtime is runtime
+        assert (
+            AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=runtime)).runtime
+            is runtime
+        )

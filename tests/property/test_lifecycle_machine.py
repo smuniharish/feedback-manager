@@ -15,6 +15,7 @@ from feedback_manager import (
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackStatus,
     FeedbackTarget,
     SubmitFeedbackRequest,
@@ -50,7 +51,9 @@ class LifecycleMachine(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.loop = asyncio.new_event_loop()
-        self.manager = FeedbackManager(observability_sink=NoOpObservabilitySink())
+        self.manager = FeedbackManager(
+            FeedbackManagerConfig(observability_sink=NoOpObservabilitySink())
+        )
         self.statuses: dict[UUID, FeedbackStatus] = {}
         self.resolutions: dict[UUID, JsonObject | None] = {}
         self.updated_at: dict[UUID, datetime] = {}

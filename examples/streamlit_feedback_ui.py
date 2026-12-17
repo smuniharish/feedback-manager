@@ -26,6 +26,7 @@ from feedback_manager import (
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackQuery,
     FeedbackSource,
     FeedbackStatus,
@@ -68,7 +69,7 @@ def feedback_manager() -> FeedbackManager:
         return FeedbackManager()
     from postgres_feedback_store import PostgresFeedbackStore
 
-    return FeedbackManager(store=run(PostgresFeedbackStore.open(dsn)))
+    return FeedbackManager(FeedbackManagerConfig(store=run(PostgresFeedbackStore.open(dsn))))
 
 
 def submit_form(manager: FeedbackManager) -> None:

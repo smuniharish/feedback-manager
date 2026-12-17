@@ -13,6 +13,7 @@ from langgraph.types import Interrupt, interrupt
 
 from feedback_manager import (
     ExecutionContext,
+    ExtractContextRequest,
     FeedbackIdRequest,
     FeedbackLifecycleError,
     FeedbackManager,
@@ -66,23 +67,27 @@ def _approval_graph(*, nodes: tuple[str, ...] = ("ask",)) -> Any:
 
 class TestExecutionContextFromConfig:
     def test_missing_config_gives_an_empty_context(self) -> None:
-        assert execution_context_from_config(None) == ExecutionContext()
+        assert (
+            execution_context_from_config(ExtractContextRequest(source=None)) == ExecutionContext()
+        )
 
     def test_reads_configurable_and_metadata(self) -> None:
         context = execution_context_from_config(
-            {
-                "configurable": {"thread_id": "thread-1", "checkpoint_id": "cp-1"},
-                "metadata": {
-                    "xai_application_id": "app",
-                    "xai_tenant_id": "tenant",
-                    "xai_graph_id": "graph",
-                    "langgraph_node": "plan",
+            ExtractContextRequest(
+                source={
+                    "configurable": {"thread_id": "thread-1", "checkpoint_id": "cp-1"},
+                    "metadata": {
+                        "xai_application_id": "app",
+                        "xai_tenant_id": "tenant",
+                        "xai_graph_id": "graph",
+                        "langgraph_node": "plan",
+                    },
                 },
-            },
-            tool_call_id="call-1",
-            generation_id="gen-1",
-            message_id="msg-1",
-            interrupt_id="int-1",
+                tool_call_id="call-1",
+                generation_id="gen-1",
+                message_id="msg-1",
+                interrupt_id="int-1",
+            )
         )
 
         assert context == ExecutionContext(
@@ -103,22 +108,28 @@ class TestExecutionContextFromConfig:
         metadata = {RUN_ID_METADATA_KEY: str(xai_run), "xai_run_id": str(pinned)}
 
         assert execution_context_from_config(
-            {"metadata": metadata, "run_id": langchain_run}
+            ExtractContextRequest(source={"metadata": metadata, "run_id": langchain_run})
         ).run_id == str(xai_run)
         assert execution_context_from_config(
-            {"metadata": {"xai_run_id": pinned}, "run_id": langchain_run}
+            ExtractContextRequest(
+                source={"metadata": {"xai_run_id": pinned}, "run_id": langchain_run}
+            )
         ).run_id == str(pinned)
-        assert execution_context_from_config({"run_id": langchain_run}).run_id == str(langchain_run)
+        assert execution_context_from_config(
+            ExtractContextRequest(source={"run_id": langchain_run})
+        ).run_id == str(langchain_run)
 
     def test_identifiers_are_normalized(self) -> None:
         thread = uuid4()
 
         context = execution_context_from_config(
-            {
-                "configurable": {"thread_id": thread, "checkpoint_id": "   "},
-                "metadata": {"langgraph_node": " plan ", "thread_id": "ignored"},
-            },
-            node_id="",
+            ExtractContextRequest(
+                source={
+                    "configurable": {"thread_id": thread, "checkpoint_id": "   "},
+                    "metadata": {"langgraph_node": " plan ", "thread_id": "ignored"},
+                },
+                node_id="",
+            )
         )
 
         assert context.thread_id == str(thread)
@@ -126,7 +137,9 @@ class TestExecutionContextFromConfig:
         assert context.node_id == "plan"
 
     def test_callback_metadata_supplies_the_thread(self) -> None:
-        context = execution_context_from_config({"metadata": {"thread_id": 42}}, node_id="node")
+        context = execution_context_from_config(
+            ExtractContextRequest(source={"metadata": {"thread_id": 42}}, node_id="node")
+        )
 
         assert (context.thread_id, context.node_id) == ("42", "node")
 

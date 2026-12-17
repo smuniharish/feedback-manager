@@ -7,7 +7,7 @@
   "configChecksum": "ddfe7bd2b8de229efd0daef29f6d7f282c33ff0965b4811ceb884bb4a215cf40",
   "sources": {
     "architecture-overview.mmd": "9a2d1e1dca71ea96ab9b38c4c34966ace9291b3027fdc6000c210c0145d00c66",
-    "extension-points.mmd": "daab8757e01c16e7ab83d10e6c6556366278d0e856f13ec368d72d11398c2ad9",
+    "extension-points.mmd": "075d5a173b99a46243d8a9401de1ef437fd0e79e2a4833459b31d59f4bc21ee8",
     "failure-isolation.mmd": "16cad83a0a62213b975b90229be6e15d435baec28a4231db1d598704227faf2d",
     "feedback-learning.mmd": "f47ded29797c3d24dab91999780538d0c975659115baa333c5948af981aded19",
     "hitl-sequence.mmd": "c82d8e00ec5c8cd35ab844805e875676819cb0320b9bca7d6a5ca12e25c3683d",

@@ -7,7 +7,14 @@ builds an ``agxai`` runtime with any of its components replaced. Implement
 
 from feedback_manager.integrations.provenance.agxai import (
     AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+    AgxaiRuntimeConfig,
     create_agxai_runtime,
 )
 
-__all__ = ["AgxaiProvenanceProvider", "create_agxai_runtime"]
+__all__ = [
+    "AgxaiProvenanceProvider",
+    "AgxaiProvenanceProviderConfig",
+    "AgxaiRuntimeConfig",
+    "create_agxai_runtime",
+]

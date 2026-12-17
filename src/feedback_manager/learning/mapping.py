@@ -93,6 +93,20 @@ class MapFeedbackRequest(BaseModel):
     scope: Scope
 
 
+class SourceIdRequest(BaseModel):
+    """Feedback for `DefaultFeedbackExperienceMapper.source_id`.
+
+    Attributes:
+        feedback: The feedback whose provenance source is wanted.
+        source: The feedback's `FeedbackSource` value, such as ``"human"``.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    feedback: FeedbackEvent
+    source: str
+
+
 class FeedbackMapping(BaseModel):
     """The experience a piece of feedback maps to, or why it maps to none.
 
@@ -174,19 +188,19 @@ class DefaultFeedbackExperienceMapper(FeedbackExperienceMapper):
             )
         return FeedbackMapping(disposition=LearningDisposition.LEARN, experience=experience)
 
-    def source_id(self, feedback: FeedbackEvent, source: str) -> str:
-        """Return the provenance source of ``feedback``: who or what produced it."""
-        context = feedback.execution_context
+    def source_id(self, request: SourceIdRequest) -> str:
+        """Return the provenance source of ``request.feedback``: who or what produced it."""
+        context = request.feedback.execution_context
         if context is not None and context.run_id is not None:
             return identifier(f"run:{context.run_id}")
-        return identifier(f"feedback-manager:{source}")
+        return identifier(f"feedback-manager:{request.source}")
 
     def _experience(
         self, feedback: FeedbackEvent, kind: SignalKind, content: str, source: str
     ) -> ExperienceInput:
         context = feedback.execution_context
         human = source == FeedbackSource.HUMAN
-        source_id = self.source_id(feedback, source)
+        source_id = self.source_id(SourceIdRequest(feedback=feedback, source=source))
         provenance = Provenance(
             source_id=source_id,
             source_kind=_SOURCE_KINDS.get(source, SourceKind.EXTERNAL_SYSTEM),
@@ -308,4 +322,5 @@ __all__ = [
     "LearningDisposition",
     "MapFeedbackRequest",
     "SignalKind",
+    "SourceIdRequest",
 ]

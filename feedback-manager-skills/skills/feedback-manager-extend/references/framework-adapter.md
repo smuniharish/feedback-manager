@@ -27,7 +27,7 @@ control flow, and it holds no state: every method returns a new object.
 |---|---|---|
 | `context_extractor()` | `ExecutionContextExtractor[Source]` | `extract(ExtractContextRequest[Source])`: map `request.source`'s run, session, agent, and step identifiers onto `ExecutionContext` (`thread_id`, `run_id`, `agent_id`, `node_id`, ...). The request's explicit IDs (`node_id`, `tool_call_id`, `generation_id`, `message_id`, `interrupt_id`) win. |
 | `human_in_the_loop(manager)` | `HumanInTheLoopBridge[Interrupt, Resume]` | `interrupt_id(interrupt)`, `interrupt_value(interrupt)`, `resume_command(ResumeCommandRequest)` (`response`, `interrupt_id`). The base class implements `request` and `resolve`. |
-| `context_injector(learnweave)` | `LearnedContextInjector[Rendered]` | `render(knowledge)`: wrap `render_learned_context(knowledge)` in the framework's message type. Keep the parameter names `learnweave` and `knowledge`. Or return `TextContextInjector(learnweave)` for plain text. |
+| `context_injector(learnweave)` | `LearnedContextInjector[Rendered]` | `render(knowledge)`: wrap `render_learned_context(knowledge)` in the framework's message type, and construct it with `ContextInjectorConfig(learnweave=learnweave)`. Keep the parameter names `learnweave` and `knowledge`. Or return `TextContextInjector(ContextInjectorConfig(learnweave=learnweave))` for plain text. |
 
 Also set the class attribute `name`, and override `failure_classifier()` when
 the framework raises control-flow exceptions (pauses, handoffs) that are not
@@ -42,15 +42,17 @@ pauses: frameworks that replay a step on resume would record it twice.
 If the framework has callbacks or hooks for errors, translate them into
 `manager.submit(...)` calls with `source="tool"` or `"model"`, the category
 from the classifier, and the extractor's context. If it has none, wrap calls
-in `async with capture_tool_feedback(manager, tool_call_id=..., tool_name=...,
-execution_context=...)` from `feedback_manager.integrations`. The original
-exception propagates after recording.
+in `async with capture_tool_feedback(CaptureToolFeedbackRequest(manager=...,
+tool_call_id=..., tool_name=..., execution_context=...))` from
+`feedback_manager.integrations`. The original exception propagates after
+recording.
 
 ## Provenance
 
-Provenance is separate from the adapter. Pass
-`FeedbackManager(provenance_provider=AgxaiProvenanceProvider(runtime))`, where
-`runtime` is the agxai `XAIRuntime` that instruments the framework (an agxai
+Provenance is separate from the adapter. Set `provenance_provider` on
+`FeedbackManagerConfig` to
+`AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=runtime))`,
+where `runtime` is the agxai `XAIRuntime` that instruments the framework (an agxai
 `FrameworkInstrumentor` for frameworks other than LangGraph). Put the agxai
 run ID in `ExecutionContext.run_id` so feedback links to it.
 

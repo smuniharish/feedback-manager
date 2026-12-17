@@ -18,7 +18,10 @@ from feedback_manager import (
     FeedbackEvent,
     FeedbackLearningError,
     FeedbackManager,
+    FeedbackManagerConfig,
+    FeedbackNotFoundError,
     FeedbackStatus,
+    FeedbackStoreError,
     FeedbackTarget,
     FeedbackTargetType,
     FeedbackValidationError,
@@ -26,13 +29,16 @@ from feedback_manager import (
 )
 from feedback_manager.learning import (
     ContextScopeResolver,
+    ContextScopeResolverConfig,
     DefaultFeedbackExperienceMapper,
     FeedbackMapping,
     LearningAction,
     LearningDisposition,
     LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
     MapFeedbackRequest,
     ReplayFeedbackRequest,
+    ScopeResolver,
     SyncChangesRequest,
     SyncFeedbackRequest,
 )
@@ -86,36 +92,68 @@ class TestIdentifiers:
 
 
 class TestContextScopeResolver:
-    @pytest.mark.parametrize("arguments", [{"namespace": "bad space"}, {"default_tenant": "x y"}])
-    def test_invalid_configuration_is_rejected(self, arguments: dict[str, str]) -> None:
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            {"namespace": "bad space"},
+            {"namespace": 3},
+            {"default_tenant": "x y"},
+            {"application_id": " "},
+            {"agent_private": "yes"},
+        ],
+    )
+    def test_invalid_configuration_is_rejected(self, arguments: dict[str, Any]) -> None:
         options: dict[str, Any] = {"namespace": "support", **arguments}
         with pytest.raises(FeedbackConfigurationError):
-            ContextScopeResolver(**options)
+            ContextScopeResolverConfig(**options)
+
+    def test_resolver_requires_a_config_object(self) -> None:
+        with pytest.raises(FeedbackConfigurationError, match="ContextScopeResolverConfig"):
+            ContextScopeResolver("support")  # type: ignore[arg-type]
 
     async def test_agent_private_scope(self) -> None:
-        resolver = ContextScopeResolver("support")
+        resolver = ContextScopeResolver(ContextScopeResolverConfig(namespace="support"))
         assert await resolver.resolve(await _event()) == SCOPE
 
     async def test_shared_scope_and_default_tenant(self) -> None:
-        resolver = ContextScopeResolver("support", default_tenant="acme", agent_private=False)
+        resolver = ContextScopeResolver(
+            ContextScopeResolverConfig(
+                namespace="support", default_tenant="acme", agent_private=False
+            )
+        )
         feedback = await _event(context=None)
         assert await resolver.resolve(feedback) == Scope(tenant_id="acme", namespace="support")
 
     @pytest.mark.parametrize(
         ("resolver", "context"),
         [
-            (ContextScopeResolver("support"), None),
-            (ContextScopeResolver("support"), ExecutionContext(tenant_id="bad tenant")),
-            (ContextScopeResolver("support"), ExecutionContext(tenant_id="acme")),
+            (ContextScopeResolver(ContextScopeResolverConfig(namespace="support")), None),
             (
-                ContextScopeResolver("support"),
+                ContextScopeResolver(ContextScopeResolverConfig(namespace="support")),
+                ExecutionContext(tenant_id="bad tenant"),
+            ),
+            (
+                ContextScopeResolver(ContextScopeResolverConfig(namespace="support")),
+                ExecutionContext(tenant_id="acme"),
+            ),
+            (
+                ContextScopeResolver(ContextScopeResolverConfig(namespace="support")),
                 ExecutionContext(tenant_id="acme", agent_id="bad agent"),
             ),
             (
-                ContextScopeResolver("support", application_id="app"),
+                ContextScopeResolver(
+                    ContextScopeResolverConfig(namespace="support", application_id="app")
+                ),
                 ExecutionContext(tenant_id="acme", agent_id="bot", application_id="other"),
             ),
-            (ContextScopeResolver("support", default_tenant="acme", application_id="app"), None),
+            (
+                ContextScopeResolver(
+                    ContextScopeResolverConfig(
+                        namespace="support", default_tenant="acme", application_id="app"
+                    )
+                ),
+                None,
+            ),
         ],
     )
     async def test_unknown_scope_is_quarantined(
@@ -264,7 +302,11 @@ async def learnweave() -> AsyncIterator[LearnWeave]:
 
 def _bridge(learnweave: LearnWeave, **options: Any) -> LearnWeaveFeedbackBridge:
     return LearnWeaveFeedbackBridge(
-        learnweave, scope_resolver=ContextScopeResolver("support"), **options
+        LearnWeaveFeedbackBridgeConfig(
+            learnweave=learnweave,
+            scope_resolver=ContextScopeResolver(ContextScopeResolverConfig(namespace="support")),
+            **options,
+        )
     )
 
 
@@ -336,7 +378,7 @@ class TestLearnWeaveFeedbackBridge:
         from examples.sqlite_feedback_store import SQLiteFeedbackStore
 
         store = SQLiteFeedbackStore(tmp_path / "feedback.db")
-        manager = FeedbackManager(store=store)
+        manager = FeedbackManager(FeedbackManagerConfig(store=store))
         bridge = _bridge(learnweave)
         manager.subscribe(bridge)
         feedback = await manager.submit(
@@ -359,3 +401,105 @@ class TestLearnWeaveFeedbackBridge:
         assert first.has_more
         assert [result.action for result in rest.results] == [LearningAction.RETRACTED]
         assert not rest.has_more
+
+
+class _FixedScope(ScopeResolver):
+    def __init__(self, scope: object) -> None:
+        self.scope = scope
+
+    async def resolve(self, feedback: FeedbackEvent) -> Any:
+        return self.scope
+
+
+class _Returning(DefaultFeedbackExperienceMapper):
+    def map(self, request: MapFeedbackRequest) -> Any:
+        return {"disposition": "learn"}
+
+
+class TestBridgeHardening:
+    @pytest.mark.parametrize(
+        ("options", "message"),
+        [
+            ({"learnweave": object()}, "learnweave must be a LearnWeave"),
+            ({"scope_resolver": object()}, "scope_resolver must be a ScopeResolver"),
+            ({"mapper": object()}, "mapper must be a FeedbackExperienceMapper"),
+            ({"observer": object()}, "observer must be an OperationObserver"),
+            ({"principal": " "}, "principal must be a non-empty string"),
+            ({"principal": 3}, "principal must be a non-empty string"),
+        ],
+    )
+    def test_invalid_configuration_is_rejected(
+        self, learnweave: LearnWeave, options: dict[str, Any], message: str
+    ) -> None:
+        arguments: dict[str, Any] = {
+            "learnweave": learnweave,
+            "scope_resolver": _FixedScope(SCOPE),
+            **options,
+        }
+        with pytest.raises(FeedbackConfigurationError, match=message):
+            LearnWeaveFeedbackBridgeConfig(**arguments)
+
+    def test_bridge_requires_a_config_object(self, learnweave: LearnWeave) -> None:
+        with pytest.raises(FeedbackConfigurationError, match="LearnWeaveFeedbackBridgeConfig"):
+            LearnWeaveFeedbackBridge(learnweave)  # type: ignore[arg-type]
+
+    async def test_a_resolver_returning_the_wrong_type_is_a_configuration_error(
+        self, learnweave: LearnWeave
+    ) -> None:
+        bridge = LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(
+                learnweave=learnweave, scope_resolver=_FixedScope("acme")
+            )
+        )
+        with pytest.raises(FeedbackConfigurationError, match=r"must return a learnweave\.Scope"):
+            await _sync(bridge, await _event())
+
+    async def test_the_bridge_rejects_feedback_for_another_tenant(
+        self, learnweave: LearnWeave
+    ) -> None:
+        other = Scope(tenant_id="globex", namespace="support")
+        bridge = LearnWeaveFeedbackBridge(
+            LearnWeaveFeedbackBridgeConfig(
+                learnweave=learnweave,
+                scope_resolver=_FixedScope(other),
+                mapper=_Returning(),
+            )
+        )
+        with pytest.raises(FeedbackValidationError, match="does not match the learning scope"):
+            await _sync(bridge, await _event())
+
+    async def test_a_mapper_returning_the_wrong_type_is_a_configuration_error(
+        self, learnweave: LearnWeave
+    ) -> None:
+        bridge = _bridge(learnweave, mapper=_Returning())
+        with pytest.raises(FeedbackConfigurationError, match="must return a FeedbackMapping"):
+            await _sync(bridge, await _event())
+
+    async def test_retries_and_replays_do_not_duplicate_experiences(
+        self, learnweave: LearnWeave
+    ) -> None:
+        bridge = _bridge(learnweave)
+        feedback = await _event()
+        first = await _sync(bridge, feedback)
+        retried = await _sync(bridge, feedback)
+        assert first.action is LearningAction.INGESTED
+        assert retried.action is LearningAction.DUPLICATE
+        assert retried.experience_id == first.experience_id
+
+    async def test_store_failures_are_typed_without_their_message(
+        self, learnweave: LearnWeave, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        store = AsyncMock()
+        store.query.side_effect = OSError("cannot open /secret/feedback.db")
+        with pytest.raises(FeedbackStoreError, match=r"^feedback query failed: OSError$") as raised:
+            await _bridge(learnweave).replay(ReplayFeedbackRequest.model_construct(store=store))
+        assert isinstance(raised.value.__cause__, OSError)
+        assert "/secret" not in caplog.text
+
+    async def test_package_errors_from_the_store_pass_through(self, learnweave: LearnWeave) -> None:
+        source = AsyncMock()
+        source.read_changes.side_effect = FeedbackNotFoundError("cursor expired")
+        with pytest.raises(FeedbackNotFoundError, match="cursor expired"):
+            await _bridge(learnweave).sync_changes(
+                SyncChangesRequest.model_construct(source=source)
+            )

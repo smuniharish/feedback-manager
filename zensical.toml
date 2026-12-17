@@ -19,6 +19,7 @@ nav = [
     { "Installation" = "getting-started/installation.md" },
     { "Quickstart" = "getting-started/quickstart.md" },
     { "Configuration" = "getting-started/configuration.md" },
+    { "Migrating to 0.4" = "getting-started/migration.md" },
   ] },
   { "User guide" = [
     "guide/index.md",

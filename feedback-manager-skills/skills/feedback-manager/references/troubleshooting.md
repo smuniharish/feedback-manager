@@ -10,7 +10,7 @@ Find the symptom, check the causes in order, and apply the fix.
 | `FeedbackValidationError: ... Input should be a finite number` | `NaN` or `Infinity` in a payload. | Use `None` or a string. |
 | `ValidationError: ... must not start or end with whitespace` or `must be a non-empty string` | A padded or empty identifier, source, category, or target type. | Strip and check identifiers before building models. |
 | A retried request created two events | No `idempotency_key`, or a different one per attempt. | Derive the key from what makes the feedback unique and reuse it on retry. |
-| `FeedbackConfigurationError: store must be a FeedbackStore` | A collaborator of the wrong type was passed to `FeedbackManager`. | Subclass the matching contract; see the API reference. |
+| `FeedbackConfigurationError: store must be a FeedbackStore` | A collaborator of the wrong type was set on `FeedbackManagerConfig`. | Subclass the matching contract; see the API reference. |
 | `FeedbackStoreError` | The store raised; the original error is `__cause__`. | Fix the store or its connection. Nothing was stored. |
 
 ## Lifecycle
@@ -46,7 +46,7 @@ Find the symptom, check the causes in order, and apply the fix.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `provenance` is `None` | No `provenance_provider` on the manager, or the graph is instrumented by another runtime. | Pass `AgxaiProvenanceProvider(xai)` built from the same `XAIRuntime` that instruments the graph. |
+| `provenance` is `None` | No `provenance_provider` on the manager, or the graph is instrumented by another runtime. | Pass `AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=xai))` built from the same `XAIRuntime` that instruments the graph. |
 | `provenance` is `None` for feedback from a node | The execution context has no run ID. | Use `execution_context_from_config(config)`, with `config: RunnableConfig` in the node signature. |
 | `provenance` is `None` after the run | The `run_id` is not an `agxai` run ID, or the run is not in the provenance store. | Use the run ID from `xai.collect_runs()` or `execution_context_from_snapshot`. |
 | No `node_execution_id` for in-node feedback | Node executions are recorded when nodes finish. | Expected; feedback from a later node or after the run has it. |

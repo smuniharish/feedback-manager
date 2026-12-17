@@ -10,6 +10,7 @@ from feedback_manager import (
     FeedbackManager,
     FeedbackQuery,
     SubmitFeedbackRequest,
+    TenantScopeRequest,
 )
 from feedback_manager.core.targets import FeedbackTarget, FeedbackTargetType
 from feedback_manager.errors import (
@@ -23,7 +24,10 @@ TARGET = FeedbackTarget(type=FeedbackTargetType.RUN, id="run")
 
 async def test_tenant_idempotency_and_query():
     manager = FeedbackManager()
-    alice, bob = manager.for_tenant("alice"), manager.for_tenant("bob")
+    alice, bob = (
+        manager.for_tenant(TenantScopeRequest(tenant_id="alice")),
+        manager.for_tenant(TenantScopeRequest(tenant_id="bob")),
+    )
     first = await alice.submit(
         SubmitFeedbackRequest(
             source="human", category="rating", target=TARGET, idempotency_key="same"
@@ -68,7 +72,10 @@ async def test_tenant_idempotency_and_query():
 
 async def test_tenant_lifecycle_never_mutates_foreign_feedback():
     manager = FeedbackManager()
-    owner, stranger = manager.for_tenant("owner"), manager.for_tenant("stranger")
+    owner, stranger = (
+        manager.for_tenant(TenantScopeRequest(tenant_id="owner")),
+        manager.for_tenant(TenantScopeRequest(tenant_id="stranger")),
+    )
     event = await owner.submit(
         SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
     )
@@ -103,13 +110,13 @@ async def test_tenant_lifecycle_never_mutates_foreign_feedback():
 
 async def test_invalid_scope_and_untrusted_store():
     manager = FeedbackManager()
-    with pytest.raises(FeedbackValidationError, match="blank"):
-        manager.for_tenant(" ")
+    with pytest.raises(FeedbackValidationError, match="non-empty"):
+        manager.for_tenant(TenantScopeRequest(tenant_id=" "))
     with pytest.raises(FeedbackValidationError, match="non-empty"):
         FeedbackQuery(tenant_id=" ")
     with pytest.raises(FeedbackValidationError, match="unscoped_only"):
         FeedbackQuery(tenant_id="tenant", unscoped_only=True)
-    scoped = manager.for_tenant("tenant")
+    scoped = manager.for_tenant(TenantScopeRequest(tenant_id="tenant"))
     with pytest.raises(FeedbackValidationError, match="another tenant"):
         await scoped.submit(
             SubmitFeedbackRequest(
@@ -129,7 +136,7 @@ async def test_invalid_scope_and_untrusted_store():
     )
     assert event.execution_context is not None
     assert event.execution_context.tenant_id == "tenant"
-    foreign = await manager.for_tenant("other").submit(
+    foreign = await manager.for_tenant(TenantScopeRequest(tenant_id="other")).submit(
         SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
     )
     with (
@@ -152,11 +159,11 @@ async def test_scoped_delivery():
     from unittest.mock import AsyncMock
 
     manager = FeedbackManager()
-    tenant = manager.for_tenant("tenant")
+    tenant = manager.for_tenant(TenantScopeRequest(tenant_id="tenant"))
     receive = AsyncMock()
     subscription = tenant.subscribe(receive)
     stream = tenant.stream()
-    await manager.for_tenant("foreign").submit(
+    await manager.for_tenant(TenantScopeRequest(tenant_id="foreign")).submit(
         SubmitFeedbackRequest(source="human", category="rating", target=TARGET)
     )
     mine = await tenant.submit(

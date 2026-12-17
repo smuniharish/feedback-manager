@@ -25,10 +25,12 @@ from feedback_manager import (
     CloseFeedbackRequest,
     ExecutionContext,
     ExpireOverdueRequest,
+    ExtractContextRequest,
     FeedbackCategory,
     FeedbackEvent,
     FeedbackIdRequest,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackProvenanceReference,
     FeedbackQuery,
     FeedbackSource,
@@ -40,6 +42,7 @@ from feedback_manager import (
     HumanResponseRequest,
     SubmitFeedbackRequest,
     Subscription,
+    TenantScopeRequest,
     validate_transition,
     __version__,
     # every error class, listed under Errors
@@ -68,6 +71,7 @@ from feedback_manager.storage import InMemoryFeedbackStore
 from feedback_manager.correlation import DefaultFeedbackCorrelator, default_correlation_id
 from feedback_manager.routing import (
     DefaultFeedbackRouter,
+    DefaultFeedbackRouterConfig,
     RoutingRule,
     all_of,
     any_of,
@@ -76,7 +80,14 @@ from feedback_manager.routing import (
     by_target_type,
 )
 from feedback_manager.handlers import AuditFeedbackHandler
-from feedback_manager.policies import FailureMode, FailurePolicy, FeedbackStage, RetentionPolicy
+from feedback_manager.policies import (
+    ExpiryCheckRequest,
+    FailureMode,
+    FailurePolicy,
+    FeedbackStage,
+    RetentionPolicy,
+    RunStageRequest,
+)
 from feedback_manager.observability import (
     LoggingObservabilitySink,
     NoOpObservabilitySink,
@@ -94,6 +105,8 @@ from feedback_manager.observability import (
 )
 from feedback_manager.contracts import ProvenanceProvider
 from feedback_manager.integrations import (  # framework-neutral contracts
+    CaptureToolFeedbackRequest,
+    ContextInjectorConfig,
     ExecutionContextExtractor,
     FailureClassifier,
     FrameworkAdapter,
@@ -115,6 +128,7 @@ from feedback_manager.integrations.frameworks.langchain import (  # feedback-man
     LangChainAdapter,
     LangChainContextExtractor,
     LangChainContextInjector,
+    LangChainContextInjectorConfig,
     LangChainFailureClassifier,
     LangGraphHumanInTheLoopBridge,
     capture_tool_feedback,  # LangChain error classification
@@ -125,6 +139,8 @@ from feedback_manager.integrations.frameworks.langchain import (  # feedback-man
 )
 from feedback_manager.integrations.provenance import (
     AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+    AgxaiRuntimeConfig,
     create_agxai_runtime,
 )
 ```
@@ -132,7 +148,9 @@ from feedback_manager.integrations.provenance import (
 ## FeedbackManager
 
 ```python
-FeedbackManager(
+FeedbackManager(config: FeedbackManagerConfig | None = None, /)
+
+FeedbackManagerConfig(  # frozen
     *,
     store: FeedbackStore | None = None,                    # InMemoryFeedbackStore()
     router: FeedbackRouter | None = None,                  # DefaultFeedbackRouter(): routes nothing
@@ -148,7 +166,8 @@ FeedbackManager(
 ```
 
 A wrong collaborator type raises `FeedbackConfigurationError`. Managers share
-no state.
+no state. The 0.3.1 form, keyword arguments to `FeedbackManager`, still works
+but warns with `DeprecationWarning`; it is removed in 0.5.0.
 
 | Method | Behavior |
 |---|---|
@@ -164,6 +183,7 @@ no state.
 | `await query(query=None) -> Sequence[FeedbackEvent]` | Matching events; all when `query` is `None`. |
 | `subscribe(subscriber) -> Subscription` | Call a `FeedbackSubscriber`, or an `async def` function wrapped in `FunctionSubscriber`, with every new event and lifecycle change. |
 | `stream(query=None) -> FeedbackStream` | Async iterator of changes from now on; call inside a running event loop. |
+| `for_tenant(TenantScopeRequest(tenant_id)) -> TenantFeedbackManager` | Facade limiting queries, lifecycle operations, subscriptions, and streams to one host-authenticated tenant. Passing a plain tenant string is deprecated and removed in 0.5.0. |
 | `await aclose()` | Close every open stream; the manager stays usable. Also `async with manager:`. |
 
 Lifecycle methods return the updated event, and are idempotent: moving to the
@@ -301,9 +321,11 @@ then the `feedback_id`.
 
 ## Routing
 
-`DefaultFeedbackRouter(rules=(), *, default_handlers=())` runs the handlers of
-every matching rule, in order and without duplicates, or the default handlers
-when nothing matches; `add_rule(rule)` appends. `RoutingRule(predicate,
+`DefaultFeedbackRouter(DefaultFeedbackRouterConfig(rules=(), default_handlers=()))`
+runs the handlers of every matching rule, in order and without duplicates, or
+the default handlers when nothing matches; `add_rule(rule)` appends. Passing
+rules and `default_handlers` directly (the 0.3.1 form) is deprecated and
+removed in 0.5.0. `RoutingRule(predicate,
 handlers, name="rule")`. Predicates are `Callable[[FeedbackEvent], bool]`;
 `by_source`, `by_category`, `by_target_type`, `any_of`, and `all_of` build
 them. `AuditFeedbackHandler(logger_name="feedback_manager.audit")` logs events
@@ -314,7 +336,9 @@ anything else fails the `ROUTING` or `HANDLER` stage.
 ## Policies
 
 `FailurePolicy(modes={FeedbackStage.HANDLER: FailureMode.BLOCKING})` overrides
-the given stages; the rest stay `BEST_EFFORT`. Stages and their blocking errors:
+the given stages; the rest stay `BEST_EFFORT`. `await
+run_stage(RunStageRequest(stage, operation, feedback_id=None, on_error=None))`
+runs one stage under its mode. Stages and their blocking errors:
 
 | `FeedbackStage` | Blocking error |
 |---|---|
@@ -327,8 +351,9 @@ Store failures always raise `FeedbackStoreError`; redaction failures raise
 `FeedbackValidationError`; sink failures are always logged and ignored.
 
 `RetentionPolicy(max_pending_age: timedelta)`: `cutoff(now=None)`,
-`is_expired(feedback, *, now=None)`. Only `CREATED`, `RECEIVED`, and
-`ACKNOWLEDGED` expire.
+`is_expired(ExpiryCheckRequest(feedback, now=None))`. Only `CREATED`,
+`RECEIVED`, and `ACKNOWLEDGED` expire. Calling `run_stage` or `is_expired`
+without a request object (the 0.3.1 form) is deprecated and removed in 0.5.0.
 
 ## Observability
 
@@ -355,12 +380,13 @@ works with any framework:
   `interrupt_value`, and `resume_command`.
 - `FailureClassifier`: `category(error)`, `is_reportable(error)`,
   `failed_node(error)`.
-- `LearnedContextInjector[Rendered](learnweave, *, max_context_chars=4000)`:
+- `LearnedContextInjector[Rendered](ContextInjectorConfig(learnweave,
+  max_context_chars=4000))`:
   `await build(RetrieveKnowledgeRequest)` returns rendered LearnWeave
   knowledge, or `None` when nothing applies; subclasses implement
   `render(knowledge)`. `TextContextInjector` renders a string.
-- `ProvenanceProvider`: `await resolve(feedback)`; pass one to
-  `FeedbackManager(provenance_provider=...)`.
+- `ProvenanceProvider`: `await resolve(feedback)`; set one as
+  `FeedbackManagerConfig(provenance_provider=...)`.
 
 Adapters: `LangChainAdapter` (LangChain and LangGraph, extra
 `feedback-manager[langchain]`) and `CustomAgentAdapter` (plain Python;
@@ -380,12 +406,18 @@ LangChain and LangGraph:
   causes when a node fails, are not. LangGraph node timeouts
   (`NodeTimeoutError`) and node-raised cancellations (`NodeCancelledError`)
   are recorded about the node.
-- `capture_tool_feedback(manager, *, tool_call_id, tool_name=None,
-  execution_context=None)`: async context manager recording a `TOOL` failure
-  and re-raising it. Cancellations pass through unrecorded.
+- `capture_tool_feedback(CaptureToolFeedbackRequest(manager, tool_call_id,
+  tool_name=None, execution_context=None, classifier=None))`: async context
+  manager recording a `TOOL` failure and re-raising it. Cancellations pass
+  through unrecorded. `CaptureToolFeedbackRequest` comes from
+  `feedback_manager.integrations`. Passing the manager and keyword arguments
+  directly (the 0.3.1 form) is deprecated and removed in 0.5.0.
 - `category_for_error(error)`: `TIMEOUT`, `CANCELLATION`, or `FAILURE`.
-- `execution_context_from_config(config, *, node_id=None, tool_call_id=None,
-  generation_id=None, message_id=None, interrupt_id=None)`.
+- `execution_context_from_config(config)`, or with explicit IDs
+  `execution_context_from_config(ExtractContextRequest(source=config,
+  node_id=None, tool_call_id=None, generation_id=None, message_id=None,
+  interrupt_id=None))`. Keyword IDs next to `config` (the 0.3.1 form) are
+  deprecated and removed in 0.5.0.
 - `execution_context_from_snapshot(snapshot)`: thread, checkpoint, run ID, and
   the single pending interrupt and its node.
 - `LangGraphHumanInTheLoopBridge(manager)`: `await request(HumanInputRequest(target,
@@ -395,16 +427,21 @@ LangChain and LangGraph:
   when `approved is False`, resolves otherwise); `resume_command(ResumeCommandRequest(response,
   interrupt_id=None)) -> Command`.
 - `extract_interrupts(chunk) -> tuple[Interrupt, ...]` and `INTERRUPT_KEY`.
-- `AgxaiProvenanceProvider(runtime=None, *, store=None)`: `await
-  resolve(feedback)` returns a `FeedbackProvenanceReference` or `None`. Pass
-  the agxai `XAIRuntime` your agents run under, or only an agxai
-  `ProvenanceStore` to build one around it.
-- `create_agxai_runtime(*, config=None, plugins=(), store=None,
-  observability=None, attribution=None, explanation=None, policy=None,
-  capture_policy=None) -> XAIRuntime`: identity (`application_id`,
+- `AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=None,
+  store=None))`: `await resolve(feedback)` returns a
+  `FeedbackProvenanceReference` or `None`. Set `runtime` to the agxai
+  `XAIRuntime` your agents run under, or only `store` to an agxai
+  `ProvenanceStore` to build one around it. `AgxaiProvenanceProvider()` uses
+  agxai's defaults. Passing a runtime or `store` directly (the 0.3.1 forms) is
+  deprecated and removed in 0.5.0.
+- `create_agxai_runtime(AgxaiRuntimeConfig(xai_config=None, plugins=(),
+  store=None, observability=None, attribution=None, explanation=None,
+  policy=None, capture_policy=None)) -> XAIRuntime`: identity (`application_id`,
   `tenant_id`, `graph_id`) and state capture live in `XAIConfig`; every agxai component is
   optional and replaces agxai's default. A component that does not subclass
-  its agxai base class raises `FeedbackConfigurationError`.
+  its agxai base class raises `FeedbackConfigurationError`. The 0.3.1
+  keyword form, with `config=` for `xai_config`, is deprecated and removed in
+  0.5.0.
 
 ## Errors
 

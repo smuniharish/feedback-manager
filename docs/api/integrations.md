@@ -26,6 +26,8 @@ framework-neutral contracts in `feedback_manager.integrations.base`.
 
 ::: feedback_manager.integrations.base.TextContextInjector
 
+::: feedback_manager.integrations.base.ContextInjectorConfig
+
 ::: feedback_manager.integrations.base.render_learned_context
 
 ::: feedback_manager.integrations.base.LEARNED_CONTEXT_HEADER
@@ -33,6 +35,8 @@ framework-neutral contracts in `feedback_manager.integrations.base`.
 ## Framework-neutral tool capture
 
 ::: feedback_manager.integrations.tools.capture_tool_feedback
+
+::: feedback_manager.integrations.tools.CaptureToolFeedbackRequest
 
 ## Custom agents
 
@@ -59,6 +63,8 @@ LangGraph, which share one runtime (`langchain-core`). Install it with
 
 ::: feedback_manager.integrations.frameworks.langchain.FeedbackCallbackHandler
 ::: feedback_manager.integrations.frameworks.langchain.ExperienceCallbackHandler
+
+::: feedback_manager.integrations.frameworks.langchain.ExperienceCallbackConfig
     options:
       members: false
 
@@ -82,6 +88,14 @@ LangGraph, which share one runtime (`langchain-core`). Install it with
 
 ::: feedback_manager.integrations.frameworks.langchain.LangChainContextInjector
 
+::: feedback_manager.integrations.frameworks.langchain.LangChainContextInjectorConfig
+
 ## Provenance
 
 ::: feedback_manager.integrations.provenance.AgxaiProvenanceProvider
+
+::: feedback_manager.integrations.provenance.AgxaiProvenanceProviderConfig
+
+::: feedback_manager.integrations.provenance.create_agxai_runtime
+
+::: feedback_manager.integrations.provenance.AgxaiRuntimeConfig

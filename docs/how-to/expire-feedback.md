@@ -60,8 +60,9 @@ expired = await manager.expire_overdue(
 ```
 
 `now` must be timezone-aware. `RETENTION.cutoff(now)` returns the creation time
-before which pending events are overdue, and `RETENTION.is_expired(event, now=...)`
-checks a single event.
+before which pending events are overdue, and
+`RETENTION.is_expired(ExpiryCheckRequest(feedback=event, now=...))` checks a
+single event; `ExpiryCheckRequest` comes from `feedback_manager.policies`.
 
 ## Expiring one event
 

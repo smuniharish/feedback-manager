@@ -28,8 +28,13 @@ from feedback_manager import (
     FeedbackTargetType,
     SubmitFeedbackRequest,
 )
-from feedback_manager.integrations import TextContextInjector
-from feedback_manager.learning import ContextScopeResolver, LearnWeaveFeedbackBridge
+from feedback_manager.integrations import ContextInjectorConfig, TextContextInjector
+from feedback_manager.learning import (
+    ContextScopeResolver,
+    ContextScopeResolverConfig,
+    LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
+)
 
 TENANT = "acme"
 AGENT = "support-agent"
@@ -53,8 +58,12 @@ CONFIG = LearnWeaveConfig(
 async def main() -> None:
     async with LearnWeave(CONFIG) as learnweave:
         manager = FeedbackManager()
-        resolver = ContextScopeResolver("support")
-        manager.subscribe(LearnWeaveFeedbackBridge(learnweave, scope_resolver=resolver))
+        resolver = ContextScopeResolver(ContextScopeResolverConfig(namespace="support"))
+        manager.subscribe(
+            LearnWeaveFeedbackBridge(
+                LearnWeaveFeedbackBridgeConfig(learnweave=learnweave, scope_resolver=resolver)
+            )
+        )
 
         for run in range(1, 6):
             await manager.submit(
@@ -85,7 +94,7 @@ async def main() -> None:
             )
         )
 
-        injector = TextContextInjector(learnweave)
+        injector = TextContextInjector(ContextInjectorConfig(learnweave=learnweave))
         context = await injector.build(
             RetrieveKnowledgeRequest(scope=scope, query="refund request", context={"actor": AGENT})
         )

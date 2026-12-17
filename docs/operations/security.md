@@ -3,7 +3,8 @@
 ## Learning trust boundary
 
 Authenticate tenant, namespace, agent and reviewer identities in the host, not
-from an agent's arbitrary payload. `manager.for_tenant(authenticated_tenant)`
+from an agent's arbitrary payload.
+`manager.for_tenant(TenantScopeRequest(tenant_id=authenticated_tenant))`
 isolates feedback queries, lifecycle operations, subscriptions and streams;
 the unscoped manager remains a trusted administrator API. Idempotency keys are
 partitioned by tenant. Custom stores must enforce the same invariant.
@@ -43,7 +44,7 @@ provenance, storage, publication, and routing, so nothing downstream ever sees
 the unredacted event:
 
 ```python
-from feedback_manager import FeedbackEvent, FeedbackManager
+from feedback_manager import FeedbackEvent, FeedbackManager, FeedbackManagerConfig
 from feedback_manager.contracts import FeedbackRedactionPolicy
 
 
@@ -57,7 +58,7 @@ class DropContactDetails(FeedbackRedactionPolicy):
         return feedback.model_copy(update={"payload": payload})
 
 
-manager = FeedbackManager(redaction_policy=DropContactDetails())
+manager = FeedbackManager(FeedbackManagerConfig(redaction_policy=DropContactDetails()))
 ```
 
 If the policy fails, `submit` raises `FeedbackValidationError` and nothing is

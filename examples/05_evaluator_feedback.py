@@ -14,13 +14,14 @@ from feedback_manager import (
     FeedbackCategory,
     FeedbackEvent,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackSource,
     FeedbackTarget,
     FeedbackTargetType,
     SubmitFeedbackRequest,
 )
 from feedback_manager.contracts import FeedbackHandler, FeedbackHandlerResult
-from feedback_manager.routing import DefaultFeedbackRouter, RoutingRule
+from feedback_manager.routing import DefaultFeedbackRouter, DefaultFeedbackRouterConfig, RoutingRule
 
 ANSWERS = {
     "gen-1": "Canberra is the capital of Australia.",
@@ -54,8 +55,10 @@ class ReviewQueue(FeedbackHandler):
 
 async def main() -> None:
     queue = ReviewQueue()
-    router = DefaultFeedbackRouter([RoutingRule(predicate=low_score, handlers=[queue])])
-    manager = FeedbackManager(router=router)
+    router = DefaultFeedbackRouter(
+        DefaultFeedbackRouterConfig(rules=[RoutingRule(predicate=low_score, handlers=[queue])])
+    )
+    manager = FeedbackManager(FeedbackManagerConfig(router=router))
 
     for generation_id, answer in ANSWERS.items():
         verdict = judge(answer)

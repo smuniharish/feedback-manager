@@ -9,12 +9,13 @@
 
 ## Feedback pipeline
 
-Pass each to `FeedbackManager(...)` under the argument shown.
+Set each on `FeedbackManagerConfig`, passed to `FeedbackManager`, under the
+field shown.
 
-| Argument | Subclass | Implement |
+| Field | Subclass | Implement |
 |---|---|---|
 | `store` | `contracts.FeedbackStore` | `create`, `get`, `transition`, `query`; see [store.md](store.md) |
-| `router` | `contracts.FeedbackRouter` | `async route(feedback) -> Sequence[FeedbackHandler]`; or use `routing.DefaultFeedbackRouter([RoutingRule(...)])` |
+| `router` | `contracts.FeedbackRouter` | `async route(feedback) -> Sequence[FeedbackHandler]`; or use `routing.DefaultFeedbackRouter(DefaultFeedbackRouterConfig(rules=[RoutingRule(...)]))` |
 | (in a router) | `contracts.FeedbackHandler` | `async handle(feedback) -> FeedbackHandlerResult` |
 | `correlator` | `contracts.FeedbackCorrelator` | `async correlate(feedback) -> str` |
 | `lifecycle_policy` | `contracts.FeedbackLifecyclePolicy` | `authorize_transition(AuthorizeTransitionRequest)`; raise to refuse |
@@ -27,9 +28,9 @@ Pass each to `FeedbackManager(...)` under the argument shown.
 ## Learning bridge
 
 Learning lives in the separate `learnweave` package; feedback-manager owns
-only the bridge. Its extension points are passed to
-`LearnWeaveFeedbackBridge(learnweave, scope_resolver=..., mapper=..., observer=...)`
-or to its recovery calls:
+only the bridge. Its extension points are set on
+`LearnWeaveFeedbackBridgeConfig(learnweave=..., scope_resolver=..., mapper=..., observer=...)`
+or passed to its recovery calls:
 
 | Component | Subclass | Implement |
 |---|---|---|
@@ -66,25 +67,30 @@ feedback-manager passes agxai components through without wrapping them:
 ```python
 from agxai import XAIConfig
 
-from feedback_manager import FeedbackManager
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
 from feedback_manager.integrations.provenance import (
     AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+    AgxaiRuntimeConfig,
     create_agxai_runtime,
 )
 
 runtime = create_agxai_runtime(
-    config=XAIConfig(application_id="support"),
-    store=MyProvenanceStore(),  # an agxai.ProvenanceStore
+    AgxaiRuntimeConfig(
+        xai_config=XAIConfig(application_id="support"),
+        store=MyProvenanceStore(),  # an agxai.ProvenanceStore
+    )
 )
-manager = FeedbackManager(provenance_provider=AgxaiProvenanceProvider(runtime))
+provider = AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=runtime))
+manager = FeedbackManager(FeedbackManagerConfig(provenance_provider=provider))
 ```
 
-`create_agxai_runtime` accepts `config`, `plugins`, `store`, `observability`,
+`AgxaiRuntimeConfig` takes `xai_config`, `plugins`, `store`, `observability`,
 `attribution`, `explanation`, `policy`, and `capture_policy`; identity and
 custom state capture belong in `XAIConfig`. Each component must subclass its
 agxai base class, or it raises `FeedbackConfigurationError`.
-`AgxaiProvenanceProvider(runtime, store=...)` reads past runs from a separate
-store, such as a read replica. Certify an agxai store with
+`AgxaiProvenanceProviderConfig(runtime=..., store=...)` reads past runs from a
+separate store, such as a read replica. Certify an agxai store with
 `agxai.testing.ProvenanceStoreContract`, or use the agxai-extend skill.
 
 ## Certifying with the kits

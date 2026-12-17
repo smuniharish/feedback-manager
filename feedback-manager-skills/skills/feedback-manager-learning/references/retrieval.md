@@ -27,17 +27,17 @@ Use an injector rather than formatting claims yourself:
 
 | Injector | Returns | Package |
 | --- | --- | --- |
-| `TextContextInjector(learnweave)` | `str` | `feedback_manager.integrations` |
+| `TextContextInjector(ContextInjectorConfig(learnweave=learnweave))` | `str` | `feedback_manager.integrations` |
 | `CustomAgentAdapter().context_injector(learnweave)` | `str` | `feedback_manager.integrations.frameworks.custom` |
-| `LangChainContextInjector(learnweave, role="system")` | `SystemMessage` or `HumanMessage` with `learned_knowledge_ids` | `feedback_manager.integrations.frameworks.langchain` (`langchain` extra) |
+| `LangChainContextInjector(LangChainContextInjectorConfig(learnweave=learnweave, role="system"))` | `SystemMessage` or `HumanMessage` with `learned_knowledge_ids` | `feedback_manager.integrations.frameworks.langchain` (`langchain` extra) |
 | `LangChainAdapter().context_injector(learnweave)` | same | same |
 
 ```python
 from learnweave.consumption import RetrieveKnowledgeRequest
 
-from feedback_manager.integrations import TextContextInjector
+from feedback_manager.integrations import ContextInjectorConfig, TextContextInjector
 
-injector = TextContextInjector(learnweave, max_context_chars=4000)
+injector = TextContextInjector(ContextInjectorConfig(learnweave=learnweave, max_context_chars=4000))
 context = await injector.build(
     RetrieveKnowledgeRequest(scope=scope, query=question, context={"actor": agent_id})
 )

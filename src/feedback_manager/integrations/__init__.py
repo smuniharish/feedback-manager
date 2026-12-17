@@ -7,6 +7,7 @@ in `feedback_manager.integrations.provenance`.
 
 from feedback_manager.integrations.base import (
     LEARNED_CONTEXT_HEADER,
+    ContextInjectorConfig,
     ExecutionContextExtractor,
     FailureClassifier,
     FrameworkAdapter,
@@ -15,10 +16,12 @@ from feedback_manager.integrations.base import (
     TextContextInjector,
     render_learned_context,
 )
-from feedback_manager.integrations.tools import capture_tool_feedback
+from feedback_manager.integrations.tools import CaptureToolFeedbackRequest, capture_tool_feedback
 
 __all__ = [
     "LEARNED_CONTEXT_HEADER",
+    "CaptureToolFeedbackRequest",
+    "ContextInjectorConfig",
     "ExecutionContextExtractor",
     "FailureClassifier",
     "FrameworkAdapter",

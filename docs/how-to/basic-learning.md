@@ -47,21 +47,24 @@ source is:
 ## What each step does
 
 1. **Subscribe the bridge.** `manager.subscribe(LearnWeaveFeedbackBridge(...))`
-   synchronizes each accepted feedback event. The bridge needs an open
-   `LearnWeave` instance (you own its configuration and lifecycle) and a
-   `ScopeResolver`.
-2. **Resolve scope.** `ContextScopeResolver("support")` learns per agent, in
-   the namespace `support:agent:{agent_id}`, for the tenant on the execution
-   context. Feedback without a tenant or agent is quarantined.
+   synchronizes each accepted feedback event. Its
+   `LearnWeaveFeedbackBridgeConfig` needs an open `LearnWeave` instance (you
+   own its configuration and lifecycle) and a `ScopeResolver`.
+2. **Resolve scope.**
+   `ContextScopeResolver(ContextScopeResolverConfig(namespace="support"))`
+   learns per agent, in the namespace `support:agent:{agent_id}`, for the
+   tenant on the execution context. Feedback without a tenant or agent is
+   quarantined.
 3. **Learn.** `learnweave.learning.run(RunLearningRequest(scope=...))` detects
    the repeated preference and creates a candidate. Learning never activates
    knowledge by itself.
 4. **Review.** `governance.review(...)` with `ReviewDecision.APPROVE` binds the
    approval to the candidate's version and records who approved it and why.
-5. **Retrieve.** `TextContextInjector(learnweave).build(...)` retrieves active
-   knowledge and renders it as a bounded block of reference data. Pass the
-   agent as `context={"actor": agent_id}`; knowledge learned for an agent does
-   not apply without it.
+5. **Retrieve.**
+   `TextContextInjector(ContextInjectorConfig(learnweave=learnweave)).build(...)`
+   retrieves active knowledge and renders it as a bounded block of reference
+   data. Pass the agent as `context={"actor": agent_id}`; knowledge learned
+   for an agent does not apply without it.
 
 ## Governance policy
 

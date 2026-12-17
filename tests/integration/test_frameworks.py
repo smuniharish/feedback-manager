@@ -19,6 +19,7 @@ from feedback_manager import (
     FeedbackConfigurationError,
     FeedbackIdRequest,
     FeedbackManager,
+    FeedbackManagerConfig,
     FeedbackStatus,
     FeedbackTarget,
     FeedbackTargetType,
@@ -31,6 +32,8 @@ from feedback_manager import (
 from feedback_manager.api.requests import ExtractContextRequest, ResumeCommandRequest
 from feedback_manager.integrations import (
     LEARNED_CONTEXT_HEADER,
+    CaptureToolFeedbackRequest,
+    ContextInjectorConfig,
     ExecutionContextExtractor,
     FailureClassifier,
     FrameworkAdapter,
@@ -48,9 +51,12 @@ from feedback_manager.integrations.frameworks.custom import (
 )
 from feedback_manager.integrations.frameworks.langchain import (
     LangChainAdapter,
-    LangChainContextInjector,
+    LangChainContextInjectorConfig,
 )
-from feedback_manager.integrations.provenance import AgxaiProvenanceProvider
+from feedback_manager.integrations.provenance import (
+    AgxaiProvenanceProvider,
+    AgxaiProvenanceProviderConfig,
+)
 from tests._learnweave import CONFIG, REQUEST, FixedLearnWeave, learned_item, teach, with_claim
 
 if TYPE_CHECKING:
@@ -186,7 +192,7 @@ class TestEveryAdapter:
         assert text.startswith(LEARNED_CONTEXT_HEADER)
         assert "<learned_context>" in text
         assert "- Check the order total before refunding." in text
-        assert learnweave.knowledge.requests == [REQUEST]
+        assert learnweave.fixed.requests == [REQUEST]
 
     def test_python_exceptions_are_classified_alike(
         self, adapter_case: tuple[FrameworkAdapter, Any]
@@ -351,8 +357,11 @@ class TestLangChainAdapter:
         assert isinstance(message, HumanMessage)
 
     def test_rejects_an_unknown_message_role(self) -> None:
-        with pytest.raises(ValueError, match="role"):
-            LangChainContextInjector(_fixed().as_learnweave(), role="tool")  # type: ignore[arg-type]
+        with pytest.raises(FeedbackConfigurationError, match="role"):
+            LangChainContextInjectorConfig(
+                learnweave=_fixed().as_learnweave(),
+                role="tool",  # type: ignore[arg-type]
+            )
 
     def test_resumes_with_a_langgraph_command(self) -> None:
         bridge = LangChainAdapter().human_in_the_loop(FeedbackManager())
@@ -384,7 +393,9 @@ class TestInjectorContract:
     @pytest.mark.parametrize("limit", [0, -1])
     def test_rejects_a_non_positive_character_budget(self, limit: int) -> None:
         with pytest.raises(FeedbackValidationError, match="max_context_chars"):
-            TextContextInjector(_fixed().as_learnweave(), max_context_chars=limit)
+            TextContextInjector(
+                ContextInjectorConfig(learnweave=_fixed().as_learnweave(), max_context_chars=limit)
+            )
 
     def test_renders_nothing_for_an_empty_result(self) -> None:
         assert render_learned_context(_knowledge()) == ""
@@ -393,7 +404,9 @@ class TestInjectorContract:
         async with LearnWeave(CONFIG) as learnweave:
             await teach(learnweave)
 
-            text = await TextContextInjector(learnweave).build(REQUEST)
+            text = await TextContextInjector(ContextInjectorConfig(learnweave=learnweave)).build(
+                REQUEST
+            )
 
         assert text is not None
         assert "refund policy section" in text
@@ -405,10 +418,12 @@ class TestGenericToolCapture:
 
         with pytest.raises(TimeoutError):
             async with capture_tool_feedback(
-                manager,
-                tool_call_id="call-1",
-                tool_name="search",
-                execution_context=ExecutionContext(thread_id="t"),
+                CaptureToolFeedbackRequest(
+                    manager=manager,
+                    tool_call_id="call-1",
+                    tool_name="search",
+                    execution_context=ExecutionContext(thread_id="t"),
+                )
             ):
                 raise TimeoutError
 
@@ -420,7 +435,7 @@ class TestGenericToolCapture:
 class TestProvenanceProviders:
     def test_the_agxai_provider_needs_an_agxai_runtime(self) -> None:
         with pytest.raises(FeedbackConfigurationError, match=r"agxai\.XAIRuntime"):
-            AgxaiProvenanceProvider(object())  # type: ignore[arg-type]
+            AgxaiProvenanceProvider(AgxaiProvenanceProviderConfig(runtime=object()))  # type: ignore[arg-type]
 
     async def test_any_provider_can_link_feedback_to_its_provenance(self) -> None:
         from feedback_manager import FeedbackProvenanceReference
@@ -433,7 +448,7 @@ class TestProvenanceProviders:
                     summary="static",
                 )
 
-        manager = FeedbackManager(provenance_provider=StaticProvider())
+        manager = FeedbackManager(FeedbackManagerConfig(provenance_provider=StaticProvider()))
 
         event = await manager.submit(
             SubmitFeedbackRequest(

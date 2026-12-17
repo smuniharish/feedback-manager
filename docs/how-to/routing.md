@@ -44,12 +44,13 @@ Combine predicates with `all_of` and `any_of`, and use `by_source`,
 ## 3. Wire the router
 
 ```python
-from feedback_manager import FeedbackManager
-from feedback_manager.routing import DefaultFeedbackRouter, RoutingRule
+from feedback_manager import FeedbackManager, FeedbackManagerConfig
+from feedback_manager.routing import DefaultFeedbackRouter, DefaultFeedbackRouterConfig, RoutingRule
 
 queue = ReviewQueue()
-router = DefaultFeedbackRouter([RoutingRule(predicate=low_score, handlers=[queue])])
-manager = FeedbackManager(router=router)
+rule = RoutingRule(predicate=low_score, handlers=[queue])
+router = DefaultFeedbackRouter(DefaultFeedbackRouterConfig(rules=[rule]))
+manager = FeedbackManager(FeedbackManagerConfig(router=router))
 ```
 
 Submitting three evaluator verdicts routes only the low one:
@@ -82,7 +83,7 @@ creates a ticket. `submit` returns the event as it was stored (`RECEIVED`); use
 
 ## Patterns
 
-- **Catch-all handlers.** `DefaultFeedbackRouter(rules, default_handlers=[...])`
+- **Catch-all handlers.** `DefaultFeedbackRouterConfig(default_handlers=[...])`
   runs the default handlers when no rule matches, for example
   `AuditFeedbackHandler` to log everything else.
 - **Rules at runtime.** `router.add_rule(rule)` appends a rule, for example

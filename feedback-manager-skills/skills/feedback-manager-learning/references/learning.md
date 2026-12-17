@@ -29,16 +29,20 @@ feedback, and LearnWeave never writes back into the feedback store.
 ```python
 from feedback_manager.learning import (
     ContextScopeResolver,
+    ContextScopeResolverConfig,
     LearnWeaveFeedbackBridge,
+    LearnWeaveFeedbackBridgeConfig,
     SyncFeedbackRequest,
 )
 
 bridge = LearnWeaveFeedbackBridge(
-    learnweave,  # caller-owned, already entered
-    scope_resolver=ContextScopeResolver("support"),
-    mapper=None,  # DefaultFeedbackExperienceMapper
-    principal=None,  # LearnWeave principal for ingest/delete
-    observer=None,  # OperationObserver for spans
+    LearnWeaveFeedbackBridgeConfig(
+        learnweave=learnweave,  # caller-owned, already entered
+        scope_resolver=ContextScopeResolver(ContextScopeResolverConfig(namespace="support")),
+        mapper=None,  # DefaultFeedbackExperienceMapper
+        principal=None,  # LearnWeave principal for ingest/delete
+        observer=None,  # OperationObserver for spans
+    )
 )
 manager.subscribe(bridge)  # live delivery
 result = await bridge.sync(SyncFeedbackRequest(feedback=event))  # explicit delivery
@@ -83,8 +87,8 @@ independent evidence while repeated feedback on one run does not.
 
 ## Scopes and quarantine
 
-`ContextScopeResolver(namespace, *, default_tenant=None, application_id=None,
-agent_private=True)` resolves `Scope(tenant_id, "{namespace}:agent:{agent_id}")`
+`ContextScopeResolver(ContextScopeResolverConfig(namespace, default_tenant=None,
+application_id=None, agent_private=True))` resolves `Scope(tenant_id, "{namespace}:agent:{agent_id}")`
 from `ExecutionContext`. With `agent_private=False` the namespace is shared
 by every agent of the tenant. It returns `None`, and the bridge quarantines
 the feedback, when:
